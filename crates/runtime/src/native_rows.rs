@@ -1197,8 +1197,8 @@ pub(crate) fn holds_value(value: &Value, target: &Value, looked_at: &mut usize) 
                     .iter()
                     .any(|value| holds_value(value, target, looked_at))
         }
-        Value::OptionSome(value) | Value::ResultOk(value) | Value::ResultErr(value) => {
-            holds_value(value, target, looked_at)
+        Value::SomeOf(value) | Value::OkOf(value) | Value::ErrOf(value) => {
+            holds_value(&value.get(), target, looked_at)
         }
         _ => false,
     }

@@ -4392,7 +4392,7 @@ fn native_backend_keeps_result_error_text_literals_in_the_native_tier() {
         .load(artifact, HostPolicy::default())
         .expect("VM runtime loads");
 
-    let expected_error = Value::ResultErr(Box::new(Value::Text("rejected".into())));
+    let expected_error = Value::ResultErr(Value::Text("rejected".into()));
     assert_eq!(
         native
             .invoke("checked_result", vec![Value::Int(BigInt::from_i64(7))])
@@ -4447,7 +4447,7 @@ fn native_backend_keeps_json_result_tag_checks_in_the_native_tier_by_default() {
             Value::Bool(expected)
         );
     }
-    let expected_text = Value::ResultOk(Box::new(Value::Text("guion".into())));
+    let expected_text = Value::ResultOk(Value::Text("guion".into()));
     assert_eq!(
         native
             .invoke("get_text_field", vec![object_json.clone()])
@@ -4458,33 +4458,29 @@ fn native_backend_keeps_json_result_tag_checks_in_the_native_tier_by_default() {
         native
             .invoke("get_text_field", vec![missing_json.clone()])
             .unwrap(),
-        Value::ResultErr(Box::new(Value::JsonError(Box::new(
-            guion_model::JsonErrorValue {
-                code: "E_JSON_MISSING".into(),
-                message: "JSON object has no key `name`".into(),
-                line: 0,
-                column: 0,
-            }
-        ))))
+        Value::ResultErr(Value::JsonError(Box::new(guion_model::JsonErrorValue {
+            code: "E_JSON_MISSING".into(),
+            message: "JSON object has no key `name`".into(),
+            line: 0,
+            column: 0,
+        })))
     );
     assert_eq!(
         native
             .invoke("parse_integer", vec![number_json.clone()])
             .unwrap(),
-        Value::ResultOk(Box::new(Value::Int(BigInt::from_i64(42))))
+        Value::ResultOk(Value::Int(BigInt::from_i64(42)))
     );
     assert_eq!(
         native
             .invoke("parse_integer", vec![text_json.clone()])
             .unwrap(),
-        Value::ResultErr(Box::new(Value::JsonError(Box::new(
-            guion_model::JsonErrorValue {
-                code: "E_JSON_TYPE".into(),
-                message: "expected a JSON integer".into(),
-                line: 0,
-                column: 0,
-            }
-        ))))
+        Value::ResultErr(Value::JsonError(Box::new(guion_model::JsonErrorValue {
+            code: "E_JSON_TYPE".into(),
+            message: "expected a JSON integer".into(),
+            line: 0,
+            column: 0,
+        })))
     );
     for (function, argument) in [
         ("get_text_field", object_json.clone()),
@@ -4574,15 +4570,15 @@ fn native_json_result_helpers_deopt_without_changing_policy_errors() {
         let vm_value = vm.invoke("parse_text", arguments).unwrap();
         assert_eq!(native_value, vm_value);
         if let Some(expected_code) = expected_code {
-            let Value::ResultErr(error) = native_value else {
+            let Value::ErrOf(error) = native_value else {
                 panic!("invalid JSON should be returned as a Result error")
             };
-            let Value::JsonError(error) = *error else {
+            let Value::JsonError(error) = error.into_value() else {
                 panic!("JSON parse error should preserve JsonError")
             };
             assert_eq!(error.code, expected_code);
         } else {
-            assert!(matches!(native_value, Value::ResultOk(_)));
+            assert!(matches!(native_value, Value::OkOf(_)));
         }
     }
     assert!(native
@@ -5302,10 +5298,7 @@ fn environment_access_requires_a_grant_and_preserves_unicode_values() {
         .unwrap()
         .invoke("read_secret", vec![])
         .unwrap();
-    assert_eq!(
-        value,
-        Value::OptionSome(Box::new(Value::Text("café🔑".into())))
-    );
+    assert_eq!(value, Value::OptionSome(Value::Text("café🔑".into())));
     unsafe { std::env::remove_var(key) };
 }
 
@@ -6282,10 +6275,10 @@ fn allocation_limit_is_shared_across_parallel_workers() {
         ..HostPolicy::default()
     };
     let mut instance = Runtime::new().load(artifact, policy).unwrap();
-    let Value::ResultErr(error) = instance.invoke("work", vec![]).unwrap() else {
+    let Value::ErrOf(error) = instance.invoke("work", vec![]).unwrap() else {
         panic!("shared worker allocation exhaustion should be a TaskError")
     };
-    let Value::TaskError(error) = *error else {
+    let Value::TaskError(error) = error.into_value() else {
         panic!("parallel allocation exhaustion should preserve its runtime code")
     };
     assert_eq!(error.code, "R_ALLOCATION_LIMIT");
@@ -6383,10 +6376,10 @@ fn parallel_map_runs_pure_functions_on_multiple_workers_and_keeps_input_order() 
         instance.invoke("main", vec![]).unwrap(),
         Value::Int(BigInt::parse("16").unwrap())
     );
-    let Value::ResultOk(value) = instance.invoke("results", vec![]).unwrap() else {
+    let Value::OkOf(value) = instance.invoke("results", vec![]).unwrap() else {
         unreachable!()
     };
-    let Value::List(results) = *value else {
+    let Value::List(results) = value.into_value() else {
         unreachable!()
     };
     assert_eq!(
@@ -6413,10 +6406,10 @@ fn parallel_failures_cancel_pending_work_and_join_running_workers() {
         ..HostPolicy::default()
     };
     let mut instance = Runtime::new().load(artifact, policy).unwrap();
-    let Value::ResultErr(value) = instance.invoke("work", vec![]).unwrap() else {
+    let Value::ErrOf(value) = instance.invoke("work", vec![]).unwrap() else {
         panic!("parallel failure is returned as Err")
     };
-    let Value::TaskError(task_error) = *value else {
+    let Value::TaskError(task_error) = value.into_value() else {
         panic!("parallel Err contains TaskError")
     };
     assert_eq!(task_error.code, "R_STEP_LIMIT");

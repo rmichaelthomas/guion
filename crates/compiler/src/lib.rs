@@ -4643,8 +4643,8 @@ fn constant_size(value: &Value, limits: &VmLimits, span: Span) -> Result<(), Dia
             Value::Record(_, fields) => fields
                 .iter()
                 .all(|field| walk(field, depth + 1, values, bytes)),
-            Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-                walk(inner, depth + 1, values, bytes)
+            Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
+                walk(&inner.get(), depth + 1, values, bytes)
             }
             _ => true,
         }
@@ -4690,9 +4690,9 @@ fn shared_form(value: &Value) -> Value {
             name.clone(),
             Shared::new(fields.iter().map(shared_form).collect()),
         ),
-        Value::OptionSome(inner) => Value::OptionSome(Box::new(shared_form(inner))),
-        Value::ResultOk(inner) => Value::ResultOk(Box::new(shared_form(inner))),
-        Value::ResultErr(inner) => Value::ResultErr(Box::new(shared_form(inner))),
+        Value::SomeOf(inner) => Value::OptionSome(shared_form(&inner.get())),
+        Value::OkOf(inner) => Value::ResultOk(shared_form(&inner.get())),
+        Value::ErrOf(inner) => Value::ResultErr(shared_form(&inner.get())),
         other => other.clone(),
     }
 }

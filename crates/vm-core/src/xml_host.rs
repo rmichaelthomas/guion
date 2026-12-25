@@ -383,7 +383,7 @@ pub fn run_xml(
                     let namespace = text(&operands[2], span)?;
                     let local = text(&operands[3], span)?;
                     match document.attribute(node, &namespace, &local) {
-                        Some(value) => Value::OptionSome(Box::new(text_value(&value))),
+                        Some(value) => Value::OptionSome(text_value(&value)),
                         None => Value::OptionNone,
                     }
                 }

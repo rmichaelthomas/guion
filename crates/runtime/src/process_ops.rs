@@ -20,10 +20,10 @@ pub(crate) fn text(value: &str) -> Value {
 }
 
 pub(crate) fn failure(code: &str, message: impl AsRef<str>) -> Value {
-    Value::ResultErr(Box::new(Value::List(Shared::new(vec![
+    Value::ResultErr(Value::List(Shared::new(vec![
         text(code),
         text(message.as_ref()),
-    ]))))
+    ])))
 }
 
 /// Reads up to `limit` bytes; sets `exceeded` and stops when the stream is larger.
@@ -217,11 +217,11 @@ pub(crate) fn run(policy: &HostPolicy, command: &str, arguments: &[String], stdi
         );
     }
     let code = exit_code(status.expect("a finished child has a status"));
-    Value::ResultOk(Box::new(Value::List(Shared::new(vec![
+    Value::ResultOk(Value::List(Shared::new(vec![
         text(&code.to_string()),
         text(&String::from_utf8_lossy(&stdout)),
         text(&String::from_utf8_lossy(&stderr)),
-    ]))))
+    ])))
 }
 
 /// The pending-signal slot: 0 when none, otherwise the signal number.

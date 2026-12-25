@@ -233,39 +233,39 @@ fn calendar_resolution(when: &guion_ical::When) -> Result<TemporalResolution, Se
 
 fn temporal_resolution_result_value(result: Result<TemporalResolution, ServiceError>) -> Value {
     match result {
-        Ok(resolution) => Value::ResultOk(Box::new(temporal_resolution_value(resolution))),
-        Err(error) => Value::ResultErr(Box::new(Value::Record(
+        Ok(resolution) => Value::ResultOk(temporal_resolution_value(resolution)),
+        Err(error) => Value::ResultErr(Value::Record(
             "TimeError".into(),
             Shared::new(vec![
                 Value::Text(error.code.into()),
                 Value::Text(error.message.into()),
             ]),
-        ))),
+        )),
     }
 }
 
 fn service_calendar_event(event: CalendarEvent) -> Value {
     let resolution = |resolution: Option<TemporalResolution>| {
         resolution
-            .map(|resolution| Value::OptionSome(Box::new(temporal_resolution_value(resolution))))
+            .map(|resolution| Value::OptionSome(temporal_resolution_value(resolution)))
             .unwrap_or(Value::OptionNone)
     };
     let date = |date: Option<(i32, u8, u8)>| {
         date.map(|(year, month, day)| {
-            Value::OptionSome(Box::new(Value::Record(
+            Value::OptionSome(Value::Record(
                 "Date".into(),
                 Shared::new(vec![
                     Value::Int(BigInt::from_i64(i64::from(year))),
                     Value::Int(BigInt::from_i64(i64::from(month))),
                     Value::Int(BigInt::from_i64(i64::from(day))),
                 ]),
-            )))
+            ))
         })
         .unwrap_or(Value::OptionNone)
     };
     let recurrence = event
         .recurrence_rule
-        .map(|rule| Value::OptionSome(Box::new(Value::Text(rule.into()))))
+        .map(|rule| Value::OptionSome(Value::Text(rule.into())))
         .unwrap_or(Value::OptionNone);
     Value::Record(
         "CalendarEvent".into(),
@@ -376,7 +376,7 @@ pub(crate) fn run_calendar_parse(
             span,
         ));
     };
-    let failed = |error| Value::ResultErr(Box::new(service_error_value(error)));
+    let failed = |error| Value::ResultErr(service_error_value(error));
     Ok(match calendar_parse(&source) {
         Ok(events) if events.len() <= limits.max_collection_items => {
             let values = events
@@ -388,7 +388,7 @@ pub(crate) fn run_calendar_parse(
                 .map(cloned_value_allocation)
                 .fold(0usize, usize::saturating_add);
             charge_allocation(budget, bytes, span)?;
-            Value::ResultOk(Box::new(Value::from_list_items(values)))
+            Value::ResultOk(Value::from_list_items(values))
         }
         Ok(_) => failed(ServiceError::new(
             "E_ICAL_LIMIT",

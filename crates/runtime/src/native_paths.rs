@@ -443,8 +443,8 @@ fn times_held(value: &Value, target: &Value, looked_at: &mut usize) -> usize {
         Value::Record(_, items) | Value::List(items) => {
             items.iter().all(&mut add);
         }
-        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-            add(inner);
+        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
+            add(&inner.get());
         }
         _ => {}
     }

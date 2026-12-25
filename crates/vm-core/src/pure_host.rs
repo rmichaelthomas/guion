@@ -240,7 +240,7 @@ pub fn run_pure_instruction(
                 size_of::<String>().saturating_add(text.len()),
                 instruction.span,
             )?;
-            push_stack!(Value::ResultOk(Box::new(Value::Text(text.into()))));
+            push_stack!(Value::ResultOk(Value::Text(text.into())));
         }
         Op::TimeParseDate | Op::TimeParseTimestamp | Op::SemVerParse => {
             let text = match pop!() {
@@ -305,7 +305,7 @@ pub fn run_pure_instruction(
                 _ => unreachable!(),
             };
             match parsed {
-                Ok(value) => push_stack!(Value::ResultOk(Box::new(value))),
+                Ok(value) => push_stack!(Value::ResultOk(value)),
                 Err(error) => push_stack!(file_error_result(RuntimeError::new(
                     error.code,
                     error.message,
@@ -552,7 +552,7 @@ pub fn run_pure_instruction(
                             ),
                         ]),
                     );
-                    push_stack!(Value::ResultOk(Box::new(result)));
+                    push_stack!(Value::ResultOk(result));
                 }
                 Err(error) => push_stack!(file_error_result(RuntimeError::new(
                     error.code,
@@ -572,9 +572,7 @@ pub fn run_pure_instruction(
                 return Ok(true);
             };
             let value = list.list_item(index);
-            push_stack!(value
-                .map(|value| Value::OptionSome(Box::new(value)))
-                .unwrap_or(Value::OptionNone));
+            push_stack!(value.map(Value::OptionSome).unwrap_or(Value::OptionNone));
         }
         Op::MapGetOption => {
             let key = match pop!() {
@@ -600,7 +598,7 @@ pub fn run_pure_instruction(
             push_stack!(map
                 .get(key.as_ref())
                 .cloned()
-                .map(|value| Value::OptionSome(Box::new(value)))
+                .map(Value::OptionSome)
                 .unwrap_or(Value::OptionNone));
         }
         Op::TextParseInt | Op::TextParseFloat => {
@@ -638,7 +636,7 @@ pub fn run_pure_instruction(
                             ));
                         }
                     }
-                    push_stack!(Value::ResultOk(Box::new(value)));
+                    push_stack!(Value::ResultOk(value));
                 }
                 Err(error) => push_stack!(file_error_result(RuntimeError::new(
                     error.code,
@@ -708,7 +706,7 @@ pub fn run_pure_instruction(
             match crate::services::text_normalize(&text, &form) {
                 Ok(output) if output.len() <= limits.max_text_bytes => {
                     charge_allocation(budget.as_ref(), output.len(), instruction.span)?;
-                    push_stack!(Value::ResultOk(Box::new(Value::Text(output.into()))));
+                    push_stack!(Value::ResultOk(Value::Text(output.into())));
                 }
                 Ok(_) => {
                     return Err(RuntimeError::new(
@@ -718,7 +716,7 @@ pub fn run_pure_instruction(
                     ));
                 }
                 Err(error) => {
-                    push_stack!(Value::ResultErr(Box::new(service_error_value(error))))
+                    push_stack!(Value::ResultErr(service_error_value(error)))
                 }
             }
         }
@@ -848,11 +846,11 @@ pub fn run_pure_instruction(
             match outcome {
                 Ok(packed) => {
                     charge_allocation(budget.as_ref(), packed.len(), span)?;
-                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(packed)))));
+                    push_stack!(Value::ResultOk(Value::Bytes(Shared::new(packed))));
                 }
-                Err(ZstdOutcome::Failure(found)) => push_stack!(Value::ResultErr(Box::new(
+                Err(ZstdOutcome::Failure(found)) => push_stack!(Value::ResultErr(
                     entropy_error_value(found.code, found.message)
-                ))),
+                )),
                 Err(ZstdOutcome::Runtime(code, message)) => {
                     return Err(RuntimeError::new(code, message, span));
                 }
@@ -910,12 +908,12 @@ pub fn run_pure_instruction(
                 }
                 Ok(bytes) => {
                     charge_allocation(budget.as_ref(), bytes.len(), span)?;
-                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes)))));
+                    push_stack!(Value::ResultOk(Value::Bytes(Shared::new(bytes))));
                 }
-                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                Err(found) => push_stack!(Value::ResultErr(entropy_error_value(
                     found.code,
                     found.message
-                )))),
+                ))),
             }
         }
         Op::Deflate(function) => {
@@ -1004,12 +1002,12 @@ pub fn run_pure_instruction(
             match bytes_outcome {
                 Some(Ok(bytes)) => {
                     charge_allocation(budget.as_ref(), bytes.len(), span)?;
-                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes)))));
+                    push_stack!(Value::ResultOk(Value::Bytes(Shared::new(bytes))));
                 }
-                Some(Err(found)) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                Some(Err(found)) => push_stack!(Value::ResultErr(entropy_error_value(
                     found.code,
                     found.message
-                )))),
+                ))),
                 None => {
                     let sum = match function {
                         D::Crc32 => crate::deflate::crc32(&data),
@@ -1041,16 +1039,16 @@ pub fn run_pure_instruction(
                     if function == guion_model::Bzip2Function::Compress {
                         push_stack!(value);
                     } else {
-                        push_stack!(Value::ResultOk(Box::new(value)));
+                        push_stack!(Value::ResultOk(value));
                     }
                 }
                 Err(found) if found.code == "R_TYPE_INVALID" => {
                     return Err(RuntimeError::new("R_TYPE_INVALID", found.message, span));
                 }
-                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                Err(found) => push_stack!(Value::ResultErr(entropy_error_value(
                     found.code,
                     found.message
-                )))),
+                ))),
             }
         }
         Op::Xz(function) => {
@@ -1071,16 +1069,16 @@ pub fn run_pure_instruction(
                     if function == guion_model::XzFunction::Compress {
                         push_stack!(value);
                     } else {
-                        push_stack!(Value::ResultOk(Box::new(value)));
+                        push_stack!(Value::ResultOk(value));
                     }
                 }
                 Err(found) if found.code == "R_TYPE_INVALID" => {
                     return Err(RuntimeError::new("R_TYPE_INVALID", found.message, span));
                 }
-                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                Err(found) => push_stack!(Value::ResultErr(entropy_error_value(
                     found.code,
                     found.message
-                )))),
+                ))),
             }
         }
         Op::Archive(function) => {
@@ -1110,15 +1108,15 @@ pub fn run_pure_instruction(
                         crate::cloned_value_allocation(&value),
                         span,
                     )?;
-                    push_stack!(Value::ResultOk(Box::new(value)));
+                    push_stack!(Value::ResultOk(value));
                 }
                 Err(found) if found.code == "R_COLLECTION_LIMIT" => {
                     return Err(RuntimeError::new("R_COLLECTION_LIMIT", found.message, span));
                 }
-                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                Err(found) => push_stack!(Value::ResultErr(entropy_error_value(
                     found.code,
                     found.message
-                )))),
+                ))),
             }
         }
         Op::ZstdCompress | Op::SnappyCompress | Op::Lz4Compress => {
@@ -1170,14 +1168,12 @@ pub fn run_pure_instruction(
             match outcome {
                 Ok(unpacked) => {
                     charge_allocation(budget.as_ref(), unpacked.len(), instruction.span)?;
-                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(
-                        unpacked
-                    )))));
+                    push_stack!(Value::ResultOk(Value::Bytes(Shared::new(unpacked))));
                 }
-                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                Err(found) => push_stack!(Value::ResultErr(entropy_error_value(
                     found.code,
                     found.message,
-                )))),
+                ))),
             }
         }
         Op::GzipDecompress | Op::ZlibDecompress => {
@@ -1210,14 +1206,12 @@ pub fn run_pure_instruction(
             match outcome {
                 Ok(unpacked) => {
                     charge_allocation(budget.as_ref(), unpacked.len(), instruction.span)?;
-                    push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(
-                        unpacked
-                    )))));
+                    push_stack!(Value::ResultOk(Value::Bytes(Shared::new(unpacked))));
                 }
-                Err(found) => push_stack!(Value::ResultErr(Box::new(entropy_error_value(
+                Err(found) => push_stack!(Value::ResultErr(entropy_error_value(
                     found.code,
                     found.message,
-                )))),
+                ))),
             }
         }
         Op::YamlParse => {
@@ -1247,10 +1241,10 @@ pub fn run_pure_instruction(
                         budget.as_ref(),
                         instruction.span,
                     )?;
-                    push_stack!(Value::ResultOk(Box::new(value)));
+                    push_stack!(Value::ResultOk(value));
                 }
                 Err(found) => {
-                    push_stack!(Value::ResultErr(Box::new(service_error_value(
+                    push_stack!(Value::ResultErr(service_error_value(
                         crate::services::ServiceError {
                             code: found.code.to_owned(),
                             message: found.message,
@@ -1258,7 +1252,7 @@ pub fn run_pure_instruction(
                             line: found.line,
                             column: found.column,
                         }
-                    ))));
+                    )));
                 }
             }
         }
@@ -2150,16 +2144,14 @@ pub fn run_pure_instruction(
                 limits.max_integer_digits,
             );
             match result {
-                Ok(value) => push_stack!(Value::ResultOk(Box::new(finish_json_value(
+                Ok(value) => push_stack!(Value::ResultOk(finish_json_value(
                     value,
                     limits,
                     budget.as_ref(),
                     instruction.span,
-                )?))),
+                )?)),
                 Err(error) => {
-                    push_stack!(Value::ResultErr(Box::new(Value::JsonError(Box::new(
-                        error,
-                    )))))
+                    push_stack!(Value::ResultErr(Value::JsonError(Box::new(error,))))
                 }
             }
         }
@@ -2302,21 +2294,17 @@ pub fn http_response_text_value(
             "HTTP response exceeds the configured text byte limit",
         );
         error.trace.push(span);
-        return Ok(Value::ResultErr(Box::new(Value::HttpError(Box::new(
-            error,
-        )))));
+        return Ok(Value::ResultErr(Value::HttpError(Box::new(error))));
     }
     match std::str::from_utf8(body.as_ref()) {
         Ok(text) => {
             charge_allocation(budget, text.len(), span)?;
-            Ok(Value::ResultOk(Box::new(Value::Text(text.into()))))
+            Ok(Value::ResultOk(Value::Text(text.into())))
         }
         Err(_) => {
             let mut error = http_error("R_HTTP_ENCODING", "HTTP response body is not valid UTF-8");
             error.trace.push(span);
-            Ok(Value::ResultErr(Box::new(Value::HttpError(Box::new(
-                error,
-            )))))
+            Ok(Value::ResultErr(Value::HttpError(Box::new(error))))
         }
     }
 }
@@ -2396,7 +2384,7 @@ pub fn http_response_json_value(
             "HTTP response exceeds the configured text byte limit",
             span,
         )?;
-        return Ok(Value::ResultErr(Box::new(value)));
+        return Ok(Value::ResultErr(value));
     }
     let text = match std::str::from_utf8(body.as_ref()) {
         Ok(text) => text,
@@ -2408,7 +2396,7 @@ pub fn http_response_json_value(
                 "HTTP response body is not valid UTF-8",
                 span,
             )?;
-            return Ok(Value::ResultErr(Box::new(value)));
+            return Ok(Value::ResultErr(value));
         }
     };
 
@@ -2423,28 +2411,28 @@ pub fn http_response_json_value(
     match parsed {
         Ok((value, metrics)) => {
             let value = finish_measured_json(value, &metrics, limits, budget, span)?;
-            Ok(Value::ResultOk(Box::new(value)))
+            Ok(Value::ResultOk(value))
         }
         Err(JsonDecodeError::Parse(error)) => {
             let value =
                 std_error_record_value(artifact, budget, "R_JSON_PARSE", &error.to_string(), span)?;
-            Ok(Value::ResultErr(Box::new(value)))
+            Ok(Value::ResultErr(value))
         }
         Err(JsonDecodeError::DuplicateKey { key, .. }) => {
             let message = format!("JSON object contains duplicate key `{key}`");
             let value =
                 std_error_record_value(artifact, budget, "R_JSON_DUPLICATE_KEY", &message, span)?;
-            Ok(Value::ResultErr(Box::new(value)))
+            Ok(Value::ResultErr(value))
         }
     }
 }
 
 pub fn file_error_result(error: RuntimeError) -> Value {
-    Value::ResultErr(Box::new(Value::FileError(Box::new(FileErrorValue {
+    Value::ResultErr(Value::FileError(Box::new(FileErrorValue {
         code: error.code,
         message: error.message,
         trace: error.trace,
-    }))))
+    })))
 }
 
 pub fn runtime_service_resource(
@@ -2525,8 +2513,8 @@ fn toml_document_value(handle: crate::services::TomlHandle) -> Value {
 
 pub fn service_result_value(result: Result<Value, crate::services::ServiceError>) -> Value {
     match result {
-        Ok(value) => Value::ResultOk(Box::new(value)),
-        Err(error) => Value::ResultErr(Box::new(service_error_value(error))),
+        Ok(value) => Value::ResultOk(value),
+        Err(error) => Value::ResultErr(service_error_value(error)),
     }
 }
 

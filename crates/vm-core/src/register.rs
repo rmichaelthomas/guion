@@ -2024,8 +2024,8 @@ pub(super) fn run_registers<H: VmHost>(
                 }
                 Kind::IsOk => {
                     let value = match read!(instruction.a) {
-                        Value::ResultOk(_) => true,
-                        Value::ResultErr(_) => false,
+                        Value::OkOf(_) => true,
+                        Value::ErrOf(_) => false,
                         _ => exit!(),
                     };
                     commit!(0);
@@ -2033,7 +2033,7 @@ pub(super) fn run_registers<H: VmHost>(
                 }
                 Kind::IsSome => {
                     let value = match read!(instruction.a) {
-                        Value::OptionSome(_) => true,
+                        Value::SomeOf(_) => true,
                         Value::OptionNone => false,
                         _ => exit!(),
                     };
@@ -2246,8 +2246,8 @@ pub(super) fn run_registers<H: VmHost>(
                         exit!()
                     };
                     let value = match (item, some) {
-                        (Value::OptionSome(_), true) | (Value::ResultOk(_), false) => true,
-                        (Value::OptionNone, true) | (Value::ResultErr(_), false) => false,
+                        (Value::SomeOf(_), true) | (Value::OkOf(_), false) => true,
+                        (Value::OptionNone, true) | (Value::ErrOf(_), false) => false,
                         _ => exit!(),
                     };
                     // The field's copy is charged as `GetField` charges it, and never made.
@@ -2264,11 +2264,11 @@ pub(super) fn run_registers<H: VmHost>(
                     else {
                         exit!()
                     };
-                    let (Value::OptionSome(payload) | Value::ResultOk(payload)) = item else {
+                    let (Value::SomeOf(payload) | Value::OkOf(payload)) = item else {
                         exit!()
                     };
                     commit!(cloned_value_allocation_fast(item));
-                    let value = clone_value_fast(payload);
+                    let value = clone_value_fast(&payload.get());
                     drop_operands!();
                     finish_value!(value)
                 }
@@ -2451,22 +2451,19 @@ pub(super) fn run_registers<H: VmHost>(
                     finish_value!(value)
                 }
                 Kind::Unwrap => {
-                    if !matches!(
-                        read!(instruction.a),
-                        Value::ResultOk(_) | Value::OptionSome(_)
-                    ) {
+                    if !matches!(read!(instruction.a), Value::OkOf(_) | Value::SomeOf(_)) {
                         exit!();
                     }
                     commit!(0);
                     let value = match instruction.a {
                         Src::Stack(_) => match stack.pop() {
-                            Some(Value::ResultOk(payload) | Value::OptionSome(payload)) => *payload,
+                            Some(Value::OkOf(payload) | Value::SomeOf(payload)) => {
+                                payload.into_value()
+                            }
                             _ => unreachable!("the operand was checked just above"),
                         },
                         source => match read!(source) {
-                            Value::ResultOk(payload) | Value::OptionSome(payload) => {
-                                clone_value_fast(payload)
-                            }
+                            Value::OkOf(payload) | Value::SomeOf(payload) => payload.to_value(),
                             _ => unreachable!("the operand was checked just above"),
                         },
                     };
@@ -2509,7 +2506,7 @@ pub(super) fn run_registers<H: VmHost>(
                         Src::Local(slot) => clone_value_fast(&locals[slot as usize]),
                         Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
                     };
-                    let payload = Box::new(value);
+                    let payload = value;
                     finish_value!(match instruction.kind {
                         Kind::MakeOk => Value::ResultOk(payload),
                         Kind::MakeErr => Value::ResultErr(payload),
@@ -2537,7 +2534,7 @@ pub(super) fn run_registers<H: VmHost>(
                     else {
                         exit!()
                     };
-                    let result = Value::ResultOk(Box::new(Value::Json(Shared::clone(child))));
+                    let result = Value::ResultOk(Value::Json(Shared::clone(child)));
                     commit!(0);
                     drop_operands!();
                     finish_value!(result)
@@ -2551,7 +2548,7 @@ pub(super) fn run_registers<H: VmHost>(
                     };
                     commit!(0);
                     drop_operands!();
-                    finish_value!(Value::ResultOk(Box::new(field)))
+                    finish_value!(Value::ResultOk(field))
                 }
                 Kind::JsonGetText => {
                     let Some(text) = json_field(read!(instruction.a), read!(instruction.b), limits)
@@ -2562,13 +2559,13 @@ pub(super) fn run_registers<H: VmHost>(
                     commit!(size_of::<String>().saturating_add(text.len()));
                     let text = SharedText::clone(text);
                     drop_operands!();
-                    finish_value!(Value::ResultOk(Box::new(Value::Text(text))))
+                    finish_value!(Value::ResultOk(Value::Text(text)))
                 }
                 Kind::UnwrapJsonInt => {
-                    let Value::ResultOk(payload) = read!(instruction.a) else {
+                    let Value::OkOf(payload) = read!(instruction.a) else {
                         exit!()
                     };
-                    let Value::Json(child) = payload.as_ref() else {
+                    let Some(child) = payload.as_json() else {
                         exit!()
                     };
                     let Some(field) = json_small_int(child) else {
@@ -2576,13 +2573,13 @@ pub(super) fn run_registers<H: VmHost>(
                     };
                     commit!(0);
                     drop_operands!();
-                    finish_value!(Value::ResultOk(Box::new(field)))
+                    finish_value!(Value::ResultOk(field))
                 }
                 Kind::UnwrapJsonText => {
-                    let Value::ResultOk(payload) = read!(instruction.a) else {
+                    let Value::OkOf(payload) = read!(instruction.a) else {
                         exit!()
                     };
-                    let Value::Json(child) = payload.as_ref() else {
+                    let Some(child) = payload.as_json() else {
                         exit!()
                     };
                     let Some(text) = json_text(child, limits) else {
@@ -2591,7 +2588,7 @@ pub(super) fn run_registers<H: VmHost>(
                     commit!(size_of::<String>().saturating_add(text.len()));
                     let text = SharedText::clone(text);
                     drop_operands!();
-                    finish_value!(Value::ResultOk(Box::new(Value::Text(text))))
+                    finish_value!(Value::ResultOk(Value::Text(text)))
                 }
                 Kind::ParseInt => {
                     let Some(parsed) = parse_short_digits(read!(instruction.a)) else {
@@ -2599,7 +2596,7 @@ pub(super) fn run_registers<H: VmHost>(
                     };
                     commit!(0);
                     drop_operands!();
-                    finish_value!(Value::ResultOk(Box::new(parsed)))
+                    finish_value!(Value::ResultOk(parsed))
                 }
                 Kind::IndexParseInt => {
                     let (Value::List(items), Value::Int(position)) =
@@ -2619,19 +2616,18 @@ pub(super) fn run_registers<H: VmHost>(
                     };
                     commit!(cloned_value_allocation_fast(item));
                     drop_operands!();
-                    finish_value!(Value::ResultOk(Box::new(parsed)))
+                    finish_value!(Value::ResultOk(parsed))
                 }
                 Kind::UnwrapGetField {
                     record,
                     field,
                     nested,
                 } => {
-                    let (Value::ResultOk(payload) | Value::OptionSome(payload)) =
-                        read!(instruction.a)
+                    let (Value::OkOf(payload) | Value::SomeOf(payload)) = read!(instruction.a)
                     else {
                         exit!()
                     };
-                    let Value::Record(name, fields) = payload.as_ref() else {
+                    let Some((name, fields)) = payload.as_record() else {
                         exit!()
                     };
                     let Some(definition) = artifact.records.get(record as usize) else {
@@ -2718,17 +2714,17 @@ pub(super) fn run_registers<H: VmHost>(
                     }
                     let Some(value) = stack.pop() else { exit!() };
                     let charged = budget.allocate(size_of::<Value>());
-                    let wrapped = Value::OptionSome(Box::new(value));
+                    let wrapped = Value::OptionSome(value);
                     let within_limits =
                         charged && value_limit_error(&wrapped, limits, Span::default()).is_none();
                     if !within_limits {
                         if charged {
                             budget.refund_allocation(size_of::<Value>());
                         }
-                        let Value::OptionSome(value) = wrapped else {
+                        let Value::SomeOf(value) = wrapped else {
                             unreachable!("the wrapper was built just above")
                         };
-                        stack.push(*value);
+                        stack.push(value.into_value());
                         exit!();
                     }
                     fuel.remaining -= u64::from(instruction.fuel);
@@ -2992,14 +2988,10 @@ fn add_to_map_entry(
     };
     let mut update = || -> Option<()> {
         let addend = match (read_operand(program, locals, stack, instruction.c)?, unwrap) {
-            (Value::ResultOk(payload) | Value::OptionSome(payload), true) => payload.as_ref(),
-            (value, false) => value,
+            (Value::OkOf(payload) | Value::SomeOf(payload), true) => payload.as_small_int()?,
+            (Value::Int(addend), false) => addend.small()?,
             _ => return None,
         };
-        let Value::Int(addend) = addend else {
-            return None;
-        };
-        let addend = addend.small()?;
         let Value::Text(key) = read_operand(program, locals, stack, instruction.b)? else {
             return None;
         };

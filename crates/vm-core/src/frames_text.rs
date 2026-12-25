@@ -1695,7 +1695,7 @@ mod bench {
                     })
                 };
                 best = best.min(start.elapsed());
-                assert!(matches!(result, Ok(Value::ResultOk(_))));
+                assert!(matches!(result, Ok(Value::OkOf(_))));
             }
             eprintln!("{label}: {best:?}");
         }
@@ -1817,8 +1817,8 @@ mod chunked_reads {
         })
         .expect("no runtime error");
         match result {
-            Value::ResultOk(mapping) => Ok(format!("{mapping:?}")),
-            Value::ResultErr(error) => Err(format!("{error:?}")),
+            Value::OkOf(mapping) => Ok(format!("{mapping:?}")),
+            Value::ErrOf(error) => Err(format!("{error:?}")),
             other => panic!("unexpected {other:?}"),
         }
     }

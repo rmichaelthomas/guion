@@ -421,10 +421,8 @@ impl Instance {
             }
         }
         Ok(match self.together.tasks[index].outcome.clone() {
-            Some(Outcome::Value(value)) => Value::ResultOk(Box::new(value)),
-            Some(Outcome::Fault(fault)) => {
-                Value::ResultErr(Box::new(Value::TaskError(Box::new(fault))))
-            }
+            Some(Outcome::Value(value)) => Value::ResultOk(value),
+            Some(Outcome::Fault(fault)) => Value::ResultErr(Value::TaskError(Box::new(fault))),
             None => unreachable!("the wait above always settles the task"),
         })
     }
@@ -638,20 +636,20 @@ impl Instance {
         let mut state = channel.lock();
         loop {
             if state.closed {
-                return Ok(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                return Ok(Value::ResultErr(Value::TaskError(Box::new(
                     TaskErrorValue {
                         index: BigInt::from_usize(0),
                         code: "R_CHANNEL_CLOSED".into(),
                         message: "the channel was closed".into(),
                         trace: vec![span],
                     },
-                )))));
+                ))));
             }
             if state.queue.len() < state.capacity {
                 state.queue.push_back(value);
                 drop(state);
                 channel.changed.notify_all();
-                return Ok(Value::ResultOk(Box::new(Value::Unit)));
+                return Ok(Value::ResultOk(Value::Unit));
             }
             self.wait_cancelled(budget, span)?;
             state = match channel
@@ -677,7 +675,7 @@ impl Instance {
             if let Some(value) = state.queue.pop_front() {
                 drop(state);
                 channel.changed.notify_all();
-                return Ok(Value::OptionSome(Box::new(value)));
+                return Ok(Value::OptionSome(value));
             }
             if state.closed {
                 return Ok(Value::OptionNone);
@@ -743,7 +741,7 @@ impl Instance {
                     if let Some(value) = state.queue.pop_front() {
                         drop(state);
                         channel.changed.notify_all();
-                        Some(Value::OptionSome(Box::new(value)))
+                        Some(Value::OptionSome(value))
                     } else if state.closed {
                         Some(Value::OptionNone)
                     } else {
@@ -751,10 +749,10 @@ impl Instance {
                     }
                 };
                 if let Some(payload) = payload {
-                    return Ok(Value::OptionSome(Box::new(Value::Record(
+                    return Ok(Value::OptionSome(Value::Record(
                         name,
                         Shared::new(vec![Value::Int(BigInt::from_usize(position)), payload]),
-                    ))));
+                    )));
                 }
             }
             self.wait_cancelled(budget, span)?;

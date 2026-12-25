@@ -168,9 +168,9 @@ impl Instance {
             limit,
             finished: None,
         });
-        Value::ResultOk(Box::new(Value::Int(BigInt::from_usize(
+        Value::ResultOk(Value::Int(BigInt::from_usize(
             self.processes.slots.len() - 1,
-        ))))
+        )))
     }
 
     /// `process_line`: the next line the command printed, waiting for one; `None` once its output
@@ -185,9 +185,9 @@ impl Instance {
             let started = self.started(handle, span)?;
             match started.lines.recv_timeout(Duration::from_millis(5)) {
                 Ok(line) => {
-                    return Ok(Value::OptionSome(Box::new(Value::Text(SharedText::from(
+                    return Ok(Value::OptionSome(Value::Text(SharedText::from(
                         String::from_utf8_lossy(&line).as_ref(),
-                    )))));
+                    ))));
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     if started.exceeded.load(Ordering::SeqCst) {
@@ -215,7 +215,7 @@ impl Instance {
         };
         Ok(
             match pipe.write_all(input.as_bytes()).and_then(|()| pipe.flush()) {
-                Ok(()) => Value::ResultOk(Box::new(Value::Unit)),
+                Ok(()) => Value::ResultOk(Value::Unit),
                 Err(error) => failure(
                     "E_PROCESS_WRITE",
                     format!("cannot write to `{}`: {error}", started.command),
@@ -230,7 +230,7 @@ impl Instance {
         span: Span,
     ) -> Result<Value, RuntimeError> {
         self.started(handle, span)?.stdin.take();
-        Ok(Value::ResultOk(Box::new(Value::Unit)))
+        Ok(Value::ResultOk(Value::Unit))
     }
 
     /// `process_wait`: wait for the command to exit. The result is `[exit code, output not read
@@ -284,11 +284,11 @@ impl Instance {
         if !unread.is_empty() {
             rest.push('\n');
         }
-        let done = Value::ResultOk(Box::new(Value::List(Shared::new(vec![
+        let done = Value::ResultOk(Value::List(Shared::new(vec![
             text(&exit_code(status).to_string()),
             text(&rest),
             text(&String::from_utf8_lossy(&stderr)),
-        ]))));
+        ])));
         started.finished = Some(done.clone());
         Ok(done)
     }

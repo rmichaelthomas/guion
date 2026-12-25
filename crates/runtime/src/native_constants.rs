@@ -107,15 +107,19 @@ impl NativeConstants {
             (Type::Option(_), Value::OptionNone) => {
                 self.add_tagged(NATIVE_TAGGED_OPTION_NONE, None, records)
             }
-            (Type::Option(inner), Value::OptionSome(held)) => {
-                self.add_tagged(NATIVE_TAGGED_OPTION_SOME, Some((held, inner)), records)
+            (Type::Option(inner), Value::SomeOf(held)) => self.add_tagged(
+                NATIVE_TAGGED_OPTION_SOME,
+                Some((&held.get(), inner)),
+                records,
+            ),
+            (Type::Result(ok, _), Value::OkOf(held)) => {
+                self.add_tagged(NATIVE_TAGGED_RESULT_OK, Some((&held.get(), ok)), records)
             }
-            (Type::Result(ok, _), Value::ResultOk(held)) => {
-                self.add_tagged(NATIVE_TAGGED_RESULT_OK, Some((held, ok)), records)
-            }
-            (Type::Result(_, error), Value::ResultErr(held)) => {
-                self.add_tagged(NATIVE_TAGGED_RESULT_ERR, Some((held, error)), records)
-            }
+            (Type::Result(_, error), Value::ErrOf(held)) => self.add_tagged(
+                NATIVE_TAGGED_RESULT_ERR,
+                Some((&held.get(), error)),
+                records,
+            ),
             (Type::Text, Value::Text(_))
             | (Type::Bytes, Value::Bytes(_))
             | (Type::Unit, Value::Unit) => self.add_value(value, None, ty, records),

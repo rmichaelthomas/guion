@@ -24,7 +24,7 @@ fn text(value: impl AsRef<str>) -> Value {
 }
 
 fn ok(value: Value) -> Value {
-    Value::ResultOk(Box::new(value))
+    Value::ResultOk(value)
 }
 
 /// Turns an engine error into a runtime error; `path` names the archive for host failures.

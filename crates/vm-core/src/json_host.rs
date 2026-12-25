@@ -46,7 +46,7 @@ fn json_decode_error_value(error: JsonDecodeError) -> Value {
             column,
         },
     };
-    Value::ResultErr(Box::new(Value::JsonError(Box::new(error))))
+    Value::ResultErr(Value::JsonError(Box::new(error)))
 }
 
 /// The layout `json_stringify_with` and `json_reformat` ask for: pops the `indent` and `indented`
@@ -387,7 +387,7 @@ pub fn run_json_instruction(
                 }
             };
             let value = finish_measured_json(value, &metrics, &limits, budget, span)?;
-            stack.push(Value::ResultOk(Box::new(value)));
+            stack.push(Value::ResultOk(value));
         }
         Op::JsonStringify => {
             let Value::Json(value) = pop(stack, span)? else {
@@ -527,7 +527,7 @@ pub fn run_json_instruction(
                 ));
             }
             charge_allocation(budget, size_of::<String>().saturating_add(text.len()), span)?;
-            stack.push(Value::ResultOk(Box::new(Value::Text(text.into()))));
+            stack.push(Value::ResultOk(Value::Text(text.into())));
         }
         Op::JsonKeys => {
             let Value::Json(value) = pop(stack, span)? else {
@@ -542,14 +542,14 @@ pub fn run_json_instruction(
                     SharedJson::Array(_) => "array",
                     SharedJson::Object(_) => "object",
                 };
-                stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
+                stack.push(Value::ResultErr(Value::JsonError(Box::new(
                     JsonErrorValue {
                         code: "R_JSON_TYPE".into(),
                         message: format!("json_keys expects a JSON object, found {found}"),
                         line: 0,
                         column: 0,
                     },
-                )))));
+                ))));
                 return Ok(true);
             };
             if object.len() > limits.max_collection_items {
@@ -569,7 +569,7 @@ pub fn run_json_instruction(
                 .keys()
                 .map(|key| Value::Text(key.as_str().into()))
                 .collect();
-            stack.push(Value::ResultOk(Box::new(Value::from_list_items(keys))));
+            stack.push(Value::ResultOk(Value::from_list_items(keys)));
         }
         Op::JsonKeysOrdered => {
             let Value::Json(value) = pop(stack, span)? else {
@@ -584,14 +584,14 @@ pub fn run_json_instruction(
                     SharedJson::Array(_) => "array",
                     SharedJson::Object(_) => "object",
                 };
-                stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
+                stack.push(Value::ResultErr(Value::JsonError(Box::new(
                     JsonErrorValue {
                         code: "R_JSON_TYPE".into(),
                         message: format!("json_keys_ordered expects a JSON object, found {found}"),
                         line: 0,
                         column: 0,
                     },
-                )))));
+                ))));
                 return Ok(true);
             };
             if object.len() > limits.max_collection_items {
@@ -612,7 +612,7 @@ pub fn run_json_instruction(
                 .into_iter()
                 .map(|key| Value::Text(key.as_str().into()))
                 .collect();
-            stack.push(Value::ResultOk(Box::new(Value::from_list_items(keys))));
+            stack.push(Value::ResultOk(Value::from_list_items(keys)));
         }
         Op::JsonKeysInOrder => {
             let Value::Text(source) = pop(stack, span)? else {
@@ -643,14 +643,14 @@ pub fn run_json_instruction(
                     SharedJson::Array(_) => "array",
                     SharedJson::Object(_) => "object",
                 };
-                stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
+                stack.push(Value::ResultErr(Value::JsonError(Box::new(
                     JsonErrorValue {
                         code: "R_JSON_TYPE".into(),
                         message: format!("json_keys_in_order expects a JSON object, found {found}"),
                         line: 0,
                         column: 0,
                     },
-                )))));
+                ))));
                 return Ok(true);
             };
             if object.len() > limits.max_collection_items {
@@ -675,7 +675,7 @@ pub fn run_json_instruction(
                 .into_iter()
                 .map(|key| Value::Text(key.as_str().into()))
                 .collect();
-            stack.push(Value::ResultOk(Box::new(Value::from_list_items(keys))));
+            stack.push(Value::ResultOk(Value::from_list_items(keys)));
         }
         Op::JsonErrorMessage | Op::JsonErrorLine | Op::JsonErrorColumn | Op::JsonErrorCode => {
             let Value::JsonError(error) = pop(stack, span)? else {
@@ -774,11 +774,9 @@ pub fn run_json_instruction(
                             span,
                         )?;
                     }
-                    stack.push(Value::ResultOk(Box::new(value)));
+                    stack.push(Value::ResultOk(value));
                 }
-                Err(error) => stack.push(Value::ResultErr(Box::new(Value::JsonError(Box::new(
-                    error,
-                ))))),
+                Err(error) => stack.push(Value::ResultErr(Value::JsonError(Box::new(error)))),
             }
         }
         Op::JsonGet => {

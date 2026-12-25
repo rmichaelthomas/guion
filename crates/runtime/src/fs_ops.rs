@@ -34,7 +34,7 @@ pub(crate) fn file_error(
 }
 
 fn ok(value: Value) -> Value {
-    Value::ResultOk(Box::new(value))
+    Value::ResultOk(value)
 }
 
 fn int(value: i64) -> Value {
@@ -681,7 +681,7 @@ mod disk_usage_tests {
 
     fn ok_value(outcome: Outcome) -> Value {
         match outcome.unwrap() {
-            Value::ResultOk(inner) => *inner,
+            Value::OkOf(inner) => inner.into_value(),
             other => panic!("expected Ok, got {other:?}"),
         }
     }

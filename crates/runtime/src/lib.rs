@@ -2790,14 +2790,14 @@ impl VmHost for Instance {
                     if let Some(task) = waited_task {
                         let timed_out = matches!(
                             values.first(),
-                            Some(Value::ResultErr(error))
-                                if matches!(error.as_ref(), Value::TaskError(fault) if fault.code == "R_DEADLINE")
+                            Some(Value::ErrOf(error))
+                                if matches!(&*error.get(), Value::TaskError(fault) if fault.code == "R_DEADLINE")
                         );
                         self.task_settle_replayed_wait(&task, timed_out, budget, instruction.span)?;
                     }
                     if let Some(Value::List(tasks)) = raced_tasks {
                         let winner = match values.first() {
-                            Some(Value::OptionSome(ready)) => match ready.as_ref() {
+                            Some(Value::SomeOf(ready)) => match &*ready.get() {
                                 Value::Record(_, fields) => match fields.first() {
                                     Some(Value::Int(position)) => position.to_usize(),
                                     _ => None,
@@ -3635,10 +3635,8 @@ impl Instance {
                         let outcomes = items
                             .into_iter()
                             .map(|item| match item {
-                                Ok(value) => Value::ResultOk(Box::new(value)),
-                                Err(error) => {
-                                    Value::ResultErr(Box::new(Value::TaskError(Box::new(error))))
-                                }
+                                Ok(value) => Value::ResultOk(value),
+                                Err(error) => Value::ResultErr(Value::TaskError(Box::new(error))),
                             })
                             .collect::<Vec<_>>();
                         push_stack!(Value::List(Shared::new(outcomes)));
@@ -3714,12 +3712,10 @@ impl Instance {
                     instruction.span,
                 ) {
                     Ok(ParallelOutcome::Whole(Ok(results))) => {
-                        push_stack!(Value::ResultOk(Box::new(Value::from_list_items(results))))
+                        push_stack!(Value::ResultOk(Value::from_list_items(results)))
                     }
                     Ok(ParallelOutcome::Whole(Err(error))) => {
-                        push_stack!(Value::ResultErr(Box::new(Value::TaskError(Box::new(
-                            error
-                        )))))
+                        push_stack!(Value::ResultErr(Value::TaskError(Box::new(error))))
                     }
                     Ok(ParallelOutcome::Items(_)) => {
                         return Err(RuntimeError::new(
@@ -3837,7 +3833,7 @@ impl Instance {
                             size_of::<String>().saturating_add(text.len()),
                             instruction.span,
                         )?;
-                        push_stack!(Value::ResultOk(Box::new(Value::Text(text.into()))));
+                        push_stack!(Value::ResultOk(Value::Text(text.into())));
                     }
                     Err(mut error) => {
                         if budget.is_cancelled() {
@@ -3846,9 +3842,7 @@ impl Instance {
                         }
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
                         error.trace.push(instruction.span);
-                        push_stack!(Value::ResultErr(Box::new(Value::HttpError(Box::new(
-                            error
-                        )))));
+                        push_stack!(Value::ResultErr(Value::HttpError(Box::new(error))));
                     }
                 }
             }
@@ -3873,9 +3867,7 @@ impl Instance {
                                     "per-request timeout_ms must be a positive 64-bit integer",
                                 );
                                 error.trace.push(instruction.span);
-                                push_stack!(Value::ResultErr(Box::new(Value::HttpError(
-                                    Box::new(error)
-                                ))));
+                                push_stack!(Value::ResultErr(Value::HttpError(Box::new(error))));
                                 return Ok(());
                             }
                         },
@@ -3979,14 +3971,14 @@ impl Instance {
                                 .into_iter()
                                 .map(|(key, value)| (key, Value::Text(value.into())))
                                 .collect();
-                            push_stack!(Value::ResultOk(Box::new(Value::Record(
+                            push_stack!(Value::ResultOk(Value::Record(
                                 "HttpResponse".into(),
                                 Shared::new(vec![
                                     Value::Int(BigInt::from_i64(response.status as i64)),
                                     Value::Map(Shared::new(response_headers)),
                                     Value::Bytes(Shared::new(response.body)),
                                 ]),
-                            ))));
+                            )));
                         } else {
                             match response.into_text_json(self.policy.max_text_bytes) {
                                 Ok(response) => {
@@ -3997,13 +3989,13 @@ impl Instance {
                                         budget.as_ref(),
                                         instruction.span,
                                     )?;
-                                    push_stack!(Value::ResultOk(Box::new(value)));
+                                    push_stack!(Value::ResultOk(value));
                                 }
                                 Err(mut error) => {
                                     self.finish_effect(effect, EffectOutcome::ReturnedError);
                                     error.trace.push(instruction.span);
-                                    push_stack!(Value::ResultErr(Box::new(Value::HttpError(
-                                        Box::new(error)
+                                    push_stack!(Value::ResultErr(Value::HttpError(Box::new(
+                                        error
                                     ))));
                                 }
                             }
@@ -4016,9 +4008,7 @@ impl Instance {
                         }
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
                         error.trace.push(instruction.span);
-                        push_stack!(Value::ResultErr(Box::new(Value::HttpError(Box::new(
-                            error
-                        )))));
+                        push_stack!(Value::ResultErr(Value::HttpError(Box::new(error))));
                     }
                 }
             }
@@ -4050,8 +4040,8 @@ impl Instance {
                     Ok(handle) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
                         let (owner, id) = handle.parts();
-                        push_stack!(Value::ResultOk(Box::new(Value::NativeResource(
-                            Shared::new(NativeResourceValue::new("FileReader", owner, id),)
+                        push_stack!(Value::ResultOk(Value::NativeResource(Shared::new(
+                            NativeResourceValue::new("FileReader", owner, id),
                         ))));
                     }
                     Err(error) => {
@@ -4079,7 +4069,7 @@ impl Instance {
                 let handle = runtime_reader_handle(&value, instruction.span)?;
                 if instruction.op == Op::FileClose {
                     match self.readers.close(handle) {
-                        Ok(()) => push_stack!(Value::ResultOk(Box::new(Value::Unit))),
+                        Ok(()) => push_stack!(Value::ResultOk(Value::Unit)),
                         Err(error) => {
                             let error = reader_runtime_error(
                                 error.kind,
@@ -4096,16 +4086,16 @@ impl Instance {
                     }
                 } else if instruction.op == Op::FileNextLine {
                     match self.readers.next_line(handle) {
-                        Ok(Some(line)) => push_stack!(Value::ResultOk(Box::new(
-                            Value::OptionSome(Box::new(Value::Record(
+                        Ok(Some(line)) => {
+                            push_stack!(Value::ResultOk(Value::OptionSome(Value::Record(
                                 source_line_record_name(),
                                 Shared::new(vec![
                                     Value::Int(BigInt::from_usize(line.number)),
                                     Value::Text(line.text)
                                 ]),
-                            )))
-                        ))),
-                        Ok(None) => push_stack!(Value::ResultOk(Box::new(Value::OptionNone))),
+                            ))))
+                        }
+                        Ok(None) => push_stack!(Value::ResultOk(Value::OptionNone)),
                         Err(error) => push_stack!(file_error_result(reader_runtime_error(
                             error.kind,
                             error.message,
@@ -4123,17 +4113,15 @@ impl Instance {
                                     .fields
                                     .iter()
                                     .all(|field| field.len() <= self.policy.max_text_bytes);
-                            let result = Value::ResultOk(Box::new(Value::OptionSome(Box::new(
-                                Value::Record(
-                                    csv_row_record_name(),
-                                    Shared::new(vec![
-                                        Value::Int(BigInt::from_usize(row.start_line)),
-                                        Value::from_list_items(
-                                            row.fields.into_iter().map(Value::Text).collect(),
-                                        ),
-                                    ]),
-                                ),
-                            ))));
+                            let result = Value::ResultOk(Value::OptionSome(Value::Record(
+                                csv_row_record_name(),
+                                Shared::new(vec![
+                                    Value::Int(BigInt::from_usize(row.start_line)),
+                                    Value::from_list_items(
+                                        row.fields.into_iter().map(Value::Text).collect(),
+                                    ),
+                                ]),
+                            )));
                             if !within_limits {
                                 if let Some(error) =
                                     value_limit_error(&result, &self.policy, instruction.span)
@@ -4143,7 +4131,7 @@ impl Instance {
                             }
                             push_stack!(result);
                         }
-                        Ok(None) => push_stack!(Value::ResultOk(Box::new(Value::OptionNone))),
+                        Ok(None) => push_stack!(Value::ResultOk(Value::OptionNone)),
                         Err(error) => {
                             let (code, line, column, message) = match error {
                                 stdlib_data::CsvError::Reader(error) => {
@@ -4243,9 +4231,9 @@ impl Instance {
                             self.finish_effect(effect, EffectOutcome::ReturnedError);
                             return Err(error);
                         }
-                        let result = Value::ResultOk(Box::new(Value::from_list_items(
+                        let result = Value::ResultOk(Value::from_list_items(
                             columns.into_iter().map(csv_column_value).collect(),
-                        )));
+                        ));
                         if let Some(error) =
                             value_limit_error(&result, &self.policy, instruction.span)
                         {
@@ -4398,7 +4386,7 @@ impl Instance {
                 match result {
                     Ok(value) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
-                        push_stack!(Value::ResultOk(Box::new(value)));
+                        push_stack!(Value::ResultOk(value));
                     }
                     Err(failure) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -4523,12 +4511,12 @@ impl Instance {
                             }
                             return Err(error);
                         }
-                        let result = Value::ResultOk(Box::new(Value::from_list_items(
+                        let result = Value::ResultOk(Value::from_list_items(
                             columns
                                 .into_iter()
                                 .map(|column| parquet_column_value(column, keyed))
                                 .collect(),
-                        )));
+                        ));
                         if let Some(error) =
                             value_limit_error(&result, &self.policy, instruction.span)
                         {
@@ -4639,9 +4627,7 @@ impl Instance {
                 match result {
                     Ok(rows) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
-                        push_stack!(Value::ResultOk(Box::new(Value::Int(BigInt::from_i64(
-                            rows as i64
-                        )))));
+                        push_stack!(Value::ResultOk(Value::Int(BigInt::from_i64(rows as i64))));
                     }
                     Err(failure) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -4788,7 +4774,7 @@ impl Instance {
                 self.finish_effect(
                     effect,
                     match &outcome {
-                        Ok(Value::ResultErr(_)) => EffectOutcome::ReturnedError,
+                        Ok(Value::ErrOf(_)) => EffectOutcome::ReturnedError,
                         _ => EffectOutcome::Returned,
                     },
                 );
@@ -4825,7 +4811,7 @@ impl Instance {
                 self.finish_effect(
                     effect,
                     match &outcome {
-                        Ok(Value::ResultErr(_)) => EffectOutcome::ReturnedError,
+                        Ok(Value::ErrOf(_)) => EffectOutcome::ReturnedError,
                         _ => EffectOutcome::Returned,
                     },
                 );
@@ -4858,7 +4844,7 @@ impl Instance {
                 self.finish_effect(
                     effect,
                     match &outcome {
-                        Ok(Value::ResultErr(_)) => EffectOutcome::ReturnedError,
+                        Ok(Value::ErrOf(_)) => EffectOutcome::ReturnedError,
                         _ => EffectOutcome::Returned,
                     },
                 );
@@ -4921,7 +4907,7 @@ impl Instance {
                         self.finish_effect(
                             effect,
                             match &outcome {
-                                Value::ResultErr(_) => EffectOutcome::ReturnedError,
+                                Value::ErrOf(_) => EffectOutcome::ReturnedError,
                                 _ => EffectOutcome::Returned,
                             },
                         );
@@ -4966,7 +4952,7 @@ impl Instance {
                         self.finish_effect(
                             effect,
                             match &outcome {
-                                Value::ResultErr(_) => EffectOutcome::ReturnedError,
+                                Value::ErrOf(_) => EffectOutcome::ReturnedError,
                                 _ => EffectOutcome::Returned,
                             },
                         );
@@ -5066,7 +5052,7 @@ impl Instance {
                                 )
                             })
                             .collect();
-                        push_stack!(Value::ResultOk(Box::new(Value::from_list_items(values))));
+                        push_stack!(Value::ResultOk(Value::from_list_items(values)));
                     }
                     Err(error) if error.code == "E_FS_WALK_LIMIT" => {
                         return Err(RuntimeError::new(
@@ -5106,17 +5092,17 @@ impl Instance {
                             }
                         };
                         match filled {
-                            Ok(()) => Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes)))),
-                            Err(message) => Value::ResultErr(Box::new(entropy_error_value(
+                            Ok(()) => Value::ResultOk(Value::Bytes(Shared::new(bytes))),
+                            Err(message) => Value::ResultErr(entropy_error_value(
                                 "E_ENTROPY_UNAVAILABLE",
                                 message,
-                            ))),
+                            )),
                         }
                     }
-                    _ => Value::ResultErr(Box::new(entropy_error_value(
+                    _ => Value::ResultErr(entropy_error_value(
                         "E_RANDOM_COUNT",
                         format!("random byte count must be between 0 and {ENTROPY_MAX_BYTES}"),
-                    ))),
+                    )),
                 };
                 push_stack!(outcome);
             }
@@ -5129,18 +5115,14 @@ impl Instance {
                 let value = match outcome {
                     Ok(Some(line)) => {
                         charge_allocation(budget.as_ref(), line.len(), instruction.span)?;
-                        Value::ResultOk(Box::new(Value::OptionSome(Box::new(Value::Text(
-                            line.into(),
-                        )))))
+                        Value::ResultOk(Value::OptionSome(Value::Text(line.into())))
                     }
-                    Ok(None) => Value::ResultOk(Box::new(Value::OptionNone)),
-                    Err(error) => {
-                        Value::ResultErr(Box::new(entropy_error_value(error.code, error.message)))
-                    }
+                    Ok(None) => Value::ResultOk(Value::OptionNone),
+                    Err(error) => Value::ResultErr(entropy_error_value(error.code, error.message)),
                 };
                 self.finish_effect(
                     effect,
-                    if matches!(value, Value::ResultErr(_)) {
+                    if matches!(value, Value::ErrOf(_)) {
                         EffectOutcome::ReturnedError
                     } else {
                         EffectOutcome::Returned
@@ -5158,15 +5140,13 @@ impl Instance {
                 let value = match outcome {
                     Ok(bytes) => {
                         charge_allocation(budget.as_ref(), bytes.len(), instruction.span)?;
-                        Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes))))
+                        Value::ResultOk(Value::Bytes(Shared::new(bytes)))
                     }
-                    Err(error) => {
-                        Value::ResultErr(Box::new(entropy_error_value(error.code, error.message)))
-                    }
+                    Err(error) => Value::ResultErr(entropy_error_value(error.code, error.message)),
                 };
                 self.finish_effect(
                     effect,
-                    if matches!(value, Value::ResultErr(_)) {
+                    if matches!(value, Value::ErrOf(_)) {
                         EffectOutcome::ReturnedError
                     } else {
                         EffectOutcome::Returned
@@ -5268,7 +5248,7 @@ impl Instance {
                     return Ok(());
                 }
                 self.finish_effect(effect, EffectOutcome::Returned);
-                push_stack!(Value::ResultOk(Box::new(Value::Unit)));
+                push_stack!(Value::ResultOk(Value::Unit));
             }
             Op::SqliteBegin | Op::SqliteBeginRead => {
                 let (owner, id) = runtime_service_resource(&pop!(), "Db", instruction.span)?;
@@ -5439,7 +5419,7 @@ impl Instance {
                 )?;
                 let effect = self.begin_effect(EffectKind::FileRead, path);
                 self.finish_effect(effect, EffectOutcome::Returned);
-                push_stack!(Value::ResultOk(Box::new(Value::Text(text.into()))));
+                push_stack!(Value::ResultOk(Value::Text(text.into())));
             }
             Op::FileOpenWriter => {
                 let path = match pop!() {
@@ -5469,8 +5449,8 @@ impl Instance {
                     Ok(handle) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
                         let (owner, id) = handle.parts();
-                        push_stack!(Value::ResultOk(Box::new(Value::NativeResource(
-                            Shared::new(NativeResourceValue::new("FileWriter", owner, id),)
+                        push_stack!(Value::ResultOk(Value::NativeResource(Shared::new(
+                            NativeResourceValue::new("FileWriter", owner, id),
                         ))));
                     }
                     Err(error) => {
@@ -5500,7 +5480,7 @@ impl Instance {
                     .readers
                     .write(handle, &content, self.policy.max_file_bytes)
                 {
-                    Ok(()) => push_stack!(Value::ResultOk(Box::new(Value::Unit))),
+                    Ok(()) => push_stack!(Value::ResultOk(Value::Unit)),
                     Err(error) => {
                         let error = RuntimeError::new(
                             writer_error_code(error.kind),
@@ -5518,7 +5498,7 @@ impl Instance {
                 let value = pop!();
                 let handle = runtime_writer_handle(&value, instruction.span)?;
                 match self.readers.close_writer(handle) {
-                    Ok(()) => push_stack!(Value::ResultOk(Box::new(Value::Unit))),
+                    Ok(()) => push_stack!(Value::ResultOk(Value::Unit)),
                     Err(error) => push_stack!(file_error_result(RuntimeError::new(
                         writer_error_code(error.kind),
                         error.message,
@@ -5572,7 +5552,7 @@ impl Instance {
                     return Ok(());
                 }
                 self.finish_effect(effect, EffectOutcome::Returned);
-                push_stack!(Value::ResultOk(Box::new(Value::Unit)));
+                push_stack!(Value::ResultOk(Value::Unit));
             }
             Op::WriteTextAtomic => {
                 let content = match pop!() {
@@ -5627,7 +5607,7 @@ impl Instance {
                     return Ok(());
                 }
                 self.finish_effect(effect, EffectOutcome::Returned);
-                push_stack!(Value::ResultOk(Box::new(Value::Unit)));
+                push_stack!(Value::ResultOk(Value::Unit));
             }
             Op::ReadBytes => {
                 let path = match pop!() {
@@ -5690,7 +5670,7 @@ impl Instance {
                 )?;
                 let effect = self.begin_effect(EffectKind::FileRead, path.as_ref());
                 self.finish_effect(effect, EffectOutcome::Returned);
-                push_stack!(Value::ResultOk(Box::new(Value::Bytes(Shared::new(bytes)))));
+                push_stack!(Value::ResultOk(Value::Bytes(Shared::new(bytes))));
             }
             Op::WriteBytes => {
                 let content = match pop!() {
@@ -5738,7 +5718,7 @@ impl Instance {
                     return Ok(());
                 }
                 self.finish_effect(effect, EffectOutcome::Returned);
-                push_stack!(Value::ResultOk(Box::new(Value::Unit)));
+                push_stack!(Value::ResultOk(Value::Unit));
             }
             Op::Args => {
                 let allocation = self.policy.arguments.iter().fold(
@@ -5855,7 +5835,7 @@ impl Instance {
                 match std::env::var(name.as_ref()) {
                     Ok(value) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
-                        push_stack!(Value::OptionSome(Box::new(Value::Text(value.into()))))
+                        push_stack!(Value::OptionSome(Value::Text(value.into())))
                     }
                     Err(std::env::VarError::NotPresent) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
@@ -7016,8 +6996,8 @@ impl Instance {
                         native_records.push(descriptor);
                         Some((&**native_records.last()? as *const NativeRecord) as i64)
                     }
-                    (Value::OptionSome(_) | Value::OptionNone, Type::Option(_))
-                    | (Value::ResultOk(_) | Value::ResultErr(_), Type::Result(_, _)) => {
+                    (Value::SomeOf(_) | Value::OptionNone, Type::Option(_))
+                    | (Value::OkOf(_) | Value::ErrOf(_), Type::Result(_, _)) => {
                         native_arena.encode_native_value(value.clone())
                     }
                     // Native list indexing dereferences a list descriptor, so a plain
@@ -7612,18 +7592,18 @@ impl Instance {
                     let mut outcomes = Vec::with_capacity(items.len());
                     for (index, item) in items.into_iter().enumerate() {
                         match call(self, vec![item]) {
-                            Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
+                            Ok(value) => outcomes.push(Value::ResultOk(value)),
                             Err(error) if error.code == "R_CANCELLED" => return Err(error),
                             Err(error) => {
                                 let mut trace = error.trace;
                                 trace.push(span);
-                                outcomes.push(Value::ResultErr(Box::new(Value::TaskError(
-                                    Box::new(TaskErrorValue {
+                                outcomes.push(Value::ResultErr(Value::TaskError(Box::new(
+                                    TaskErrorValue {
                                         index: BigInt::from_usize(index),
                                         code: error.code,
                                         message: error.message,
                                         trace,
-                                    }),
+                                    },
                                 ))));
                             }
                         }
@@ -8257,21 +8237,22 @@ impl Instance {
                 let mut outcomes = Vec::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
                     match self.batch_step_words(batch, entry, budget, span, &call, None, *item) {
-                        Ok(Slot::Word(word)) => outcomes
-                            .push(Value::ResultOk(Box::new(scalar_value(word, &batch.result)))),
-                        Ok(Slot::Big(value)) => outcomes.push(Value::ResultOk(Box::new(value))),
+                        Ok(Slot::Word(word)) => {
+                            outcomes.push(Value::ResultOk(scalar_value(word, &batch.result)))
+                        }
+                        Ok(Slot::Big(value)) => outcomes.push(Value::ResultOk(value)),
                         Err(error) if error.code == "R_CANCELLED" => return Err(error),
                         Err(error) => {
                             let mut trace = error.trace;
                             trace.push(span);
-                            outcomes.push(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                            outcomes.push(Value::ResultErr(Value::TaskError(Box::new(
                                 TaskErrorValue {
                                     index: BigInt::from_usize(index),
                                     code: error.code,
                                     message: error.message,
                                     trace,
                                 },
-                            )))));
+                            ))));
                         }
                     }
                 }
@@ -8539,19 +8520,19 @@ impl Instance {
                 for index in 0..count {
                     let item = list.get(index);
                     match self.batch_step(batch, entry, budget, span, call, None, &item) {
-                        Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
+                        Ok(value) => outcomes.push(Value::ResultOk(value)),
                         Err(error) if error.code == "R_CANCELLED" => return Err(error),
                         Err(error) => {
                             let mut trace = error.trace;
                             trace.push(span);
-                            outcomes.push(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                            outcomes.push(Value::ResultErr(Value::TaskError(Box::new(
                                 TaskErrorValue {
                                     index: BigInt::from_usize(index),
                                     code: error.code,
                                     message: error.message,
                                     trace,
                                 },
-                            )))));
+                            ))));
                         }
                     }
                 }
@@ -10243,8 +10224,8 @@ fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
         Value::Record(_, fields) => fields
             .iter()
             .for_each(|field| collect_function_values(field, found)),
-        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-            collect_function_values(inner, found)
+        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
+            collect_function_values(&inner.get(), found)
         }
         // Every value is looked at. (A call through a function value of unknown origin is
         // covered again by `reaches_outside_effect`.)
@@ -10263,9 +10244,9 @@ fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
                     Value::Function(_)
                         | Value::Closure(..)
                         | Value::Record(..)
-                        | Value::OptionSome(_)
-                        | Value::ResultOk(_)
-                        | Value::ResultErr(_)
+                        | Value::SomeOf(_)
+                        | Value::OkOf(_)
+                        | Value::ErrOf(_)
                         | Value::List(_)
                         | Value::Map(_)
                 )
@@ -10652,8 +10633,8 @@ fn value_cannot_cross_threads(value: &Value) -> bool {
             .iter_unordered()
             .next()
             .is_some_and(|(_, value)| value_cannot_cross_threads(value)),
-        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-            value_cannot_cross_threads(inner)
+        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
+            value_cannot_cross_threads(&inner.get())
         }
         _ => false,
     }
@@ -14973,8 +14954,8 @@ fn input_value_allocation(value: &Value) -> usize {
         ),
         Value::Json(_) => 0,
         Value::Task(_) | Value::Channel(_) => size_of::<Value>(),
-        Value::OptionSome(value) | Value::ResultOk(value) | Value::ResultErr(value) => {
-            size_of::<Value>().saturating_add(input_value_allocation(value))
+        Value::SomeOf(value) | Value::OkOf(value) | Value::ErrOf(value) => {
+            size_of::<Value>().saturating_add(input_value_allocation(&value.get()))
         }
         Value::Int(value) => size_of::<Value>() + size_of::<BigInt>() + value.digit_count(),
         Value::Text(value) => size_of::<Value>() + size_of::<String>() + value.len(),

@@ -1129,7 +1129,7 @@ pub fn execute_vm_frame<H: VmHost>(
 #[derive(Clone, Copy)]
 enum LoadFastPath<'a> {
     Probe(bool),
-    Unwrap(&'a Value),
+    Unwrap(&'a guion_model::Held),
     RecordField(&'a Value),
     ListIndex(&'a Value),
 }
@@ -1493,12 +1493,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 let value = &locals[*slot];
                 let next_op = f.code.get(ip);
                 let fast_path = next_op.and_then(|next| match (&next.op, value) {
-                    (Op::IsOk, Value::ResultOk(_)) => Some(LoadFastPath::Probe(true)),
-                    (Op::IsOk, Value::ResultErr(_)) => Some(LoadFastPath::Probe(false)),
-                    (Op::IsSome, Value::OptionSome(_)) => Some(LoadFastPath::Probe(true)),
+                    (Op::IsOk, Value::OkOf(_)) => Some(LoadFastPath::Probe(true)),
+                    (Op::IsOk, Value::ErrOf(_)) => Some(LoadFastPath::Probe(false)),
+                    (Op::IsSome, Value::SomeOf(_)) => Some(LoadFastPath::Probe(true)),
                     (Op::IsSome, Value::OptionNone) => Some(LoadFastPath::Probe(false)),
-                    (Op::Unwrap, Value::ResultOk(payload) | Value::OptionSome(payload)) => {
-                        Some(LoadFastPath::Unwrap(payload.as_ref()))
+                    (Op::Unwrap, Value::OkOf(payload) | Value::SomeOf(payload)) => {
+                        Some(LoadFastPath::Unwrap(payload))
                     }
                     (Op::GetField(record_index, field_index), Value::Record(name, fields)) => {
                         let record = artifact.records.get(*record_index)?;
@@ -1592,7 +1592,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     }
                     let result = match fast_path {
                         LoadFastPath::Probe(value) => Value::Bool(value),
-                        LoadFastPath::Unwrap(value) => value.clone(),
+                        LoadFastPath::Unwrap(value) => value.to_value(),
                         LoadFastPath::RecordField(value) => value.clone(),
                         LoadFastPath::ListIndex(_) => {
                             unreachable!("list index fast path is handled before one-op paths")
@@ -4582,8 +4582,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
             }
             Op::IsOk => match pop!() {
-                Value::ResultOk(_) => push_stack!(Value::Bool(true)),
-                Value::ResultErr(_) => push_stack!(Value::Bool(false)),
+                Value::OkOf(_) => push_stack!(Value::Bool(true)),
+                Value::ErrOf(_) => push_stack!(Value::Bool(false)),
                 _ => {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
@@ -4593,7 +4593,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
             },
             Op::IsSome => match pop!() {
-                Value::OptionSome(_) => push_stack!(Value::Bool(true)),
+                Value::SomeOf(_) => push_stack!(Value::Bool(true)),
                 Value::OptionNone => push_stack!(Value::Bool(false)),
                 _ => {
                     return Err(RuntimeError::new(
@@ -4604,12 +4604,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
             },
             Op::Unwrap => match pop!() {
-                Value::ResultOk(value) => push_stack!(*value),
-                Value::OptionSome(value) => push_stack!(*value),
-                Value::ResultErr(error) => {
+                Value::OkOf(value) => push_stack!(value.into_value()),
+                Value::SomeOf(value) => push_stack!(value.into_value()),
+                Value::ErrOf(error) => {
                     return Err(RuntimeError::new(
                         "R_RESULT_UNWRAP",
-                        format!("cannot unwrap an Err result: {}", shown_value(&error)),
+                        format!("cannot unwrap an Err result: {}", shown_value(&error.get())),
                         instruction.span,
                     ));
                 }
@@ -4629,8 +4629,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
             },
             Op::GetError => match pop!() {
-                Value::ResultErr(value) => push_stack!(*value),
-                Value::ResultOk(_) => {
+                Value::ErrOf(value) => push_stack!(value.into_value()),
+                Value::OkOf(_) => {
                     return Err(RuntimeError::new(
                         "R_RESULT_ERROR",
                         "cannot get the error from an Ok result",
@@ -4648,22 +4648,22 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
             Op::MakeOk => {
                 let value = pop!();
                 charge_allocation(budget.as_ref(), size_of::<Value>(), instruction.span)?;
-                push_stack!(Value::ResultOk(Box::new(value)));
+                push_stack!(Value::ResultOk(value));
             }
             Op::MakeErr => {
                 let value = pop!();
                 charge_allocation(budget.as_ref(), size_of::<Value>(), instruction.span)?;
-                push_stack!(Value::ResultErr(Box::new(value)));
+                push_stack!(Value::ResultErr(value));
             }
             Op::MakeNone => push_stack!(Value::OptionNone),
             Op::MakeSome => {
                 let value = pop!();
                 charge_allocation(budget.as_ref(), size_of::<Value>(), instruction.span)?;
-                push_stack!(Value::OptionSome(Box::new(value)));
+                push_stack!(Value::OptionSome(value));
             }
             Op::TryResult => match pop!() {
-                Value::ResultOk(value) => push_stack!(*value),
-                Value::ResultErr(error) => return Ok(VmStep::Return(Value::ResultErr(error))),
+                Value::OkOf(value) => push_stack!(value.into_value()),
+                Value::ErrOf(error) => return Ok(VmStep::Return(Value::ResultErr(error))),
                 _ => {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
@@ -5002,7 +5002,7 @@ fn execute_fast_host_forwarder<const PROFILED: bool, H: VmHost>(
                         )
                     })?;
                     charge_allocation(budget, size_of::<Value>(), instruction.span)?;
-                    stack.push(Value::OptionSome(Box::new(value)));
+                    stack.push(Value::OptionSome(value));
                 }
                 _ => {
                     instruction_fuel.flush();
@@ -6827,8 +6827,8 @@ pub fn new_value_allocation(value: &Value) -> usize {
             .saturating_add(error.code.capacity())
             .saturating_add(error.message.capacity())
             .saturating_add(error.trace.capacity().saturating_mul(size_of::<Span>())),
-        Value::OptionSome(value) | Value::ResultOk(value) | Value::ResultErr(value) => {
-            size_of::<Value>().saturating_add(new_value_allocation(value))
+        Value::SomeOf(value) | Value::OkOf(value) | Value::ErrOf(value) => {
+            size_of::<Value>().saturating_add(new_value_allocation(&value.get()))
         }
         _ => 0,
     }
@@ -6846,9 +6846,17 @@ pub fn cloned_value_allocation(value: &Value) -> usize {
     // Each Option or Result wrapper clones one boxed value around its payload.
     let mut wrappers = 0usize;
     let mut value = value;
-    while let Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) = value {
+    while let Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) = value {
         wrappers += 1;
-        value = inner;
+        match inner.boxed() {
+            Some(boxed) => value = boxed,
+            // A value held in place is not another wrapper.
+            None => {
+                return wrappers
+                    .saturating_mul(size_of::<Value>())
+                    .saturating_add(cloned_payload_allocation(&inner.get()))
+            }
+        }
     }
     wrappers
         .saturating_mul(size_of::<Value>())
@@ -6867,7 +6875,7 @@ fn cloned_payload_allocation(value: &Value) -> usize {
         // so it allocates nothing. The text was charged once when it was created.
         Value::Int(_) | Value::Text(_) => 0,
         Value::Record(name, _) => size_of::<String>().saturating_add(name.len()),
-        Value::OptionSome(_) | Value::ResultOk(_) | Value::ResultErr(_) => {
+        Value::SomeOf(_) | Value::OkOf(_) | Value::ErrOf(_) => {
             unreachable!("wrappers are unwrapped by cloned_value_allocation")
         }
         Value::TaskError(error) => size_of::<TaskErrorValue>()
@@ -7292,12 +7300,14 @@ pub fn value_matches_shallow(
     match (value, ty) {
         (Value::List(_), Type::List(_)) => true,
         (Value::Map(_), Type::Map(_) | Type::IntMap(_)) => true,
-        (Value::OptionSome(inner), Type::Option(item)) => {
-            value_matches_shallow(inner, item, records)
+        (Value::SomeOf(inner), Type::Option(item)) => {
+            value_matches_shallow(&inner.get(), item, records)
         }
-        (Value::ResultOk(inner), Type::Result(ok, _)) => value_matches_shallow(inner, ok, records),
-        (Value::ResultErr(inner), Type::Result(_, err)) => {
-            value_matches_shallow(inner, err, records)
+        (Value::OkOf(inner), Type::Result(ok, _)) => {
+            value_matches_shallow(&inner.get(), ok, records)
+        }
+        (Value::ErrOf(inner), Type::Result(_, err)) => {
+            value_matches_shallow(&inner.get(), err, records)
         }
         (Value::Record(name, fields), Type::Record(expected))
             if name.as_str() == expected.as_str() =>
@@ -7333,8 +7343,8 @@ pub use guion_model::adopt_record_names;
 fn holds_record(value: &Value) -> bool {
     match value {
         Value::Record(..) => true,
-        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-            holds_record(inner)
+        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
+            holds_record(&inner.get())
         }
         _ => false,
     }
@@ -7356,9 +7366,9 @@ pub fn value_matches(value: &Value, ty: &Type, records: &[guion_model::RecordDef
             .iter_unordered()
             .all(|(_, item)| value_matches(item, item_ty, records)),
         (Value::OptionNone, Type::Option(_)) => true,
-        (Value::OptionSome(value), Type::Option(item)) => value_matches(value, item, records),
-        (Value::ResultOk(value), Type::Result(ok, _)) => value_matches(value, ok, records),
-        (Value::ResultErr(value), Type::Result(_, err)) => value_matches(value, err, records),
+        (Value::SomeOf(value), Type::Option(item)) => value_matches(&value.get(), item, records),
+        (Value::OkOf(value), Type::Result(ok, _)) => value_matches(&value.get(), ok, records),
+        (Value::ErrOf(value), Type::Result(_, err)) => value_matches(&value.get(), err, records),
         (Value::Record(name, fields), Type::Record(expected))
             if name.as_str() == expected.as_str() =>
         {
@@ -7392,7 +7402,7 @@ pub fn value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option
     match value {
         // This check leaves JSON payloads to the boundary check.
         Value::Json(_) => None,
-        Value::ResultOk(inner) | Value::OptionSome(inner) => match inner.as_ref() {
+        Value::OkOf(inner) | Value::SomeOf(inner) => match &*inner.get() {
             Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
             Value::Text(s) if s.len() <= limits.max_text_bytes => None,
             Value::Json(_) | Value::Bool(_) | Value::Float64(_) => None,
@@ -7441,8 +7451,8 @@ fn stored_value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Opt
         Value::Record(_, fields) => fields
             .iter()
             .find_map(|field| stored_limit_error(field, limits, span)),
-        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-            stored_limit_error(inner, limits, span)
+        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
+            stored_limit_error(&inner.get(), limits, span)
         }
         _ => value_limit_error_with_json(value, limits, span, false),
     }
@@ -7585,9 +7595,9 @@ fn value_limit_error_with_json(
                 value_limit_error_with_json(value, limits, span, check_json)
             }
         }),
-        Value::OptionSome(value) => value_limit_error_with_json(value, limits, span, check_json),
-        Value::ResultOk(value) | Value::ResultErr(value) => {
-            value_limit_error_with_json(value, limits, span, check_json)
+        Value::SomeOf(value) => value_limit_error_with_json(&value.get(), limits, span, check_json),
+        Value::OkOf(value) | Value::ErrOf(value) => {
+            value_limit_error_with_json(&value.get(), limits, span, check_json)
         }
         Value::Json(value) if check_json => {
             let metrics = shared_json_metrics(value, limits.max_integer_digits);
@@ -8159,19 +8169,19 @@ impl PortableHost {
                 let mut outcomes = Vec::with_capacity(items.len());
                 for (index, item) in items.into_iter().enumerate() {
                     match self.call_with(target, &captured, vec![item], &context) {
-                        Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
+                        Ok(value) => outcomes.push(Value::ResultOk(value)),
                         Err(error) if error.code == "R_CANCELLED" => return Err(error),
                         Err(error) => {
                             let mut trace = error.trace;
                             trace.push(span);
-                            outcomes.push(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                            outcomes.push(Value::ResultErr(Value::TaskError(Box::new(
                                 TaskErrorValue {
                                     index: BigInt::from_usize(index),
                                     code: error.code,
                                     message: error.message,
                                     trace,
                                 },
-                            )))));
+                            ))));
                         }
                     }
                 }
@@ -8991,20 +9001,20 @@ fn apply_regex(
     let compiled = match compile_regex(&texts[0], flag_bits, bytes_mode) {
         Ok(compiled) => compiled,
         Err(failure) => {
-            return Ok(Value::ResultErr(Box::new(if new_style {
+            return Ok(Value::ResultErr(if new_style {
                 regex_std_error(&failure)
             } else {
                 text_value(&failure.message)
-            })));
+            }));
         }
     };
     let fail = |error: guion_regex::Error| {
         let failure = RegexFailure::from_engine(&error, &texts[0]);
-        Value::ResultErr(Box::new(if new_style {
+        Value::ResultErr(if new_style {
             regex_std_error(&failure)
         } else {
             text_value(&failure.message)
-        }))
+        })
     };
     if bytes_mode {
         let data = byte_subject.ok_or(TYPE)?;
@@ -9030,7 +9040,7 @@ fn apply_regex(
                 Err(error) => return Ok(fail(error)),
             }
         }
-        return Ok(Value::ResultOk(Box::new(Value::List(Shared::new(found)))));
+        return Ok(Value::ResultOk(Value::List(Shared::new(found))));
     }
     let subject = if function == RegexFunction::GroupNames || function == RegexFunction::Compile {
         ""
@@ -9063,11 +9073,11 @@ fn apply_regex(
             Err(error) => return Ok(fail(error)),
         },
         RegexFunction::Find => match compiled.captures_at(subject, 0) {
-            Ok(Some(captures)) => Value::OptionSome(Box::new(text_list(
+            Ok(Some(captures)) => Value::OptionSome(text_list(
                 (0..captures.len())
                     .map(|group| captures.get(group).map_or("", |(s, e)| &subject[s..e]))
                     .collect(),
-            ))),
+            )),
             Ok(None) => Value::OptionNone,
             Err(error) => return Ok(fail(error)),
         },
@@ -9148,7 +9158,7 @@ fn apply_regex(
             let at = match subject.char_indices().nth(start_scalar) {
                 Some((byte, _)) => byte,
                 None if start_scalar == subject.chars().count() => subject.len(),
-                None => return Ok(Value::ResultOk(Box::new(Value::OptionNone))),
+                None => return Ok(Value::ResultOk(Value::OptionNone)),
             };
             let found = match mode {
                 0 => compiled.captures_at(subject, at),
@@ -9158,7 +9168,7 @@ fn apply_regex(
             match found {
                 Ok(Some(captures)) => {
                     let mut index = ScalarIndex::new(subject);
-                    Value::OptionSome(Box::new(spans_value(&captures, subject, &mut index)))
+                    Value::OptionSome(spans_value(&captures, subject, &mut index))
                 }
                 Ok(None) => Value::OptionNone,
                 Err(error) => return Ok(fail(error)),
@@ -9201,11 +9211,11 @@ fn apply_regex(
                     subject,
                     &mut out,
                 ) {
-                    return Ok(Value::ResultErr(Box::new(regex_std_error(&RegexFailure {
+                    return Ok(Value::ResultErr(regex_std_error(&RegexFailure {
                         code: "E_REGEX_TEMPLATE",
                         message: error.0,
                         position: 0,
-                    }))));
+                    })));
                 }
                 last = e;
                 count += 1;
@@ -9241,7 +9251,7 @@ fn apply_regex(
             text_list(pieces)
         }
     };
-    Ok(Value::ResultOk(Box::new(ok)))
+    Ok(Value::ResultOk(ok))
 }
 
 /// Operand and result types of a crypto function; operands are listed in push order. A function
@@ -9377,8 +9387,8 @@ fn crypto_error_value(error: guion_crypto::CryptoError) -> Value {
 /// Wraps what a fallible crypto function returned as the Guion `Result` value.
 fn crypto_result(outcome: Result<Value, guion_crypto::CryptoError>) -> Value {
     match outcome {
-        Ok(value) => Value::ResultOk(Box::new(value)),
-        Err(error) => Value::ResultErr(Box::new(crypto_error_value(error))),
+        Ok(value) => Value::ResultOk(value),
+        Err(error) => Value::ResultErr(crypto_error_value(error)),
     }
 }
 
@@ -10326,7 +10336,7 @@ fn apply_codec(
     );
     let text_value = |text: &str| Value::Text(SharedText::from(text));
     let option_of = |value: Option<Value>| match value {
-        Some(value) => Value::OptionSome(Box::new(value)),
+        Some(value) => Value::OptionSome(value),
         None => Value::OptionNone,
     };
     if function == CodecFunction::BytesAt {
@@ -11795,7 +11805,7 @@ mod tests {
                 Value::Json(Shared::new(SharedJson::Null)),
             ]),
             record(vec![record(vec![text("too long")])]),
-            record(vec![Value::OptionSome(Box::new(int(12345)))]),
+            record(vec![Value::OptionSome(int(12345))]),
             record(vec![Value::List(Shared::new(vec![int(1), int(2), int(3)]))]),
         ];
         for value in cases {
@@ -11816,14 +11826,12 @@ mod tests {
     #[test]
     fn cloned_allocation_counts_every_option_and_result_wrapper() {
         let text = Value::Text(SharedText::from("payload"));
-        let wrapped = Value::OptionSome(Box::new(Value::ResultOk(Box::new(Value::ResultErr(
-            Box::new(text.clone()),
-        )))));
+        let wrapped = Value::OptionSome(Value::ResultOk(Value::ResultErr(Box::new(text.clone()))));
         assert_eq!(cloned_value_allocation(&text), 0);
         assert_eq!(cloned_value_allocation(&wrapped), 3 * size_of::<Value>());
         let record = Value::Record("Row".into(), Shared::new(vec![]));
         assert_eq!(
-            cloned_value_allocation(&Value::ResultOk(Box::new(record.clone()))),
+            cloned_value_allocation(&Value::ResultOk(record.clone())),
             size_of::<Value>() + cloned_value_allocation(&record)
         );
     }
