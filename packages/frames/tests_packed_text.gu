@@ -1,5 +1,6 @@
 import "src/lib.gu"
 import "src/arrow_ipc.gu"
+import "std:fs"
 
 # A text column held as offsets and bytes against the same column held as a dictionary and codes: every operation gives
 # the same result, over random columns with missing rows, empty and repeated texts, characters of one to four bytes and
@@ -317,3 +318,21 @@ fn test_csv_rows_of_one_packed_column_quote_an_empty_text() -> Unit:
     let options = csv_write_with_index(csv_write_options(), false)
     let plain = frame_to_csv_text(unwrap(frame_new([column_text_opt("t", values)])), options)
     assert(unwrap(frame_to_csv_text(unwrap(frame_new([packed])), options)) == unwrap(plain))
+
+# A packed column is written to Parquet byte for byte as its dictionary form is, whether its
+# texts go in a dictionary page or plain.
+fn test_parquet_writes_packed_text_as_the_dictionary_form() -> Unit:
+    for distinct in [50, 100000]:
+        var values: List[Option[Text]] = []
+        var row = 0
+        while row < 120000:
+            if row % 977 == 3:
+                set values = list_push(values, None)
+            else:
+                set values = list_push(values, Some("é value " + int_to_text(row % distinct)))
+            set row = row + 1
+        let plain = column_coded(column_text_opt("t", values))
+        let packed = unwrap(column_as_packed(plain))
+        assert(unwrap(frame_write_parquet(unwrap(frame_new([plain])), "temp:as-codes.parquet")) == 120000)
+        assert(unwrap(frame_write_parquet(unwrap(frame_new([packed])), "temp:as-bytes.parquet")) == 120000)
+        assert(unwrap(read_bytes("temp:as-codes.parquet")) == unwrap(read_bytes("temp:as-bytes.parquet")))
