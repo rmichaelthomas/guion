@@ -78,6 +78,13 @@ fn parse_entries(column: Column, how: Text, format: Text) -> Result[List[Int], S
     return Ok(parsed)
 
 fn text_to_i64(column: Column, how: Text, format: Text) -> Result[Column, StdError]:
+    if how == "time" and column_packed(column):
+        # Text held as offsets and bytes is read where it lies; a row that does not read is worded below.
+        match column_packed_op(column, 21, [format], []):
+            Ok(made):
+                return Ok(column_from_timestamp(column_name(column), made.ints, column_valid(column)))
+            Err(problem):
+                let worded_below = true
     let coded_column = column_coded(column)
     if how == "time" and len(column_dictionary(coded_column)) > 0:
         # One native call reads every distinct text; a text that does not read falls back to the per-entry loop below, which
