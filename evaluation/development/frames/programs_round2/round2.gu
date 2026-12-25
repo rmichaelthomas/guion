@@ -71,7 +71,7 @@ fn lane(index: Int, x: Column, y: Column, group: Column, stamps: Column, stamp_t
     else if index == 18:
         return near(unwrap(column_skew(x)))
     else if index == 19:
-        return int_to_float(array_sum(array_to_i64(array_and(unwrap(column_between_with(y, scalar_f64(-5.0), scalar_f64(5.0), "both")).flags, array_bool_full([column_len(y)], true)))))
+        return int_to_float(array_count(unwrap(column_between_with(y, scalar_f64(-5.0), scalar_f64(5.0), "both")).flags))
     else if index == 20:
         return int_to_float(array_sum(array_div_scalar(unwrap(column_hash(x)), 1000000000000)))
     else if index == 21:

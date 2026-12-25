@@ -75,6 +75,36 @@ fn power_sums(items: &[f64], mean: f64) -> [f64; 3] {
     total
 }
 
+/// The smallest and largest value, a tie keeping the earlier one (which shows in the sign of a zero). Sixteen running
+/// values a side let the comparisons vectorize; `first` is the first item.
+fn extremes(items: &[f64], first: f64) -> (f64, f64) {
+    let mut low = [first; 16];
+    let mut high = [first; 16];
+    let mut chunks = items.chunks_exact(16);
+    for chunk in &mut chunks {
+        for ((low, high), &x) in low.iter_mut().zip(&mut high).zip(chunk) {
+            *low = if x < *low { x } else { *low };
+            *high = if x > *high { x } else { *high };
+        }
+    }
+    let smaller = |a: f64, b: f64| if b < a { b } else { a };
+    let larger = |a: f64, b: f64| if b > a { b } else { a };
+    let rest = chunks.remainder().iter();
+    let low = rest
+        .clone()
+        .fold(low.into_iter().fold(first, smaller), |a, &b| smaller(a, b));
+    let high = rest.fold(high.into_iter().fold(first, larger), |a, &b| larger(a, b));
+    // Which of -0.0 and 0.0 the lanes kept says nothing about which came first.
+    let earliest = |found: f64| {
+        if found == 0.0 {
+            *items.iter().find(|x| **x == 0.0).expect("a zero was found")
+        } else {
+            found
+        }
+    };
+    (earliest(low), earliest(high))
+}
+
 /// `Moments`: mean, the sums of the second to fourth powers of the deviations, minimum, maximum.
 pub(crate) fn moments(
     operands: &[Value],
@@ -87,12 +117,7 @@ pub(crate) fn moments(
         let mean = crate::array_compute::pairwise_sum(items) / items.len() as f64;
         out[0] = mean;
         out[1..4].copy_from_slice(&power_sums(items, mean));
-        let (low, high) = items.iter().fold((*first, *first), |(low, high), &x| {
-            (
-                if x < low { x } else { low },
-                if x > high { x } else { high },
-            )
-        });
+        let (low, high) = extremes(items, *first);
         out[4] = low;
         out[5] = high;
         if let Some(index) = out.iter().position(|value| !value.is_finite()) {
@@ -183,4 +208,38 @@ pub(crate) fn running_extreme(
         })
         .collect();
     f64_array(out, budget, span)
+}
+
+#[cfg(test)]
+mod extreme_tests {
+    use super::extremes;
+
+    /// The lanes give what one pass from the front gives, signed zeros included.
+    #[test]
+    fn extremes_match_one_pass() {
+        let mut state = 7u64;
+        for length in [1, 2, 15, 16, 17, 40, 333] {
+            for _ in 0..400 {
+                let items: Vec<f64> = (0..length)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        [-1.5, -0.0, 0.0, 1.5, 3.0][(state >> 33) as usize % 5]
+                    })
+                    .collect();
+                let first = items[0];
+                let expected = items.iter().fold((first, first), |(low, high), &x| {
+                    (
+                        if x < low { x } else { low },
+                        if x > high { x } else { high },
+                    )
+                });
+                let found = extremes(&items, first);
+                assert_eq!(
+                    (found.0.to_bits(), found.1.to_bits()),
+                    (expected.0.to_bits(), expected.1.to_bits()),
+                    "{items:?}"
+                );
+            }
+        }
+    }
 }
