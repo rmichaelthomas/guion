@@ -1307,7 +1307,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     let registers = shared
         .registers
         .filter(|_| !H::VALUES_ONLY && instruction_fuel.reserve_locally)
-        .and_then(|programs| programs.get(function_index, &artifact.functions))
+        .and_then(|programs| programs.get(function_index, artifact))
         .filter(|program| program.usable_under(limits));
     // The stack interpreter takes at least one instruction after this form hands back.
     let mut stay_on_stack = false;
@@ -11165,13 +11165,43 @@ mod tests {
         })
     }
 
+    /// A `Load` is left out of the charges only for a local whose every `Load` gives a value
+    /// that is copied for nothing: the `Int` locals are, the `Option` local is not, and a local
+    /// that is never loaded stays charged.
+    #[test]
+    fn only_locals_of_values_copied_for_nothing_are_left_uncharged() {
+        let mut artifact = Artifact::clone(&register_test_artifact());
+        let ops = vec![
+            Op::Load(0),
+            Op::Store(2),
+            Op::Load(1),
+            Op::IsSome,
+            Op::JumpIfFalse(7),
+            Op::Load(2),
+            Op::Return,
+            Op::Load(0),
+            Op::Return,
+        ];
+        let function = &mut artifact.functions[0];
+        function.parameters = vec![Type::Int, Type::Option(Box::new(Type::Int))];
+        function.code = ops
+            .into_iter()
+            .map(|op| Instruction {
+                op,
+                span: Span::default(),
+            })
+            .collect();
+        let free = verify::locals_copied_without_charge(&artifact.functions[0], &artifact);
+        assert_eq!(free, [true, false, true, false]);
+    }
+
     #[test]
     fn register_form_matches_plain_execution_at_every_instruction_limit() {
         let artifact = register_test_artifact();
         let tables = Arc::new(build_register_programs(&artifact));
         assert!(
             tables
-                .get(0, &artifact.functions)
+                .get(0, &artifact)
                 .unwrap()
                 .covers_instruction_ranges(),
             "the test program must contain register instructions"
@@ -11292,7 +11322,7 @@ mod tests {
         let tables = Arc::new(build_register_programs(&artifact));
         for kind in ["Index", "MapHas", "CallSome", "CallNone"] {
             assert!(
-                tables.get(0, &artifact.functions).unwrap().has_kind(kind),
+                tables.get(0, &artifact).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11470,7 +11500,7 @@ mod tests {
             "ListPush",
         ] {
             assert!(
-                tables.get(0, &artifact.functions).unwrap().has_kind(kind),
+                tables.get(0, &artifact).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11711,7 +11741,7 @@ mod tests {
             records: vec![],
         });
         let tables = Arc::new(build_register_programs(&artifact));
-        let program = tables.get(0, &artifact.functions).unwrap();
+        let program = tables.get(0, &artifact).unwrap();
         for kind in [
             "MapAddLocal { unwrap: false }",
             "MapAddLocal { unwrap: true }",
@@ -12151,7 +12181,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     tables
-                        .get(work, &host.artifact().functions)
+                        .get(work, host.artifact())
                         .is_some_and(|program| program.covers_instruction_ranges()),
                     "the loop in `work` has a register program"
                 );

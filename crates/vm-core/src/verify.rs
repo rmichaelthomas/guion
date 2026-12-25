@@ -678,6 +678,54 @@ fn collection_result(
     })
 }
 
+/// For each local of `function`, whether every `Load` of it copies a value whose copy is
+/// charged nothing whatever the value is: a number, a `Bool`, `Unit`, or a text, list, map or
+/// JSON value, which share their storage. The type is the one this verifier gives the `Load`,
+/// so a local that holds a record at one `Load` and an `Int` at another is not one of them.
+/// Every local is charged in a function this cannot type.
+pub(crate) fn locals_copied_without_charge(
+    function: &guion_model::Function,
+    artifact: &Artifact,
+) -> Vec<bool> {
+    let mut free = vec![false; function.local_count];
+    // The verifier reads a program with `Map[Int, T]` in its erased form.
+    if artifact.uses_int_map() {
+        return free;
+    }
+    let mut shapes = vec![None; function.code.len()];
+    if verify_stack_recording(function, artifact, Some(&mut shapes)).is_err() {
+        return free;
+    }
+    let mut charged = vec![false; function.local_count];
+    for (instruction, shape) in function.code.iter().zip(&shapes) {
+        let Op::Load(slot) = instruction.op else {
+            continue;
+        };
+        let (Some(free), Some(charged)) = (free.get_mut(slot), charged.get_mut(slot)) else {
+            continue;
+        };
+        let loaded = shape.as_ref().and_then(|shape| shape.results.first());
+        match loaded {
+            Some(
+                Type::Int
+                | Type::Float64
+                | Type::Bool
+                | Type::Unit
+                | Type::Text
+                | Type::Json
+                | Type::List(_)
+                | Type::Map(_),
+            ) => *free = true,
+            // Another type, or a `Load` the verifier never reached.
+            _ => *charged = true,
+        }
+    }
+    for (free, charged) in free.iter_mut().zip(charged) {
+        *free &= !charged;
+    }
+    free
+}
+
 fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result<(), String> {
     verify_stack_recording(function, artifact, None)
 }

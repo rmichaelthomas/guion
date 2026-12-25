@@ -389,16 +389,12 @@ pub struct RegisterPrograms {
 }
 
 impl RegisterPrograms {
-    pub(super) fn get(
-        &self,
-        index: usize,
-        functions: &[guion_model::Function],
-    ) -> Option<&RegisterProgram> {
-        let function = functions.get(index)?;
+    pub(super) fn get(&self, index: usize, artifact: &Artifact) -> Option<&RegisterProgram> {
+        let function = artifact.functions.get(index)?;
         self.programs.get(index).map(|program| {
             program.get_or_init(|| {
                 let program =
-                    Translator::new(function, functions, &self.constructors, &self.field_records)
+                    Translator::new(function, artifact, &self.constructors, &self.field_records)
                         .translate();
                 if self.shared.load(Ordering::Acquire) {
                     program.consts.share_across_threads();
@@ -572,7 +568,11 @@ enum Virtual {
 
 struct Translator<'a> {
     function: &'a guion_model::Function,
+    artifact: &'a Artifact,
     functions: &'a [guion_model::Function],
+    /// The function's locals whose every `Load` copies a value that is charged nothing (see
+    /// `locals_copied_without_charge`): such a `Load` is left out of the charges.
+    uncharged: Vec<bool>,
     /// Added to every local of the function: zero, or where an inlined callee's locals begin.
     base: u32,
     /// `Instr::inline` of what is emitted.
@@ -600,10 +600,12 @@ struct Translator<'a> {
 impl<'a> Translator<'a> {
     fn new(
         function: &'a guion_model::Function,
-        functions: &'a [guion_model::Function],
+        artifact: &'a Artifact,
         constructors: &'a [Option<Kind>],
         field_records: &'a [Vec<u32>],
     ) -> Self {
+        let functions = &artifact.functions[..];
+        let uncharged = crate::verify::locals_copied_without_charge(function, artifact);
         let code = &function.code;
         let mut is_leader = vec![false; code.len() + 1];
         for instruction in code {
@@ -644,7 +646,9 @@ impl<'a> Translator<'a> {
         }
         Self {
             function,
+            artifact,
             functions,
+            uncharged,
             base: 0,
             inline: 0,
             inlines: Vec::new(),
@@ -725,12 +729,8 @@ impl<'a> Translator<'a> {
             inline: 0,
         });
         let offset = self.code.len() as u32;
-        let mut body = Translator::new(
-            callee,
-            self.functions,
-            self.constructors,
-            self.field_records,
-        );
+        let mut body =
+            Translator::new(callee, self.artifact, self.constructors, self.field_records);
         body.base = base;
         body.inline = inline;
         body.consts = std::mem::take(&mut self.consts);
@@ -844,12 +844,25 @@ impl<'a> Translator<'a> {
         let first = self.stack.len() - self.pending;
         for entry in &self.stack[first..] {
             if let Virtual::Deferred(source) = entry {
-                if keep_consts || !matches!(source, Src::Const(_)) {
+                if keep_consts || self.is_charged(*source) {
                     self.charges.push(*source);
                 }
             }
         }
         (charges_start, self.charges.len() as u32)
+    }
+
+    /// Whether copying `source` can be charged anything. A constant is a scalar or a text,
+    /// and some locals only ever hold values that are copied for nothing.
+    fn is_charged(&self, source: Src) -> bool {
+        match source {
+            Src::Const(_) => false,
+            Src::Local(index) => !index
+                .checked_sub(self.base)
+                .and_then(|slot| self.uncharged.get(slot as usize))
+                .is_some_and(|uncharged| *uncharged),
+            Src::Stack(_) => true,
+        }
     }
 
     fn push_deferred(&mut self, source: Src, ip: usize) {
@@ -1060,8 +1073,8 @@ impl<'a> Translator<'a> {
                 unreachable!("pending entries are always deferred");
             };
             let charges_start = self.charges.len() as u32;
-            // A constant's clone is charged nothing (see `take_pending_charges`).
-            if !matches!(source, Src::Const(_)) {
+            // Some clones are charged nothing (see `is_charged`).
+            if self.is_charged(source) {
                 self.charges.push(source);
             }
             let charges_end = self.charges.len() as u32;
