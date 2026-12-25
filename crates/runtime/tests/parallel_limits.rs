@@ -536,3 +536,23 @@ fn a_rerun_after_all_ms_gives_the_sequential_limit_fault() {
         }
     }
 }
+
+/// Items that allocate run once each on the workers. With four workers or more, a share taken of
+/// the whole allowance lay under the part kept for the caller, so every item was refused and run
+/// again by itself, one after another, each on a thread of its own.
+#[test]
+fn items_that_allocate_are_not_run_again_with_many_workers() {
+    let source = "fn build(n: Int) -> List[Int]:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * 3)\n        set i = i + 1\n    return xs\n\nfn main() -> Unit:\n    var items: List[Int] = []\n    while len(items) < 32:\n        set items = list_push(items, 2000)\n    print(len(unwrap(parallel_map(items, build, 8))))\n";
+    let artifact = build_artifact(source);
+    let runtime = Runtime::new();
+    let mut instance = runtime
+        .load(artifact, policy(ROOMY_ALLOCATION, ROOMY_STEPS))
+        .expect("artifact loads");
+    instance.invoke("main", vec![]).expect("runs");
+    assert_eq!(instance.take_output(), "32\n");
+    assert!(
+        instance.parallel_threads_used() <= 8,
+        "{} threads ran the items of 8 workers",
+        instance.parallel_threads_used()
+    );
+}

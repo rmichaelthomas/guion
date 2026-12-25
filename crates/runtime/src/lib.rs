@@ -9859,10 +9859,14 @@ impl Instance {
                     // Workers that run at once share one allowance: each gets its share, so together they stay
                     // inside the limit. An item refused on its share runs again, in order, against what is
                     // left (see `capped_out`), as a sequential run would have given it.
+                    // The share is of what lies above the floor the caller keeps, which every
+                    // charge of an item stops at: a share of the whole would be under the floor
+                    // with four workers or more, and every item that allocates would be refused.
                     let cap = if exact || items.effectful {
                         usize::MAX
                     } else {
-                        (started_alloc / worker_count.max(1)).max(1)
+                        let usable = started_alloc.saturating_sub(items.floor);
+                        items.floor + (usable / worker_count.max(1)).max(1)
                     };
                     let mut run = items.run(index, alloc, steps, cap, &flag, None);
                     running[worker_id].store(usize::MAX, Ordering::SeqCst);
