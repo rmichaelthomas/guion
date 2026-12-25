@@ -10,6 +10,7 @@ mod docx;
 mod odf;
 mod pptx;
 pub mod rtf;
+mod theme;
 mod xml;
 
 use std::collections::HashSet;

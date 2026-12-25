@@ -41,7 +41,7 @@ fn formatted(blocks: List[DocumentBlock], indent: Text) -> Int:
 fn main() -> Int:
     for path in args():
         let done = shown(path)
-    for path in ["office/styles.doc", "office/poi-word95.doc"]:
+    for path in ["office/styles.doc", "office/poi-word95.doc", "office/a.docx"]:
         let looks = formatted(unwrap(document_read(unwrap(read_bytes(path)))).blocks, "")
     let marks = unwrap(document_read(unwrap(read_bytes("office/marks.docx"))))
     print(document_to_html(marks))

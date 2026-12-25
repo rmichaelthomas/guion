@@ -281,10 +281,9 @@ impl<'a> Sheet<'a> {
                             .fonts
                             .get(usize::from(u16_at(operand, 0)))
                             .is_some_and(|name| name == "Symbol");
-                    special.symbol =
-                        character
-                            .and_then(|c| char::from_u32(u32::from(c)))
-                            .map(|c| if in_symbol_font { crate::symbol(c) } else { c });
+                    special.symbol = character
+                        .and_then(|c| char::from_u32(u32::from(c)))
+                        .map(|c| if in_symbol_font { crate::symbol(c) } else { c });
                 }
                 _ => {}
             }

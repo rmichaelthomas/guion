@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::theme::ThemeFonts;
 use crate::xml::{parse, Node};
 use crate::{
     image_type, push_run, resolve, Block, Budget, Cell, Change, Comment, Document, Error, Image,
@@ -59,7 +60,7 @@ fn on(node: &Node) -> bool {
     !matches!(node.attr("w:val"), Some("0" | "false" | "off" | "none"))
 }
 
-fn run_format(rpr: Option<&Node>) -> RunFormat {
+fn run_format(rpr: Option<&Node>, theme: &ThemeFonts) -> RunFormat {
     let mut format = RunFormat::default();
     let Some(rpr) = rpr else {
         return format;
@@ -78,10 +79,15 @@ fn run_format(rpr: Option<&Node>) -> RunFormat {
                     .map(|v| v / 2.0);
             }
             "w:rFonts" => {
-                format.font = node
-                    .attr("w:ascii")
-                    .or_else(|| node.attr("w:hAnsi"))
-                    .or_else(|| node.attr("w:cs"))
+                // A theme's font takes the place of the face named beside it.
+                let face = |named: &str, themed: &str| {
+                    node.attr(themed)
+                        .and_then(|t| theme.word(t))
+                        .or_else(|| node.attr(named))
+                };
+                format.font = face("w:ascii", "w:asciiTheme")
+                    .or_else(|| face("w:hAnsi", "w:hAnsiTheme"))
+                    .or_else(|| face("w:cs", "w:cstheme"))
                     .map(str::to_owned);
             }
             "w:color" => {
@@ -395,6 +401,7 @@ struct Paragraph {
 }
 
 struct Reading<'a, 'b> {
+    theme: ThemeFonts,
     parts: &'a mut dyn Parts,
     budget: &'b mut Budget,
     styles: HashMap<String, Style>,
@@ -472,7 +479,7 @@ impl Reading<'_, '_> {
                 format.overlay(layer);
             }
         }
-        format.overlay(&run_format(rpr));
+        format.overlay(&run_format(rpr, &self.theme));
         for child in &node.children {
             self.run_child(child, &format, link, out, depth)?;
         }
@@ -1001,6 +1008,12 @@ pub fn read(
         found.into_iter().map(|r| r.1.clone()).collect()
     };
 
+    let mut theme = ThemeFonts::default();
+    for name in related("theme") {
+        if let Some(data) = budget.part(parts, &name)? {
+            theme = ThemeFonts::read(&parse(&data)?);
+        }
+    }
     let mut styles = HashMap::new();
     let mut defaults = RunFormat::default();
     let mut default_paragraph = String::new();
@@ -1010,7 +1023,7 @@ pub fn read(
         };
         let root = parse(&data)?;
         if let Some(rpr) = root.path(&["w:docDefaults", "w:rPrDefault", "w:rPr"]) {
-            defaults = run_format(Some(rpr));
+            defaults = run_format(Some(rpr), &theme);
         }
         for node in root.all("w:style") {
             let Some(id) = node.attr("w:styleId") else {
@@ -1034,7 +1047,7 @@ pub fn read(
                 Style {
                     name: value("w:name"),
                     based_on: value("w:basedOn"),
-                    format: run_format(node.child("w:rPr")),
+                    format: run_format(node.child("w:rPr"), &theme),
                     outline: outline_of(ppr),
                     numbering: number.map(|id| (id, level.unwrap_or(0))),
                     level,
@@ -1057,6 +1070,7 @@ pub fn read(
     );
 
     let mut reading = Reading {
+        theme,
         parts,
         budget,
         styles,
