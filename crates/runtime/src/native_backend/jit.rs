@@ -222,6 +222,100 @@ fn functions_reachable_from(artifact: &Artifact, roots: &[usize]) -> Vec<bool> {
     reachable
 }
 
+/// Which of the `eligible` functions are worth machine code when the program is entered at
+/// `roots` only.
+///
+/// Machine code pays where work stays in it: in an entry, in a loop, in a recursion, in a
+/// function too long for the register interpreter to run in its caller's frame, in a function
+/// that is called through a value (a sort key, a closure), and in whatever those call. What is
+/// left is a short function with no loop that only interpreted functions call. The interpreter
+/// runs such a call in the caller's frame, so the function's machine code would be compiled,
+/// at about half a millisecond each, and not run.
+fn worth_compiling(artifact: &Artifact, roots: &[usize], eligible: &[bool]) -> Vec<bool> {
+    let functions = &artifact.functions;
+    let calls = |index: usize| {
+        functions[index]
+            .code
+            .iter()
+            .filter_map(|instruction| match instruction.op {
+                Op::Call(target, _) => Some(target),
+                _ => None,
+            })
+    };
+    let mut seeds: Vec<usize> = roots.to_vec();
+    for (index, function) in functions.iter().enumerate() {
+        if !eligible[index] {
+            continue;
+        }
+        let loops = function.code.iter().enumerate().any(|(at, instruction)| {
+            matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target) if target <= at)
+        });
+        if loops || function.code.len() > guion_vm_core::INLINED_CALL_INSTRUCTIONS {
+            seeds.push(index);
+        }
+        for instruction in &function.code {
+            if let Op::MakeFn(target)
+            | Op::MakeClosure(target, _)
+            | Op::ParallelMap(target)
+            | Op::SortBy(target)
+            | Op::SortByKey(target)
+            | Op::SortByIntKey(target)
+            | Op::MergeSortedByIntKey(target) = instruction.op
+            {
+                seeds.push(target);
+            }
+        }
+    }
+    // A function that can call itself, directly or through others.
+    for (start, eligible) in eligible.iter().enumerate() {
+        if !eligible {
+            continue;
+        }
+        let mut seen = vec![false; functions.len()];
+        let mut pending: Vec<usize> = calls(start).collect();
+        while let Some(index) = pending.pop() {
+            if index == start {
+                seeds.push(start);
+                break;
+            }
+            if index >= functions.len() || std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            pending.extend(calls(index));
+        }
+    }
+    // A function a value may name is looked for in every function, since the interpreter can
+    // make the value and machine code be handed it.
+    for (index, function) in functions.iter().enumerate() {
+        if eligible[index] {
+            continue;
+        }
+        for instruction in &function.code {
+            if let Op::MakeFn(target)
+            | Op::MakeClosure(target, _)
+            | Op::ParallelMap(target)
+            | Op::SortBy(target)
+            | Op::SortByKey(target)
+            | Op::SortByIntKey(target)
+            | Op::MergeSortedByIntKey(target) = instruction.op
+            {
+                seeds.push(target);
+            }
+        }
+    }
+    let mut worth = vec![false; functions.len()];
+    while let Some(index) = seeds.pop() {
+        if index >= functions.len()
+            || !eligible[index]
+            || std::mem::replace(&mut worth[index], true)
+        {
+            continue;
+        }
+        seeds.extend(calls(index));
+    }
+    worth
+}
+
 /// The program with the code of the functions `reachable` leaves out taken away. What an entry
 /// reaches is closed under calls, so none of them is ever called, and every pass over the
 /// program that decides what is machine code is spared a package's worth of them. A function
@@ -303,6 +397,28 @@ impl NativeBackend {
                 *function &= reached;
                 if !reached {
                     *rejection = None;
+                }
+            }
+        }
+        // An entry the interpreter runs calls its small helpers in its own frame, so machine
+        // code for them is compiled and never run.
+        if let Some(roots) = roots {
+            let worth = worth_compiling(artifact, roots, &eligible);
+            for (((eligible, rejection), worth), function) in eligible
+                .iter_mut()
+                .zip(&mut rejection_profiles)
+                .zip(worth)
+                .zip(&artifact.functions)
+            {
+                if *eligible && !worth {
+                    *eligible = false;
+                    *rejection = Some(NativeFunctionRejectionProfile {
+                        name: function.name.clone(),
+                        reason_code: "small_interpreted_callee".into(),
+                        reason: "a short function with no loop that only functions the interpreter runs call; the interpreter runs it in its caller's frame, and compiling it would cost more than it returns".into(),
+                        blocking_instruction: None,
+                        blocking_callee: None,
+                    });
                 }
             }
         }

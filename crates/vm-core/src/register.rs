@@ -317,7 +317,7 @@ pub fn inlined_call_counts() -> (u64, u64) {
 }
 
 /// The most instructions a function may have to be translated into its callers.
-const INLINE_MAX_INSTRUCTIONS: usize = 64;
+pub(crate) const INLINE_MAX_INSTRUCTIONS: usize = 64;
 /// The most instructions of callees translated into one function.
 const INLINE_BUDGET: usize = 512;
 /// The most locals a callee may have to be translated into its callers.

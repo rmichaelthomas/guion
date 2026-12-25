@@ -99,6 +99,9 @@ pub mod calendar_host;
 pub mod document_host;
 pub mod html_host;
 mod register;
+
+/// The longest function the register interpreter runs in its caller's frame.
+pub const INLINED_CALL_INSTRUCTIONS: usize = register::INLINE_MAX_INSTRUCTIONS;
 pub mod services;
 pub mod toml_json;
 mod verify;
@@ -7338,11 +7341,40 @@ fn find_record<'a>(
     records
         .iter()
         .find(|record| guion_model::RecordName::ptr_eq(&record.name, name))
-        .or_else(|| {
-            records
-                .iter()
-                .find(|record| record.name.as_str() == name.as_str())
-        })
+        .or_else(|| find_record_by_text(records, name.as_str()))
+}
+
+thread_local! {
+    /// The records [`find_record_by_text`] searched last, by address, and where it found the
+    /// name.
+    static LAST_RECORD_FOUND: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The definition named `name`, for a record the runtime made with a name of its own (an
+/// error, an instant, a row). A loop makes the same kind of record again and again, so the
+/// definition found last is tried before the definitions are searched.
+#[inline(never)]
+fn find_record_by_text<'a>(
+    records: &'a [guion_model::RecordDefinition],
+    name: &str,
+) -> Option<&'a guion_model::RecordDefinition> {
+    let address = records.as_ptr() as usize;
+    let (last_address, last) = LAST_RECORD_FOUND.get();
+    if last_address == address {
+        // The name is compared, so an address that now holds other records only costs the
+        // search below.
+        if let Some(record) = records.get(last) {
+            if record.name.as_str() == name {
+                return Some(record);
+            }
+        }
+    }
+    let found = records
+        .iter()
+        .position(|record| record.name.as_str() == name)?;
+    LAST_RECORD_FOUND.set((address, found));
+    records.get(found)
 }
 
 pub use guion_model::adopt_record_names;

@@ -2517,12 +2517,6 @@ fn parquet_view(column: &ParquetColumnArgs) -> Option<parquet::ColumnView<'_>> {
     })
 }
 
-fn csv_row_record_name() -> guion_model::RecordName {
-    static NAME: std::sync::OnceLock<guion_model::RecordName> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| guion_model::RecordName::immortal("CsvRow"))
-        .clone()
-}
-
 fn inline_host_forwarders(artifact: &mut Artifact) {
     let operations: Vec<Option<Op>> = artifact
         .functions
@@ -4116,7 +4110,7 @@ impl Instance {
                                     .all(|field| field.len() <= self.policy.max_text_bytes);
                             let result = Value::ResultOk(Box::new(Value::OptionSome(Box::new(
                                 Value::Record(
-                                    csv_row_record_name(),
+                                    self.readers.row_record_name(&self.artifact.records),
                                     Shared::new(vec![
                                         Value::Int(BigInt::from_usize(row.start_line)),
                                         Value::from_list_items(
