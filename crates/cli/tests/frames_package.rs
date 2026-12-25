@@ -101,7 +101,7 @@ fn package_tests_pass() {
 fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     let expected = [
         ("tests.gu", 1466),
-        ("tests_arrow.gu", 232),
+        ("tests_arrow.gu", 233),
         ("tests_arrow_big.gu", 2),
         ("tests_arrow_big_file.gu", 1),
         ("tests_arrow_options.gu", 348),
@@ -144,6 +144,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_orc_chunks.gu", 3),
         ("tests_orc_damaged.gu", 120),
         ("tests_packed_text.gu", 16),
+        ("tests_packed_text_big.gu", 10),
         ("tests_parquet_big.gu", 3),
         ("tests_parquet_filters.gu", 2),
         ("tests_parquet_nan.gu", 28),

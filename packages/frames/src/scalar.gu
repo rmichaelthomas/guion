@@ -376,7 +376,7 @@ fn set_json(column: Column, row: Int, value: Json) -> Result[Column, StdError]:
     return Ok(column_with_meta_map(column_json_opt(column_name(column), items), column_meta(column)))
 
 fn category_with_codes(column: Column, codes: Array[i64], valid: Array[bool]) -> Column:
-    return column_with_valid(Column(column.name, column.kind, column.ints, column.floats, column.flags, codes, column.dictionary, column.valid, column.offsets, column.data, column.children, column.meta), valid)
+    return column_with_valid(Column(column.name, column.kind, column.ints, column.floats, column.flags, codes, column.dictionary, column.valid, column.offsets, column.data, column.text_bytes, column.children, column.meta), valid)
 
 # The cell at `row` of the column `name` (`E_FRAME_COLUMN` for an unknown name, `E_FRAME_INDEX` for
 # a row out of range), as `Series.iloc[i]` and `DataFrame.iat`.

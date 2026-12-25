@@ -1809,15 +1809,15 @@ fn browser_packed_text_matches_native() {
         "frames-packed-text",
         r##"record PackedTexts:
     offsets: Array[i64]
-    data: Bytes
+    data: Array[u8]
     ints: Array[i64]
 
 fn transcript() -> Text:
     let none = array_i64_zeros([0])
-    let made = unwrap(native_packed_text(14, bytes_from_text(""), array_i64([0]), none, ["b-b", "é", "a-a"], [0], 1000))
+    let made = unwrap(native_packed_text(14, array_u8_zeros([0]), array_i64([0]), none, ["b-b", "é", "a-a"], [0], 1000))
     let replaced = unwrap(native_packed_text(0, made.data, made.offsets, none, ["-", "/"], [-1], 1000))
     let ranked = unwrap(native_packed_text(13, replaced.data, replaced.offsets, none, [], [], 1000))
-    return text_from_bytes_lossy(replaced.data) + "," + int_to_text(array_get(ranked.ints, 0)) + int_to_text(array_get(ranked.ints, 1)) + int_to_text(array_get(ranked.ints, 2))
+    return text_from_bytes_lossy(array_to_bytes(replaced.data)) + "," + int_to_text(array_get(ranked.ints, 0)) + int_to_text(array_get(ranked.ints, 1)) + int_to_text(array_get(ranked.ints, 2))
 
 fn main() -> Int:
     return 0

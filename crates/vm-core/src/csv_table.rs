@@ -717,6 +717,8 @@ enum RecordKind {
 #[derive(Clone)]
 struct Tokenizer {
     class: [u8; 256],
+    /// One past the largest byte that has a class: a byte at or above it is plain text.
+    special_below: u8,
     whitespace: bool,
     skip_space: bool,
     /// Plain separated lines (no initial-space skipping, whitespace separator or custom
@@ -741,6 +743,30 @@ struct Tokenizer {
     eof: bool,
     /// Blank lines are skipped, and so a line of nothing but spaces and tabs is too (as the C reader skips it).
     skip_blank: bool,
+}
+
+/// The first position from `at` that may hold a byte with a class: eight bytes at a time are
+/// compared with `below`, so a run of letters and digits is passed over in one step. A byte at
+/// or after the returned position is looked up as any other; near the end of `bytes`, and when
+/// `below` is over 128, `at` comes back as it was.
+#[inline]
+fn skip_plain(bytes: &[u8], mut at: usize, below: u8) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    if below > 128 {
+        return at;
+    }
+    let limit = ONES * u64::from(below);
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+        // The high bit of each byte that is less than `below`; no borrow crosses bytes.
+        let low = !(((word | HIGH) - limit) | word) & HIGH;
+        if low != 0 {
+            return at + (low.trailing_zeros() / 8) as usize;
+        }
+        at += 8;
+    }
+    at
 }
 
 impl Tokenizer {
@@ -768,8 +794,13 @@ impl Tokenizer {
             class[b'\r' as usize] = CR;
         }
         class[term as usize] = TERM;
+        let special_below = (0..=u8::MAX)
+            .rev()
+            .find(|&byte| class[usize::from(byte)] != 0)
+            .map_or(0, |byte| byte.saturating_add(1));
         Tokenizer {
             class,
+            special_below,
             whitespace,
             skip_space: options.skipinitialspace,
             plain: !whitespace && !options.skipinitialspace && options.terminator.is_none(),
@@ -1059,11 +1090,13 @@ impl Tokenizer {
     ) -> usize {
         let class = self.class;
         let width = context.width;
+        let below = self.special_below;
         loop {
             self.spans.clear();
             let mut i = at;
             let mut from = at;
             let (end, next) = loop {
+                i = skip_plain(bytes, i, below);
                 let Some(&byte) = bytes.get(i) else {
                     self.spans.clear();
                     return at;
@@ -1134,6 +1167,7 @@ impl Tokenizer {
         let end;
         let used;
         loop {
+            at = skip_plain(buffer, at, self.special_below);
             let Some(&byte) = buffer.get(at) else {
                 self.spans.truncate(mark);
                 return None;
@@ -3245,14 +3279,35 @@ impl<'a> Converter<'a> {
                 {
                     column.offsets.reserve(rows + 1);
                     column.offsets.push(0);
+                    // The bytes are reserved at once, so they are not moved as they grow.
+                    let width = self.used.len();
+                    let held: usize = self
+                        .store
+                        .spans
+                        .iter()
+                        .skip(j)
+                        .step_by(width.max(1))
+                        .take(rows)
+                        .map(|&(start, end)| {
+                            if start == NO_FIELD {
+                                0
+                            } else {
+                                (end - (start & !QUOTED)) as usize
+                            }
+                        })
+                        .sum();
+                    column.data.reserve(held);
                     for r in 0..rows {
                         let field = self.field(r, j);
                         let present = !missing(field);
                         if present {
                             let bytes = field.unwrap_or_default();
-                            column
-                                .data
-                                .extend_from_slice(String::from_utf8_lossy(bytes).as_bytes());
+                            match std::str::from_utf8(bytes) {
+                                Ok(_) => column.data.extend_from_slice(bytes),
+                                Err(_) => column
+                                    .data
+                                    .extend_from_slice(String::from_utf8_lossy(bytes).as_bytes()),
+                            }
                         }
                         column.valid.push(present);
                         column.offsets.push(column.data.len() as i64);
@@ -3401,20 +3456,15 @@ pub fn text_column(name: &str, cells: &[&str], options: &Options) -> Result<Colu
 /// text passes the limit on one value.
 const PIECE_BYTES: usize = 1 << 20;
 
-/// A column in the packed form is handed to `frames` in the record's own fields: the kind
-/// `packed_text`, the offsets in `ints` and all the text in `dictionary`, in pieces that end
-/// where a row ends.
-pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
-    if column.offsets.is_empty() {
-        return None;
-    }
-    column.ints = std::mem::take(&mut column.offsets);
-    let data = std::mem::take(&mut column.data);
+/// The rows' bytes as texts of about [`PIECE_BYTES`], each ending where a row ends
+/// (`offsets` has one more entry than there are rows, the first 0), so that no text passes the
+/// limit on one value.
+pub fn text_pieces(offsets: &[i64], data: &[u8]) -> Vec<String> {
     let mut from = 0;
     let mut cuts = Vec::new();
-    for (row, &end) in column.ints.iter().enumerate() {
+    for (row, &end) in offsets.iter().enumerate() {
         let end = end as usize;
-        if end - from >= PIECE_BYTES || (row + 1 == column.ints.len() && end > from) {
+        if end - from >= PIECE_BYTES || (row + 1 == offsets.len() && end > from) {
             cuts.push(from..end);
             from = end;
         }
@@ -3435,11 +3485,22 @@ pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
         );
         *slots[at].lock().unwrap_or_else(|e| e.into_inner()) = piece;
     });
-    let pieces = slots
+    slots
         .into_iter()
         .map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()))
-        .collect();
-    column.dictionary = pieces;
+        .collect()
+}
+
+/// A column in the packed form is handed to `frames` in the record's own fields: the kind
+/// `packed_text`, the offsets in `ints` and all the text in `dictionary`, in pieces that end
+/// where a row ends.
+pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
+    if column.offsets.is_empty() {
+        return None;
+    }
+    column.ints = std::mem::take(&mut column.offsets);
+    let data = std::mem::take(&mut column.data);
+    column.dictionary = text_pieces(&column.ints, &data);
     Some("packed_text")
 }
 
@@ -3479,6 +3540,35 @@ pub fn columns_value(columns: Vec<ColumnData>) -> guion_model::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_bytes_are_skipped_up_to_the_first_that_may_have_a_class() {
+        let alphabet = *b"abz09 ,;|\t\n\r\"#.-_\x00\x7f\x80\xc3\xff";
+        let mut seed = 7u64;
+        for length in 0..200 {
+            let bytes: Vec<u8> = (0..length)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    // Mostly letters, so that there are runs longer than a word.
+                    if (seed >> 60) < 12 {
+                        b'q'
+                    } else {
+                        alphabet[(seed >> 33) as usize % alphabet.len()]
+                    }
+                })
+                .collect();
+            for below in [0u8, 1, 11, 45, 60, 125, 128, 129, 255] {
+                for from in 0..=bytes.len() {
+                    let found = super::skip_plain(&bytes, from, below);
+                    assert!(found >= from && found <= bytes.len());
+                    assert!(bytes[from..found].iter().all(|&byte| byte >= below));
+                    if below <= 128 && found + 8 <= bytes.len() {
+                        assert!(bytes[found] < below);
+                    }
+                }
+            }
+        }
+    }
 
     fn read(
         bytes: &[u8],

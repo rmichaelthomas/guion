@@ -7672,7 +7672,7 @@ pub enum FramesFunction {
     /// `Result[List[Bytes], StdError]` (format 118): the offsets and bytes of a text column as an
     /// Arrow file holds them. Pure.
     ArrowText,
-    /// `(op: Int, data: Bytes, offsets: Array[i64], picks: Array[i64], texts: List[Text],
+    /// `(op: Int, data: Array[u8], offsets: Array[i64], picks: Array[i64], texts: List[Text],
     /// ints: List[Int], max_bytes: Int)` -> `Result[PackedTexts, StdError]` (format 118): one
     /// operation on a text column held as offsets and bytes, as the frames package keeps a column
     /// of mostly distinct texts. Pure.
@@ -8074,7 +8074,7 @@ impl FramesFunction {
             ],
             FramesFunction::PackedText => vec![
                 Type::Int,
-                Type::Bytes,
+                Type::Array(ElementType::U8),
                 Type::Array(ElementType::I64),
                 Type::Array(ElementType::I64),
                 Type::List(Box::new(Type::Text)),

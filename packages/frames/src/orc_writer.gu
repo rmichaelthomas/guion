@@ -188,17 +188,22 @@ record OwFramed:
 fn ow_frame(data: Bytes, codec: Int, level: Int, block: Int) -> Result[OwFramed, StdError]:
     if codec == 0:
         return Ok(OwFramed(data, []))
-    var pieces: List[Bytes] = []
-    var starts: List[Int] = []
+    var raw: List[Bytes] = []
     var at = 0
-    var total = 0
     let size = len(data)
     while at < size:
         var stop = at + block
         if stop > size:
             set stop = size
-        let piece = bytes_slice(data, at, stop)
-        let packed = ow_compress_block(piece, codec, level)?
+        set raw = list_push(raw, bytes_slice(data, at, stop))
+        set at = at + block
+    let squeezed = ow_compress_blocks(raw, codec, level)?
+    var pieces: List[Bytes] = []
+    var starts: List[Int] = []
+    var total = 0
+    var k = 0
+    for piece in raw:
+        let packed = squeezed[k]
         set starts = list_push(starts, total)
         if codec == 3 or len(packed) >= len(piece):
             set pieces = list_push(pieces, ow_chunk_header(len(piece), true))
@@ -208,9 +213,36 @@ fn ow_frame(data: Bytes, codec: Int, level: Int, block: Int) -> Result[OwFramed,
             set pieces = list_push(pieces, ow_chunk_header(len(packed), false))
             set pieces = list_push(pieces, packed)
             set total = total + 3 + len(packed)
-        set at = at + block
+        set k = k + 1
     set starts = list_push(starts, total)
     return Ok(OwFramed(bytes_join(pieces), starts))
+
+record OwBlock:
+    piece: Bytes
+    codec: Int
+    level: Int
+
+fn ow_compress_one(b: OwBlock) -> Result[Bytes, StdError]:
+    return ow_compress_block(b.piece, b.codec, b.level)
+
+# Every block compressed. The blocks are independent, so zlib and Zstandard, which take most of the time of a write, share
+# them out over the threads; the bytes are the same as one after another.
+fn ow_compress_blocks(raw: List[Bytes], codec: Int, level: Int) -> Result[List[Bytes], StdError]:
+    var out: List[Bytes] = []
+    if len(raw) < 4 or (codec != 1 and codec != 5):
+        for piece in raw:
+            set out = list_push(out, ow_compress_block(piece, codec, level)?)
+        return Ok(out)
+    var blocks: List[OwBlock] = []
+    for piece in raw:
+        set blocks = list_push(blocks, OwBlock(piece, codec, level))
+    let made = parallel_map(blocks, ow_compress_one, 8)
+    if not is_ok(made):
+        let problem = error(made)
+        return Err(StdError(task_code(problem), task_message(problem), "", 0, 0))
+    for result in unwrap(made):
+        set out = list_push(out, result?)
+    return Ok(out)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Statistics
@@ -745,9 +777,11 @@ fn ow_packed_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[I
         set total = array_sum(lengths)
         # a missing row may hold bytes of its own, which are not written
         if total == array_get(offsets, hi) - array_get(offsets, lo):
-            set data = bytes_slice(column.data, array_get(offsets, lo), array_get(offsets, hi))
+            set data = array_to_bytes(array_slice(column.text_bytes, array_get(offsets, lo), array_get(offsets, hi)))
         else:
-            set data = ow_expand(column.data, offsets, array_filter(array_i64_range(lo, hi, 1), r.valid))?
+            let first = array_get(offsets, lo)
+            let run = array_to_bytes(array_slice(column.text_bytes, first, array_get(offsets, hi)))
+            set data = ow_expand(run, array_add_scalar(array_slice(offsets, lo, hi + 1), -first), array_filter(array_i64_range(0, hi - lo, 1), r.valid))?
     let ends = column_packed_op(column, 19, [], bounds)?.ints
     let missing = ow_group_counts(r, bounds, lo)
     var stats: List[OwStat] = []
@@ -1205,7 +1239,7 @@ fn ow_estimate(column: Column) -> Float64:
     if kind == "text" and column_packed(plain):
         if rows == 0:
             return 1.0
-        return int_to_float(len(plain.data)) / int_to_float(rows) + 2.0
+        return int_to_float(array_size(plain.text_bytes)) / int_to_float(rows) + 2.0
     if kind == "text":
         var total = 0
         let coded_plain = column_coded(plain)

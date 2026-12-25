@@ -623,7 +623,7 @@ native_orc_rle_decode(Bytes, Int, Int) -> Result[Array[i64], Record[StdError]]
 native_orc_rle_encode(Array[i64], Int) -> Bytes
 native_orc_spread_f64(Array[f64], Array[bool]) -> Result[Array[f64], Record[StdError]]
 native_orc_spread_i64(Array[i64], Array[bool]) -> Result[Array[i64], Record[StdError]]
-native_packed_text(Int, Bytes, Array[i64], Array[i64], List[Text], List[Int], Int) -> Result[Record[PackedTexts], Record[StdError]]
+native_packed_text(Int, Array[u8], Array[i64], Array[i64], List[Text], List[Int], Int) -> Result[Record[PackedTexts], Record[StdError]]
 native_parquet_read_columns(Text, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes(Bytes, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes_keyed(Bytes, List[Text], Record[ParquetKeys]) -> Result[List[Record[ParquetColumn]], FileError]
@@ -2916,4 +2916,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:36d1b08dbee882d79d61659cfad27d3d863f51214e150e8f75fafdd7118f1fa9. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:bb858ab5ce7760b63c3099f299b2a9d94b55270384aed530aa8d6d29f274c3c6. Validated by `cargo xtask agent-reference --check`. -->

@@ -278,71 +278,125 @@ fn mostly_distinct(batches: &[Batch<'_>], wide: bool) -> Option<bool> {
     Some(seen.ends.len() * 2 >= sampled)
 }
 
+/// One batch's text, looked over before the column's buffers are made: its offsets, its bytes
+/// and how many of them the present rows hold.
+struct Held<'a> {
+    offsets: Vec<i64>,
+    data: std::borrow::Cow<'a, [u8]>,
+    length: usize,
+}
+
+/// The most rows of one batch a thread takes at a time: a stream may hold a million rows in one
+/// batch, which is then shared out.
+const CHUNK_ROWS: usize = 1 << 17;
+
 /// The column as offsets and bytes: the present rows' bytes end to end, a missing row empty.
-/// `Some(None)` when they are more than `limit`.
-#[allow(clippy::type_complexity)]
+/// The bytes are copied once, each batch into its own stretch of the result. They are held in
+/// an array, which the allocation limit covers (the buffers were charged above), so there is no
+/// limit on their size here.
 fn packed_text(
     batches: &[Batch<'_>],
     wide: bool,
     rows: usize,
     valid: &mut [bool],
-    limit: u64,
-) -> Option<Option<(Vec<i64>, Vec<u8>)>> {
-    let kept: Mutex<Vec<(usize, Vec<i64>, Vec<u8>)>> = Mutex::new(Vec::new());
+) -> Option<(Vec<i64>, Vec<u8>)> {
+    let kept: Mutex<Vec<(usize, Held<'_>)>> = Mutex::new(Vec::new());
     let jobs = batches.iter().zip(split(valid, batches)).collect();
     let ok = for_each_batch(jobs, rows, |index, batch, valid| {
         fill_valid(batch, valid)?;
-        if batch.rows == 0 {
-            return Some(());
-        }
-        let (offsets, data) = batch_text(batch, wide)?;
-        let mut ends = Vec::with_capacity(batch.rows);
-        let bytes = if valid.iter().all(|there| *there) {
-            let first = offsets[0];
-            let whole = &data[first as usize..offsets[batch.rows] as usize];
-            let text = std::str::from_utf8(whole).ok()?;
-            for &offset in &offsets[1..] {
-                if !text.is_char_boundary((offset - first) as usize) {
-                    return None;
-                }
-                ends.push(offset - first);
+        let held = if batch.rows == 0 {
+            Held {
+                offsets: Vec::new(),
+                data: std::borrow::Cow::Borrowed(&[]),
+                length: 0,
             }
-            whole.to_vec()
         } else {
-            let mut bytes = Vec::with_capacity((offsets[batch.rows] - offsets[0]) as usize);
-            for (row, &there) in valid.iter().enumerate() {
-                if there {
-                    let piece = &data[offsets[row] as usize..offsets[row + 1] as usize];
-                    std::str::from_utf8(piece).ok()?;
-                    bytes.extend_from_slice(piece);
-                }
-                ends.push(bytes.len() as i64);
+            let (offsets, data) = batch_text(batch, wide)?;
+            let length = if valid.iter().all(|there| *there) {
+                offsets[batch.rows] - offsets[0]
+            } else {
+                offsets
+                    .windows(2)
+                    .zip(valid.iter())
+                    .filter(|(_, &there)| there)
+                    .map(|(ends, _)| ends[1] - ends[0])
+                    .sum()
+            };
+            Held {
+                offsets,
+                data,
+                length: length as usize,
             }
-            bytes
         };
         kept.lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((index, ends, bytes));
+            .push((index, held));
         Some(())
     });
     if !ok {
         return None;
     }
     let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
-    kept.sort_by_key(|(index, ..)| *index);
-    let total: usize = kept.iter().map(|(_, _, bytes)| bytes.len()).sum();
-    if total as u64 > limit {
-        return Some(None);
+    kept.sort_by_key(|(index, _)| *index);
+    let total: usize = kept.iter().map(|(_, held)| held.length).sum();
+    let mut offsets = vec![0i64; rows + 1];
+    let mut data = vec![0u8; total];
+    let mut jobs = Vec::with_capacity(batches.len());
+    let mut ends_left = &mut offsets[1..];
+    let mut data_left = data.as_mut_slice();
+    let mut valid_left = &*valid;
+    let mut base = 0i64;
+    for (batch, (_, held)) in batches.iter().zip(&kept) {
+        // Each chunk of the batch's rows with the stretches of the result it fills.
+        for first in (0..batch.rows).step_by(CHUNK_ROWS) {
+            let count = CHUNK_ROWS.min(batch.rows - first);
+            let (there, rest) = valid_left.split_at(count);
+            valid_left = rest;
+            let cut = &held.offsets[first..first + count + 1];
+            let length = if count == batch.rows {
+                held.length
+            } else {
+                cut.windows(2)
+                    .zip(there)
+                    .filter(|(_, &there)| there)
+                    .map(|(ends, _)| (ends[1] - ends[0]) as usize)
+                    .sum()
+            };
+            let (ends, rest) = std::mem::take(&mut ends_left).split_at_mut(count);
+            ends_left = rest;
+            let (out, rest) = std::mem::take(&mut data_left).split_at_mut(length);
+            data_left = rest;
+            jobs.push((batch, (cut, &*held.data, base, ends, out, there)));
+            base += length as i64;
+        }
     }
-    let mut offsets = Vec::with_capacity(rows + 1);
-    offsets.push(0i64);
-    let mut data = Vec::with_capacity(total);
-    for (_, ends, bytes) in kept {
-        let base = data.len() as i64;
-        offsets.extend(ends.iter().map(|end| base + end));
-        data.extend_from_slice(&bytes);
-    }
-    Some(Some((offsets, data)))
+    let ok = for_each_batch(jobs, rows, |_, _, (cut, data, base, ends, out, valid)| {
+        if valid.iter().all(|there| *there) {
+            let first = cut[0];
+            let whole = &data[first as usize..cut[valid.len()] as usize];
+            let text = std::str::from_utf8(whole).ok()?;
+            for (end, &offset) in ends.iter_mut().zip(&cut[1..]) {
+                if !text.is_char_boundary((offset - first) as usize) {
+                    return None;
+                }
+                *end = base + offset - first;
+            }
+            out.copy_from_slice(whole);
+        } else {
+            let mut at = 0usize;
+            for (row, (&there, end)) in valid.iter().zip(ends.iter_mut()).enumerate() {
+                if there {
+                    let piece = &data[cut[row] as usize..cut[row + 1] as usize];
+                    std::str::from_utf8(piece).ok()?;
+                    out[at..at + piece.len()].copy_from_slice(piece);
+                    at += piece.len();
+                }
+                *end = base + at as i64;
+            }
+        }
+        Some(())
+    });
+    ok.then_some((offsets, data))
 }
 
 fn words(bytes: &[u8], rows: usize) -> impl Iterator<Item = [u8; 8]> + '_ {
@@ -357,7 +411,6 @@ fn build(
     rows: usize,
     budget: &Budget,
     form: i64,
-    limit: u64,
 ) -> Option<Parts> {
     if (kind == UTF8 || kind == LARGE_UTF8) && rows > 0 && form != DICTIONARY_FORM {
         let wide = kind == LARGE_UTF8;
@@ -365,14 +418,13 @@ fn build(
             || (form == FORM_BY_RULE && rows >= SAMPLED_ROWS && mostly_distinct(batches, wide)?)
         {
             let mut valid = vec![true; rows];
-            if let Some((offsets, data)) = packed_text(batches, wide, rows, &mut valid, limit)? {
-                return Some(Parts {
-                    valid,
-                    offsets,
-                    data,
-                    ..Parts::default()
-                });
-            }
+            let (offsets, data) = packed_text(batches, wide, rows, &mut valid)?;
+            return Some(Parts {
+                valid,
+                offsets,
+                data,
+                ..Parts::default()
+            });
         }
     }
     let mut parts = Parts {
@@ -451,17 +503,45 @@ fn build(
         }
         _ => {
             parts.codes = vec![0; rows];
-            let kept: Mutex<Vec<(usize, Dictionary)>> = Mutex::new(Vec::new());
+            let wide = kind == LARGE_UTF8;
+            // Each batch's buffers are opened once; the rows are then taken a chunk at a time.
+            let opened: Mutex<Vec<(usize, BatchText<'_>)>> = Mutex::new(Vec::new());
             let jobs = batches
                 .iter()
-                .zip(split(&mut parts.codes, batches))
                 .zip(split(&mut parts.valid, batches))
-                .map(|((batch, out), valid)| (batch, (out, valid)))
                 .collect();
-            let wide = kind == LARGE_UTF8;
-            let ok = for_each_batch(jobs, rows, |index, batch, (out, valid)| {
+            let ok = for_each_batch(jobs, rows, |index, batch, valid| {
                 fill_valid(batch, valid)?;
-                let dictionary = text_codes(batch, wide, out, budget)?;
+                if batch.rows != 0 {
+                    let text = batch_text(batch, wide)?;
+                    opened
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((index, text));
+                }
+                Some(())
+            });
+            if !ok {
+                return None;
+            }
+            let mut opened = opened.into_inner().unwrap_or_else(|e| e.into_inner());
+            opened.sort_by_key(|(index, _)| *index);
+            let mut texts = opened.iter();
+            let kept: Mutex<Vec<(usize, Dictionary)>> = Mutex::new(Vec::new());
+            let mut jobs = Vec::new();
+            let mut codes_left = parts.codes.as_mut_slice();
+            for batch in batches.iter().filter(|batch| batch.rows != 0) {
+                let (_, (offsets, data)) = texts.next()?;
+                for first in (0..batch.rows).step_by(CHUNK_ROWS) {
+                    let count = CHUNK_ROWS.min(batch.rows - first);
+                    let (codes, rest) = std::mem::take(&mut codes_left).split_at_mut(count);
+                    codes_left = rest;
+                    jobs.push((batch, (&offsets[first..first + count + 1], &**data, codes)));
+                }
+            }
+            let lengths: Vec<usize> = jobs.iter().map(|(_, (_, _, codes))| codes.len()).collect();
+            let ok = for_each_batch(jobs, rows, |index, _, (cut, data, codes)| {
+                let dictionary = text_codes(cut, data, codes, budget)?;
                 kept.lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push((index, dictionary));
@@ -470,14 +550,16 @@ fn build(
             if !ok {
                 return None;
             }
-            // The batches' dictionaries merged in order, which is the order of first
+            // The chunks' dictionaries merged in order, which is the order of first
             // appearance over the whole column.
             let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
             kept.cold_sort_by_key(|(index, _)| *index);
             let distinct: usize = kept.iter().map(|(_, part)| part.ends.len()).sum();
             let mut whole = Dictionary::for_rows(distinct);
-            let slices = split(&mut parts.codes, batches);
-            for ((_, part), codes) in kept.into_iter().zip(slices) {
+            let mut codes_left = parts.codes.as_mut_slice();
+            for ((_, part), length) in kept.into_iter().zip(lengths) {
+                let (codes, rest) = std::mem::take(&mut codes_left).split_at_mut(length);
+                codes_left = rest;
                 let remap: Vec<i64> = part
                     .hashes
                     .iter()
@@ -497,24 +579,19 @@ fn build(
     ok.then_some(parts)
 }
 
-/// The codes of one batch of text and its dictionary; `None` for offsets or text that are wrong.
-fn text_codes(
-    batch: &Batch<'_>,
-    wide: bool,
-    codes: &mut [i64],
-    budget: &Budget,
-) -> Option<Dictionary> {
-    let mut dictionary = Dictionary::for_rows(batch.rows);
-    if batch.rows == 0 {
-        return Some(dictionary);
-    }
-    let (offsets, data) = batch_text(batch, wide)?;
+/// The codes of one chunk of rows, whose offsets into `data` are `cut`, and its dictionary;
+/// `None` for text that is wrong.
+fn text_codes(cut: &[i64], data: &[u8], codes: &mut [i64], budget: &Budget) -> Option<Dictionary> {
+    let mut dictionary = Dictionary::for_rows(codes.len());
+    // The rows' bytes are checked as one text, and each row then only for where it is cut.
+    let first = cut[0] as usize;
+    let whole = std::str::from_utf8(&data[first..cut[codes.len()] as usize]).ok()?;
     for (row, slot) in codes.iter_mut().enumerate() {
         if row % 4096 == 0 && budget.is_cancelled() {
             return None;
         }
-        let piece = &data[offsets[row] as usize..offsets[row + 1] as usize];
-        *slot = dictionary.code(std::str::from_utf8(piece).ok()?);
+        let piece = whole.get(cut[row] as usize - first..cut[row + 1] as usize - first)?;
+        *slot = dictionary.code(piece);
     }
     Some(dictionary)
 }
@@ -532,13 +609,14 @@ fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
         parts.codes.len(),
     );
     // No mask when every row is present.
-    let valid = if parts.valid.iter().all(|there| *there) {
+    let valid = if !parts.valid.contains(&false) {
         Vec::new()
     } else {
         parts.valid
     };
     let present = valid.len();
     let packed = (parts.offsets.len(),);
+    let packed_bytes = parts.data.len();
     Ok(Value::Record(
         "ColumnParts".into(),
         Shared::new(vec![
@@ -550,7 +628,7 @@ fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
             Value::List(Shared::new(parts.dictionary)),
             array(ArrayData::Bool(valid), present, span)?,
             array(ArrayData::I64(parts.offsets), packed.0, span)?,
-            Value::Bytes(parts.data.into()),
+            array(ArrayData::U8(parts.data), packed_bytes, span)?,
         ]),
     ))
 }
@@ -610,7 +688,7 @@ pub(crate) fn arrow_column(
     else {
         return record(false, Parts::default(), span);
     };
-    match build(&batches, kind, rows, budget, form, limit.min(1 << 26)) {
+    match build(&batches, kind, rows, budget, form) {
         Some(parts) => record(true, parts, span),
         None => record(false, Parts::default(), span),
     }
@@ -631,7 +709,61 @@ mod tests {
         let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
         let found = batches(&bodies, plan, kind, 1 << 20)?;
         let rows = found.iter().map(|batch| batch.rows).sum();
-        build(&found, kind, rows, &budget, DICTIONARY_FORM, 1 << 20).map(|_| rows)
+        build(&found, kind, rows, &budget, DICTIONARY_FORM).map(|_| rows)
+    }
+
+    /// One batch of more rows than a chunk, with and without missing rows, in both text forms.
+    #[test]
+    fn a_batch_of_many_chunks_reads_as_its_rows() {
+        let rows = CHUNK_ROWS * 2 + 77;
+        let word = |row: usize| format!("é{}", row % 1009);
+        for missing in [false, true] {
+            let mut data = Vec::new();
+            let mut offsets = 0i32.to_le_bytes().to_vec();
+            for row in 0..rows {
+                data.extend_from_slice(word(row).as_bytes());
+                offsets.extend_from_slice(&(data.len() as i32).to_le_bytes());
+            }
+            let mut body = vec![0xffu8; rows.div_ceil(8)];
+            if missing {
+                body[CHUNK_ROWS / 8] = 0;
+            }
+            body.resize(body.len().next_multiple_of(8), 0);
+            let at_offsets = body.len();
+            body.extend_from_slice(&offsets);
+            body.resize(body.len().next_multiple_of(8), 0);
+            let at_data = body.len();
+            body.extend_from_slice(&data);
+            let mut plan = plan(
+                rows as i64,
+                (at_offsets as i64, offsets.len() as i64),
+                (at_data as i64, data.len() as i64),
+                -1,
+            );
+            if missing {
+                (plan[2], plan[4], plan[5]) = (8, 0, rows.div_ceil(8) as i64);
+            }
+            let bodies = [Value::Bytes(Shared::new(body))];
+            let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
+            let found = batches(&bodies, &plan, UTF8, 1 << 30).expect("a good batch");
+            let gone = |row: usize| missing && (CHUNK_ROWS..CHUNK_ROWS + 8).contains(&row);
+            let coded = build(&found, UTF8, rows, &budget, DICTIONARY_FORM).expect("codes");
+            let packed = build(&found, UTF8, rows, &budget, PACKED_FORM).expect("packed");
+            let mut joined = String::new();
+            for row in 0..rows {
+                assert_eq!(coded.valid[row], !gone(row), "row {row}");
+                assert_eq!(packed.valid[row], !gone(row), "row {row}");
+                let Value::Text(text) = &coded.dictionary[coded.codes[row] as usize] else {
+                    panic!("a dictionary of texts");
+                };
+                assert_eq!(&**text, word(row), "row {row}");
+                if !gone(row) {
+                    joined.push_str(&word(row));
+                }
+                assert_eq!(packed.offsets[row + 1] as usize, joined.len(), "row {row}");
+            }
+            assert_eq!(packed.data, joined.as_bytes());
+        }
     }
 
     #[test]

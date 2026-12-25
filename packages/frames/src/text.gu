@@ -624,7 +624,7 @@ pub fn column_split(column: Column, sep: Text, limit: Int) -> Result[Column, Std
     if column_packed(column) and sep != "":
         match column_packed_op(column, 15, [sep], [limit]):
             Ok(made):
-                let items = column_from_text_bytes("element", made.offsets, made.data, array_bool_zeros([0]))?
+                let items = column_from_text_array("element", made.offsets, made.data, array_bool_zeros([0]))?
                 return column_from_list(column_name(column), made.ints, items, column_present(column))
             Err(problem):
                 let nothing = 0

@@ -1,0 +1,130 @@
+import "src/lib.gu"
+import "std:fs"
+import "std:text"
+
+# A column of distinct texts whose bytes are more than one `Bytes` value holds (16 MiB by default) stays held as offsets
+# and bytes: every operation, reader and writer of that form takes it.
+
+fn main() -> Int:
+    return 0
+
+fn rows() -> Int:
+    return 720000
+
+# Row `i`: 24 bytes, distinct.
+fn word(i: Int) -> Text:
+    return "row-" + int_to_text(1000000 + i) + "-abcdefgh-xyz"
+
+fn words() -> Column:
+    var texts: List[Text] = []
+    var i = 0
+    while i < rows():
+        set texts = list_push(texts, word(i))
+        set i = i + 1
+    return unwrap(column_as_packed(column_text("name", texts)))
+
+fn big() -> Frame:
+    let numbers = array_i64_range(0, rows(), 1)
+    return unwrap(frame_new([column_from_i64("id", numbers, array_bool_full([rows()], true)), words()]))
+
+# The column is held as offsets and bytes, past the old limit, and has the texts it was made from.
+fn check(column: Column) -> Unit:
+    if column_text_form() != 2:
+        assert(column_packed(column))
+    assert(column_len(column) == rows())
+    assert(column_cell_text(column, 0) == word(0))
+    assert(column_cell_text(column, 654321) == word(654321))
+    assert(column_cell_text(column, rows() - 1) == word(rows() - 1))
+    assert(array_sum(column_ints(unwrap(column_text_len(column)))) == rows() * len(word(0)))
+
+fn check_frame(back: Frame) -> Unit:
+    check(unwrap(frame_column(back, "name")))
+
+fn test_a_big_packed_column_is_one_column() -> Unit:
+    let column = words()
+    check(column)
+    assert(len(word(0)) * rows() > 16777216)
+
+fn test_big_packed_text_is_rewritten() -> Unit:
+    let column = words()
+    let upper = unwrap(column_upper(column))
+    assert(column_packed(upper))
+    assert(column_cell_text(upper, 5) == "ROW-1000005-ABCDEFGH-XYZ")
+    let lower = unwrap(column_lower(upper))
+    assert(column_cell_text(lower, rows() - 1) == word(rows() - 1))
+    let longer = unwrap(column_replace_text(column, "-", "__", -1))
+    assert(column_packed(longer))
+    assert(column_cell_text(longer, 7) == "row__1000007__abcdefgh__xyz")
+    let replaced = unwrap(column_replace_pattern(column, "[0-9]+", "#", -1))
+    assert(column_cell_text(replaced, 8) == "row-#-abcdefgh-xyz")
+    let cut = unwrap(column_slice_text(column, Some(0), Some(22), 1))
+    assert(column_packed(cut))
+    assert(column_cell_text(cut, 3) == "row-1000003-abcdefgh-x")
+    let padded = unwrap(column_strip(column))
+    check(padded)
+
+fn test_big_packed_text_is_tested_taken_and_stacked() -> Unit:
+    let column = words()
+    assert(array_count(unwrap(column_contains(column, "abc"))) == rows())
+    assert(array_count(unwrap(column_contains(column, "row-1000009-"))) == 1)
+    let every = array_i64_range(0, rows(), 1)
+    let reversed = column_take(column, array_sub(array_i64_full([rows()], rows() - 1), every))
+    assert(column_packed(reversed))
+    assert(column_cell_text(reversed, 0) == word(rows() - 1))
+    let kept = column_filter(column, array_ge_scalar(every, 100000))
+    assert(column_len(kept) == 620000)
+    assert(column_cell_text(kept, 0) == word(100000))
+
+fn test_big_packed_text_is_stacked_and_numbered() -> Unit:
+    let column = words()
+    let twice = unwrap(column_concat([column, column]))
+    assert(column_len(twice) == 2 * rows())
+    assert(column_cell_text(twice, rows() + 4) == word(4))
+    assert(unwrap(column_nunique(twice, true)) == rows())
+    let coded = column_coded(column)
+    assert(len(column_dictionary(coded)) == rows())
+    assert(column_equal(coded, column))
+
+fn test_big_packed_text_is_sorted_and_split() -> Unit:
+    let column = words()
+    let every = array_i64_range(0, rows(), 1)
+    let reversed = column_take(column, array_sub(array_i64_full([rows()], rows() - 1), every))
+    let frame = unwrap(frame_new([reversed]))
+    check_frame(unwrap(frame_sort(frame, ["name"], [true])))
+    let parts = unwrap(column_split(column, "-", -1))
+    assert(column_len(parts) == rows())
+
+fn test_big_packed_text_goes_through_csv() -> Unit:
+    let path = "temp:big.csv"
+    assert(unwrap(frame_write_csv(big(), path)) == rows())
+    check_frame(unwrap(frame_read_csv(path)))
+
+fn test_big_packed_text_goes_through_parquet() -> Unit:
+    let path = "temp:big-text.parquet"
+    assert(unwrap(frame_write_parquet(big(), path)) == rows())
+    check_frame(unwrap(frame_read_parquet(path)))
+
+fn test_big_packed_text_goes_through_feather() -> Unit:
+    let path = "temp:big.feather"
+    for codec in ["uncompressed", "lz4"]:
+        assert(unwrap(frame_write_feather(big(), path, codec)) == rows())
+        check_frame(unwrap(frame_read_feather(path)))
+
+# The ORC and HDF5 readers build a column a stripe or a block at a time and give a dictionary; the texts are the ones written.
+fn check_texts(back: Frame) -> Unit:
+    let column = unwrap(frame_column(back, "name"))
+    assert(column_len(column) == rows())
+    assert(column_cell_text(column, 0) == word(0))
+    assert(column_cell_text(column, 654321) == word(654321))
+    assert(column_cell_text(column, rows() - 1) == word(rows() - 1))
+    assert(array_sum(column_ints(unwrap(column_text_len(column)))) == rows() * len(word(0)))
+
+fn test_big_packed_text_goes_through_orc() -> Unit:
+    let path = "temp:big.orc"
+    assert(unwrap(frame_write_orc(big(), path)) == rows())
+    check_texts(unwrap(frame_read_orc(path)))
+
+fn test_big_packed_text_goes_through_hdf5() -> Unit:
+    let path = "temp:big.h5"
+    let written = unwrap(frame_write_hdf(big(), path, "table"))
+    check_texts(unwrap(frame_read_hdf(path, "table")))
