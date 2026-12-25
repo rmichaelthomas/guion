@@ -58,6 +58,9 @@ struct Huffman {
     symbols: Vec<u8>,
     /// The next 9 bits to (length, symbol); length 0 when the code is longer.
     fast: [(u8, u8); 512],
+    /// The next 9 bits to a whole coefficient, when its code and its value fit in them: the
+    /// value times 65536, the zeros before it times 256 and the bits used; 0 otherwise.
+    whole: [i32; 512],
 }
 
 impl Huffman {
@@ -67,6 +70,7 @@ impl Huffman {
             offset: [0; 17],
             symbols: symbols.to_vec(),
             fast: [(0, 0); 512],
+            whole: [0; 512],
         };
         let mut code = 0i32;
         let mut index = 0i32;
@@ -92,6 +96,21 @@ impl Huffman {
             }
             code <<= 1;
         }
+        for (prefix, slot) in table.whole.iter_mut().enumerate() {
+            let (length, symbol) = table.fast[prefix];
+            let (zeros, size) = (i32::from(symbol >> 4), u32::from(symbol & 15));
+            let used = u32::from(length) + size;
+            if length == 0 || size == 0 || used > 9 {
+                continue;
+            }
+            let bits = ((prefix >> (9 - used)) & ((1 << size) - 1)) as i32;
+            let value = if bits < 1 << (size - 1) {
+                bits - (1 << size) + 1
+            } else {
+                bits
+            };
+            *slot = value * 65_536 + zeros * 256 + used as i32;
+        }
         Ok(table)
     }
 }
@@ -107,7 +126,20 @@ struct Bits<'a> {
 }
 
 impl Bits<'_> {
+    #[inline]
     fn fill(&mut self) {
+        // Four bytes at once while none of them is 0xFF.
+        if self.count <= 32 {
+            if let Some(&four) = self.data.get(self.at..).and_then(<[u8]>::first_chunk::<4>) {
+                let word = u32::from_be_bytes(four);
+                let inverted = !word;
+                if inverted.wrapping_sub(0x0101_0101) & word & 0x8080_8080 == 0 {
+                    self.held |= u64::from(word) << (32 - self.count);
+                    self.count += 32;
+                    self.at += 4;
+                }
+            }
+        }
         while self.count <= 56 {
             let mut byte = 0;
             match self.data.get(self.at) {
@@ -384,6 +416,22 @@ fn block(
         let ac = ac.ok_or_else(missing)?;
         let mut k = 1;
         while k < 64 {
+            if bits.count < 16 {
+                bits.fill();
+            }
+            let whole = ac.whole[(bits.held >> 55) as usize];
+            if whole != 0 {
+                let used = (whole & 255) as u32;
+                bits.held <<= used;
+                bits.count -= used;
+                k += ((whole >> 8) & 255) as usize;
+                if k > 63 {
+                    return Err(damaged("has a run past the end of a block"));
+                }
+                block[ZIGZAG[k]] = (whole >> 16) as i16;
+                k += 1;
+                continue;
+            }
             let symbol = bits.symbol(ac)?;
             let (zeros, size) = (usize::from(symbol >> 4), u32::from(symbol & 15));
             if size == 0 {
@@ -564,100 +612,159 @@ fn scan(
     Ok(bits.at)
 }
 
-const CONST_BITS: i64 = 13;
-const PASS1_BITS: i64 = 2;
+const CONST_BITS: u32 = 13;
+const PASS1_BITS: u32 = 2;
 
-/// libjpeg's `jpeg_idct_islow`.
-fn inverse(coefficients: &[i16], quantisation: &[u16; 64], out: &mut [u8; 64]) {
-    let mut work = [0i64; 64];
-    let descale = |x: i64, n: i64| (x + (1 << (n - 1))) >> n;
-    let transform = |v: [i64; 8]| -> [i64; 8] {
-        let z1 = (v[2] + v[6]) * 4433;
-        let tmp2 = z1 - v[6] * 15137;
-        let tmp3 = z1 + v[2] * 6270;
-        let tmp0 = (v[0] + v[4]) << CONST_BITS;
-        let tmp1 = (v[0] - v[4]) << CONST_BITS;
-        let even = [tmp0 + tmp3, tmp1 + tmp2, tmp1 - tmp2, tmp0 - tmp3];
-        let (t0, t1, t2, t3) = (v[7], v[5], v[3], v[1]);
-        let z1 = t0 + t3;
-        let z2 = t1 + t2;
-        let z3 = t0 + t2;
-        let z4 = t1 + t3;
-        let z5 = (z3 + z4) * 9633;
-        let t0 = t0 * 2446;
-        let t1 = t1 * 16819;
-        let t2 = t2 * 25172;
-        let t3 = t3 * 12299;
-        let z1 = -z1 * 7373;
-        let z2 = -z2 * 20995;
-        let z3 = -z3 * 16069 + z5;
-        let z4 = -z4 * 3196 + z5;
-        let odd = [t0 + z1 + z3, t1 + z2 + z4, t2 + z2 + z3, t3 + z1 + z4];
-        [
-            even[0] + odd[3],
-            even[1] + odd[2],
-            even[2] + odd[1],
-            even[3] + odd[0],
-            even[3] - odd[0],
-            even[2] - odd[1],
-            even[1] - odd[2],
-            even[0] - odd[3],
-        ]
+/// Eight values worked on together, one a column or a row, so that the compiler can use
+/// vector instructions.
+type Lanes = [i32; 8];
+
+#[inline(always)]
+fn both(a: Lanes, b: Lanes, f: impl Fn(i32, i32) -> i32) -> Lanes {
+    std::array::from_fn(|i| f(a[i], b[i]))
+}
+
+#[inline(always)]
+fn add(a: Lanes, b: Lanes) -> Lanes {
+    both(a, b, i32::wrapping_add)
+}
+
+#[inline(always)]
+fn sub(a: Lanes, b: Lanes) -> Lanes {
+    both(a, b, i32::wrapping_sub)
+}
+
+#[inline(always)]
+fn times(a: Lanes, by: i32) -> Lanes {
+    std::array::from_fn(|i| a[i].wrapping_mul(by))
+}
+
+/// The one-dimensional transform of `jidctint.c`, followed by its rounding shift.
+#[inline(always)]
+fn transform(v: &[Lanes; 8], shift: u32) -> [Lanes; 8] {
+    let z1 = times(add(v[2], v[6]), 4433);
+    let tmp2 = sub(z1, times(v[6], 15137));
+    let tmp3 = add(z1, times(v[2], 6270));
+    let tmp0 = times(add(v[0], v[4]), 1 << CONST_BITS);
+    let tmp1 = times(sub(v[0], v[4]), 1 << CONST_BITS);
+    let even = [
+        add(tmp0, tmp3),
+        add(tmp1, tmp2),
+        sub(tmp1, tmp2),
+        sub(tmp0, tmp3),
+    ];
+    let z1 = add(v[7], v[1]);
+    let z2 = add(v[5], v[3]);
+    let z3 = add(v[7], v[3]);
+    let z4 = add(v[5], v[1]);
+    let z5 = times(add(z3, z4), 9633);
+    let t0 = times(v[7], 2446);
+    let t1 = times(v[5], 16819);
+    let t2 = times(v[3], 25172);
+    let t3 = times(v[1], 12299);
+    let z1 = times(z1, -7373);
+    let z2 = times(z2, -20995);
+    let z3 = add(times(z3, -16069), z5);
+    let z4 = add(times(z4, -3196), z5);
+    let odd = [
+        add(add(t0, z1), z3),
+        add(add(t1, z2), z4),
+        add(add(t2, z2), z3),
+        add(add(t3, z1), z4),
+    ];
+    let round = |x: Lanes| -> Lanes {
+        std::array::from_fn(|i| x[i].wrapping_add(1 << (shift - 1)) >> shift)
     };
-    for column in 0..8 {
-        let value = |row: usize| {
-            i64::from(coefficients[row * 8 + column]) * i64::from(quantisation[row * 8 + column])
-        };
-        let found = transform(std::array::from_fn(value));
-        for (row, v) in found.into_iter().enumerate() {
-            work[row * 8 + column] = descale(v, CONST_BITS - PASS1_BITS);
+    [
+        round(add(even[0], odd[3])),
+        round(add(even[1], odd[2])),
+        round(add(even[2], odd[1])),
+        round(add(even[3], odd[0])),
+        round(sub(even[3], odd[0])),
+        round(sub(even[2], odd[1])),
+        round(sub(even[1], odd[2])),
+        round(sub(even[0], odd[3])),
+    ]
+}
+
+#[inline(always)]
+fn transpose(v: &[Lanes; 8]) -> [Lanes; 8] {
+    std::array::from_fn(|row| std::array::from_fn(|column| v[column][row]))
+}
+
+/// libjpeg's `jpeg_idct_islow`, written to `out` at rows `stride` apart.
+fn inverse(coefficients: &[i16; 64], quantisation: &[u16; 64], out: &mut [u8], stride: usize) {
+    let sample = |v: i32| v.saturating_add(128).clamp(0, 255) as u8;
+    if coefficients[1..].iter().fold(0, |any, &c| any | c) == 0 {
+        let dc = i32::from(coefficients[0]).wrapping_mul(i32::from(quantisation[0]));
+        let flat = sample(dc.wrapping_mul(1 << PASS1_BITS).wrapping_add(16) >> 5);
+        for row in out.chunks_mut(stride).take(8) {
+            row[..8].fill(flat);
         }
+        return;
     }
-    for row in 0..8 {
-        let found = transform(std::array::from_fn(|c| work[row * 8 + c]));
-        for (column, v) in found.into_iter().enumerate() {
-            let sample = descale(v, CONST_BITS + PASS1_BITS + 3) + 128;
-            out[row * 8 + column] = sample.clamp(0, 255) as u8;
+    let input: [Lanes; 8] = std::array::from_fn(|row| {
+        std::array::from_fn(|column| {
+            i32::from(coefficients[row * 8 + column])
+                .wrapping_mul(i32::from(quantisation[row * 8 + column]))
+        })
+    });
+    let work = transform(&input, CONST_BITS - PASS1_BITS);
+    let found = transform(&transpose(&work), CONST_BITS + PASS1_BITS + 3);
+    for (row, values) in out.chunks_mut(stride).zip(transpose(&found)) {
+        for (slot, v) in row[..8].iter_mut().zip(values) {
+            *slot = sample(v);
         }
     }
 }
 
 /// The samples of a component: `across * 8` by `down * 8`.
-fn samples(component: &Component) -> Vec<u8> {
+fn samples(component: &Component, threads: usize) -> Vec<u8> {
     let width = component.across * 8;
     let mut plane = vec![0u8; width * component.down * 8];
     let table = component.table.unwrap_or([1; 64]);
-    let mut out = [0u8; 64];
-    for y in 0..component.down {
-        for x in 0..component.across {
-            let start = (y * component.across + x) * 64;
-            inverse(&component.blocks[start..start + 64], &table, &mut out);
-            for row in 0..8 {
-                let target = (y * 8 + row) * width + x * 8;
-                plane[target..target + 8].copy_from_slice(&out[row * 8..row * 8 + 8]);
+    let (blocks, _) = component.blocks.as_chunks::<64>();
+    let rows = component.down.div_ceil(threads);
+    crate::in_parts(&mut plane, rows * width * 8, threads, |part, plane| {
+        for (row, blocks) in plane
+            .chunks_exact_mut(width * 8)
+            .zip(blocks.chunks_exact(component.across).skip(part * rows))
+        {
+            for (x, block) in blocks.iter().enumerate() {
+                inverse(block, &table, &mut row[x * 8..], width);
             }
         }
-    }
+    });
     plane
 }
 
 /// Doubles a row as libjpeg's triangle filter does.
 fn double(input: &[u8], out: &mut [u8]) {
     let n = input.len();
-    for i in 0..n {
-        let here = u16::from(input[i]) * 3;
-        let left = u16::from(input[i.saturating_sub(1)]);
-        let right = u16::from(input[(i + 1).min(n - 1)]);
-        out[i * 2] = if i == 0 {
-            input[0]
-        } else {
-            ((here + left + 1) >> 2) as u8
-        };
-        out[i * 2 + 1] = if i == n - 1 {
-            input[i]
-        } else {
-            ((here + right + 2) >> 2) as u8
-        };
+    let out = &mut out[..n * 2];
+    let (first, rest) = out.split_at_mut(1);
+    let (middle, last) = rest.split_at_mut(n * 2 - 2);
+    first[0] = input[0];
+    last[0] = input[n - 1];
+    // The pairs between straddle the samples `i` and `i + 1`.
+    for ((pair, &a), &b) in middle.chunks_exact_mut(2).zip(input).zip(&input[1..]) {
+        let (a, b) = (u16::from(a), u16::from(b));
+        pair[0] = ((a * 3 + b + 2) >> 2) as u8;
+        pair[1] = ((b * 3 + a + 1) >> 2) as u8;
+    }
+}
+
+/// The same filter over the column sums of a row doubled both ways.
+fn triangle(sums: &[u16], out: &mut [u8]) {
+    let n = sums.len();
+    let out = &mut out[..n * 2];
+    let (first, rest) = out.split_at_mut(1);
+    let (middle, last) = rest.split_at_mut(n * 2 - 2);
+    first[0] = ((sums[0] * 4 + 8) >> 4) as u8;
+    last[0] = ((sums[n - 1] * 4 + 7) >> 4) as u8;
+    for ((pair, &a), &b) in middle.chunks_exact_mut(2).zip(sums).zip(&sums[1..]) {
+        pair[0] = ((a * 3 + b + 7) >> 4) as u8;
+        pair[1] = ((b * 3 + a + 8) >> 4) as u8;
     }
 }
 
@@ -710,12 +817,7 @@ impl Upsampler {
                         .zip(self.source(far))
                         .map(|(&a, &b)| u16::from(a) * 3 + u16::from(b)),
                 );
-                let n = sums.len();
-                for i in 0..n {
-                    let here = sums[i] * 3;
-                    out[i * 2] = ((here + sums[i.saturating_sub(1)] + 8) >> 4) as u8;
-                    out[i * 2 + 1] = ((here + sums[(i + 1).min(n - 1)] + 7) >> 4) as u8;
-                }
+                triangle(sums, out);
             }
             (h, _) => {
                 for (i, &value) in self.source(near).iter().enumerate() {
@@ -747,6 +849,58 @@ fn to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
         clamp(y + ((-22_554 * cb - 46_802 * cr + 32_768) >> 16)),
         clamp(y + ((116_130 * cb + 32_768) >> 16)),
     ]
+}
+
+/// A row of YCbCr samples as RGB pixels, a fixed number at a time.
+fn ycc_row(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) {
+    const AT_ONCE: usize = 16;
+    let (ys, y_rest) = y.as_chunks::<AT_ONCE>();
+    let (cbs, cb_rest) = cb.as_chunks::<AT_ONCE>();
+    let (crs, cr_rest) = cr.as_chunks::<AT_ONCE>();
+    let (outs, out_rest) = out.as_chunks_mut::<{ AT_ONCE * 3 }>();
+    for (((y, cb), cr), out) in ys.iter().zip(cbs).zip(crs).zip(outs) {
+        let pixels: [[u8; 3]; AT_ONCE] = std::array::from_fn(|i| to_rgb(y[i], cb[i], cr[i]));
+        out.copy_from_slice(pixels.as_flattened());
+    }
+    for (((&y, &cb), &cr), out) in y_rest
+        .iter()
+        .zip(cb_rest)
+        .zip(cr_rest)
+        .zip(out_rest.chunks_exact_mut(3))
+    {
+        out.copy_from_slice(&to_rgb(y, cb, cr));
+    }
+}
+
+/// One row of the picture from the rows of its components.
+fn colour_row(colour: Colour, rows: &[Vec<u8>], out: &mut [u8], width: usize, flip: u8) {
+    match colour {
+        Colour::Grey => out.copy_from_slice(&rows[0][..width]),
+        Colour::Ycc => {
+            ycc_row(&rows[0][..width], &rows[1][..width], &rows[2][..width], out);
+        }
+        Colour::Rgb => {
+            for (x, pixel) in out.chunks_exact_mut(3).enumerate() {
+                pixel.copy_from_slice(&[rows[0][x], rows[1][x], rows[2][x]]);
+            }
+        }
+        Colour::Cmyk => {
+            for (x, pixel) in out.chunks_exact_mut(4).enumerate() {
+                for c in 0..4 {
+                    pixel[c] = rows[c][x] ^ flip;
+                }
+            }
+        }
+        Colour::Ycck => {
+            for (x, pixel) in out.chunks_exact_mut(4).enumerate() {
+                let rgb = to_rgb(rows[0][x], rows[1][x], rows[2][x]);
+                for c in 0..3 {
+                    pixel[c] = (255 - rgb[c]) ^ flip;
+                }
+                pixel[3] = rows[3][x] ^ flip;
+            }
+        }
+    }
 }
 
 pub fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error> {
@@ -868,11 +1022,12 @@ fn assemble(frame: Frame, jfif: bool, adobe: Option<u8>, limits: &Limits) -> Res
         Colour::Cmyk | Colour::Ycck => Layout::Cmyk8,
     };
     let mut image = Image::blank(frame.width, frame.height, layout, limits)?;
+    let threads = crate::workers(limits, frame.width * frame.height);
     let planes: Vec<Upsampler> = frame
         .components
         .into_iter()
         .map(|c| Upsampler {
-            plane: samples(&c),
+            plane: samples(&c, threads),
             stride: c.across * 8,
             width: c.width,
             height: c.height,
@@ -881,45 +1036,21 @@ fn assemble(frame: Frame, jfif: bool, adobe: Option<u8>, limits: &Limits) -> Res
         })
         .collect();
     let wide = frame.width + 8 * frame.max_h;
-    let mut rows = vec![vec![0u8; wide]; planes.len()];
-    let mut sums = Vec::new();
     let stride = frame.width * layout.bytes_per_pixel();
     // Adobe writes ink as 255 for none.
     let flip = if adobe.is_some() { 255 } else { 0 };
-    for (y, out) in image.data.chunks_exact_mut(stride).enumerate() {
-        for (plane, row) in planes.iter().zip(rows.iter_mut()) {
-            plane.row(y, row, &mut sums);
+    let band = frame.height.div_ceil(threads);
+    let width = frame.width;
+    crate::in_parts(&mut image.data, stride * band, threads, |part, out| {
+        let mut rows = vec![vec![0u8; wide]; planes.len()];
+        let mut sums = Vec::new();
+        for (at, out) in out.chunks_exact_mut(stride).enumerate() {
+            for (plane, row) in planes.iter().zip(rows.iter_mut()) {
+                plane.row(part * band + at, row, &mut sums);
+            }
+            colour_row(colour, &rows, out, width, flip);
         }
-        match colour {
-            Colour::Grey => out.copy_from_slice(&rows[0][..frame.width]),
-            Colour::Ycc => {
-                for (x, pixel) in out.chunks_exact_mut(3).enumerate() {
-                    pixel.copy_from_slice(&to_rgb(rows[0][x], rows[1][x], rows[2][x]));
-                }
-            }
-            Colour::Rgb => {
-                for (x, pixel) in out.chunks_exact_mut(3).enumerate() {
-                    pixel.copy_from_slice(&[rows[0][x], rows[1][x], rows[2][x]]);
-                }
-            }
-            Colour::Cmyk => {
-                for (x, pixel) in out.chunks_exact_mut(4).enumerate() {
-                    for c in 0..4 {
-                        pixel[c] = rows[c][x] ^ flip;
-                    }
-                }
-            }
-            Colour::Ycck => {
-                for (x, pixel) in out.chunks_exact_mut(4).enumerate() {
-                    let rgb = to_rgb(rows[0][x], rows[1][x], rows[2][x]);
-                    for c in 0..3 {
-                        pixel[c] = (255 - rgb[c]) ^ flip;
-                    }
-                    pixel[3] = rows[3][x] ^ flip;
-                }
-            }
-        }
-    }
+    });
     Ok(image)
 }
 

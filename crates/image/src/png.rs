@@ -162,36 +162,59 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+/// The filters that look left, over pixels of `N` bytes: a fixed size keeps the bytes of a
+/// pixel together in registers.
+fn unfilter_left<const N: usize>(filter: u8, row: &mut [u8], before: &[u8]) {
+    let (row, _) = row.as_chunks_mut::<N>();
+    let (before, _) = before.as_chunks::<N>();
+    let mut left = [0u8; N];
+    let mut corner = [0u8; N];
+    match filter {
+        1 => {
+            for pixel in row {
+                left = std::array::from_fn(|i| pixel[i].wrapping_add(left[i]));
+                *pixel = left;
+            }
+        }
+        3 => {
+            for (pixel, above) in row.iter_mut().zip(before) {
+                left = std::array::from_fn(|i| {
+                    let mean = (u16::from(left[i]) + u16::from(above[i])) >> 1;
+                    pixel[i].wrapping_add(mean as u8)
+                });
+                *pixel = left;
+            }
+        }
+        _ => {
+            for (pixel, above) in row.iter_mut().zip(before) {
+                left = std::array::from_fn(|i| {
+                    pixel[i].wrapping_add(paeth(left[i], above[i], corner[i]))
+                });
+                *pixel = left;
+                corner = *above;
+            }
+        }
+    }
+}
+
+/// Undoes a row's filter. `step` is the bytes of a pixel, and the row is a whole number of
+/// them.
 fn unfilter(filter: u8, row: &mut [u8], before: &[u8], step: usize) -> Result<(), Error> {
     match filter {
         0 => {}
-        1 => {
-            for i in step..row.len() {
-                row[i] = row[i].wrapping_add(row[i - step]);
-            }
-        }
         2 => {
             for (value, above) in row.iter_mut().zip(before) {
                 *value = value.wrapping_add(*above);
             }
         }
-        3 => {
-            for i in 0..row.len() {
-                let left = if i >= step { row[i - step] } else { 0 };
-                let mean = (u16::from(left) + u16::from(before[i])) / 2;
-                row[i] = row[i].wrapping_add(mean as u8);
-            }
-        }
-        4 => {
-            for i in 0..row.len() {
-                let (left, corner) = if i >= step {
-                    (row[i - step], before[i - step])
-                } else {
-                    (0, 0)
-                };
-                row[i] = row[i].wrapping_add(paeth(left, before[i], corner));
-            }
-        }
+        1 | 3 | 4 => match step {
+            1 => unfilter_left::<1>(filter, row, before),
+            2 => unfilter_left::<2>(filter, row, before),
+            3 => unfilter_left::<3>(filter, row, before),
+            4 => unfilter_left::<4>(filter, row, before),
+            6 => unfilter_left::<6>(filter, row, before),
+            _ => unfilter_left::<8>(filter, row, before),
+        },
         _ => return Err(Error::format("a PNG row has a filter that is not defined")),
     }
     Ok(())
@@ -311,6 +334,9 @@ fn picture(
     }
     let step = (header.channels() * header.depth).div_ceil(8);
     let pixel = layout.bytes_per_pixel();
+    // Whole bytes a sample and nothing to look up: the rows are the pixels.
+    let plain =
+        matches!(header.depth, 8 | 16) && header.colour != 3 && colours.transparency.is_none();
     let mut at = 0;
     for (x0, y0, dx, dy, width, height) in passes {
         let bytes = header.row_bytes(width);
@@ -322,15 +348,20 @@ fn picture(
             at += bytes + 1;
             unfilter(filter, &mut row, &before, step)?;
             let line = (y0 + y * dy) * header.width;
-            for x in 0..width {
-                let target = (line + x0 + x * dx) * pixel;
-                expand(
-                    header,
-                    colours,
-                    &row,
-                    x,
-                    &mut image.data[target..target + pixel],
-                )?;
+            if plain && dx == 1 {
+                let target = (line + x0) * pixel;
+                image.data[target..target + bytes].copy_from_slice(&row);
+            } else {
+                for x in 0..width {
+                    let target = (line + x0 + x * dx) * pixel;
+                    expand(
+                        header,
+                        colours,
+                        &row,
+                        x,
+                        &mut image.data[target..target + pixel],
+                    )?;
+                }
             }
             std::mem::swap(&mut row, &mut before);
         }

@@ -15,6 +15,7 @@ fn limits(vm: &VmLimits, max_pixels: usize) -> Limits {
         },
         max_bytes: vm.allocation_limit_bytes,
         max_frames: vm.max_collection_items,
+        threads: vm.max_parallelism,
     }
 }
 

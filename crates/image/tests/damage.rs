@@ -89,6 +89,7 @@ fn damaged_pictures_do_not_panic() {
         max_pixels: 1 << 18,
         max_bytes: 1 << 22,
         max_frames: 64,
+        threads: 2,
     };
     let mut seeds = Vec::new();
     read_all("tests/samples", &mut seeds);
