@@ -1783,6 +1783,24 @@ fn main() -> Int:
     );
 }
 
+/// The offsets and bytes of an Arrow text column (format 118) are pure, so the browser VM answers
+/// as native does.
+#[test]
+fn browser_arrow_text_matches_native() {
+    agree(
+        "frames-arrow-text",
+        r##"fn transcript() -> Text:
+    let parts = unwrap(native_arrow_text(["ab", "é"], array_i64([1, 0, 1]), array_bool([true, true, false]), 2147483647))
+    return int_to_text(len(parts[0])) + "," + int_to_text(len(parts[1])) + "," + text_from_bytes_lossy(parts[1])
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["16,4,éab"],
+    );
+}
+
 /// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
 /// the browser VM answers as native does.
 #[test]

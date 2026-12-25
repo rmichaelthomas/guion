@@ -24,6 +24,9 @@ enum Stop {
     Failed(ServiceError),
 }
 
+/// The head, body and foot rows of a table.
+type Sections = (Vec<Row>, Vec<Row>, Vec<Row>);
+
 impl From<RuntimeError> for Stop {
     fn from(error: RuntimeError) -> Self {
         Stop::Fault(error)
@@ -332,11 +335,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The rows of one table in the three sections (`table_rows`).
-    fn table_rows(
-        &mut self,
-        table: usize,
-        displayed_only: bool,
-    ) -> Result<(Vec<Row>, Vec<Row>, Vec<Row>), RuntimeError> {
+    fn table_rows(&mut self, table: usize, displayed_only: bool) -> Result<Sections, RuntimeError> {
         let mut theads = Vec::new();
         let mut body_ids = Vec::new();
         let mut root_ids = Vec::new();
