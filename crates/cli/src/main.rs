@@ -1503,18 +1503,24 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 instance.python_native_image_observation().to_owned();
             let python_native_images = instance.python_native_images().to_vec();
             let runtime_profile = instance.runtime_profile();
-            let native_backend = guion_json::json!({
-                "compiled_functions": instance.native_function_names(),
-                "compilations": instance.native_compilations(),
-                "bytecode_instructions": instance.native_bytecode_instructions(),
-                "bytecode_blocks": instance.native_bytecode_blocks(),
-                "cranelift_ir_blocks": instance.native_cranelift_ir_blocks(),
-                "cranelift_ir_instructions": instance.native_cranelift_ir_instructions(),
-                "compile_profile": instance.native_compile_profile(),
-                "calls": instance.native_calls(),
-                "deoptimizations": instance.native_deoptimizations(),
-                "deoptimization_sites": instance.native_deoptimization_sites()
-            });
+            // Only a report asks for these; the compile profile of a program with no machine
+            // code is worked out from the whole program.
+            let native_backend = if json_run {
+                guion_json::json!({
+                    "compiled_functions": instance.native_function_names(),
+                    "compilations": instance.native_compilations(),
+                    "bytecode_instructions": instance.native_bytecode_instructions(),
+                    "bytecode_blocks": instance.native_bytecode_blocks(),
+                    "cranelift_ir_blocks": instance.native_cranelift_ir_blocks(),
+                    "cranelift_ir_instructions": instance.native_cranelift_ir_instructions(),
+                    "compile_profile": instance.native_compile_profile(),
+                    "calls": instance.native_calls(),
+                    "deoptimizations": instance.native_deoptimizations(),
+                    "deoptimization_sites": instance.native_deoptimization_sites()
+                })
+            } else {
+                guion_json::Value::Null
+            };
             let effects = instance
                 .effect_report()
                 .iter()

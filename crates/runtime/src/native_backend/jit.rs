@@ -242,54 +242,23 @@ fn worth_compiling(artifact: &Artifact, roots: &[usize], eligible: &[bool]) -> V
                 _ => None,
             })
     };
+    let recursive = recursive_functions(functions);
     let mut seeds: Vec<usize> = roots.to_vec();
     for (index, function) in functions.iter().enumerate() {
-        if !eligible[index] {
-            continue;
-        }
-        let loops = function.code.iter().enumerate().any(|(at, instruction)| {
-            matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target) if target <= at)
-        });
-        if loops || function.code.len() > guion_vm_core::INLINED_CALL_INSTRUCTIONS {
+        let loops = || {
+            function.code.iter().enumerate().any(|(at, instruction)| {
+                matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target) if target <= at)
+            })
+        };
+        if eligible[index]
+            && (recursive[index]
+                || function.code.len() > guion_vm_core::INLINED_CALL_INSTRUCTIONS
+                || loops())
+        {
             seeds.push(index);
         }
-        for instruction in &function.code {
-            if let Op::MakeFn(target)
-            | Op::MakeClosure(target, _)
-            | Op::ParallelMap(target)
-            | Op::SortBy(target)
-            | Op::SortByKey(target)
-            | Op::SortByIntKey(target)
-            | Op::MergeSortedByIntKey(target) = instruction.op
-            {
-                seeds.push(target);
-            }
-        }
-    }
-    // A function that can call itself, directly or through others.
-    for (start, eligible) in eligible.iter().enumerate() {
-        if !eligible {
-            continue;
-        }
-        let mut seen = vec![false; functions.len()];
-        let mut pending: Vec<usize> = calls(start).collect();
-        while let Some(index) = pending.pop() {
-            if index == start {
-                seeds.push(start);
-                break;
-            }
-            if index >= functions.len() || std::mem::replace(&mut seen[index], true) {
-                continue;
-            }
-            pending.extend(calls(index));
-        }
-    }
-    // A function a value may name is looked for in every function, since the interpreter can
-    // make the value and machine code be handed it.
-    for (index, function) in functions.iter().enumerate() {
-        if eligible[index] {
-            continue;
-        }
+        // A function a value may name is looked for in every function: the interpreter can
+        // make the value and machine code be handed it.
         for instruction in &function.code {
             if let Op::MakeFn(target)
             | Op::MakeClosure(target, _)
