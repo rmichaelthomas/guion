@@ -85,7 +85,7 @@ The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 
 | `floordiv` | 4 | 16.7 | 0.24 |  |
 | `abs` | 1 | 1.2 | 0.83 |  |
 | `round` | 2 | 1.5 | 1.33 |  |
-| `ffill` | 4 | 2.1 | 1.90 | 3 to 4 ms against 2.1: the fill and the column built around it. |
+| `ffill` | 2 | 2.1 | 0.95 |  |
 | `fillna` | 1 | 1.7 | 0.59 |  |
 | `interpolate` | 18 | 22.6 | 0.80 |  |
 | `rank` | 55 | 129.4 | 0.43 |  |
@@ -99,17 +99,17 @@ The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 
 | `nunique` | 20 | 24.0 | 0.83 |  |
 | `duplicated` | 23 | 19.0 | 1.21 |  |
 | `corr_pearson` | 4 | 4.6 | 0.87 |  |
-| `skew` | 2 | 0.8 | 2.50 | One pairwise pass over the powers of the deviations, on one thread, after one pass for the extremes. |
+| `skew` | 2 | 0.8 | 2.50 | The column is filtered to its present values, then one pass for the mean and the powers of the deviations and one for the extremes; the times are whole milliseconds. |
 | `between` | 1 | 1.2 | 0.83 |  |
-| `hash` | 8 | 4.9 | 1.63 | The lane is the hash, an integer division and a sum; the hash is one thread. |
-| `text_len` | 10 | 5.1 | 1.96 | A length per dictionary entry, then a take over a million codes and a sum. |
-| `text_replace` | 121 | 36.9 | 3.28 | Text is a dictionary of distinct values: a million results are a million new texts, numbered and built one dictionary entry each. |
-| `text_slice` | 25 | 14.2 | 1.76 | Text is a dictionary of distinct values: a million results are a million new texts, numbered and built one dictionary entry each. |
+| `hash` | 5 | 4.9 | 1.02 |  |
+| `text_len` | 17 | 5.1 | 3.33 | A length per dictionary entry over a million separate strings, then a take over a million codes and a sum. |
+| `text_replace` | 176 | 36.9 | 4.77 | Text is a dictionary of separate strings: a million results are a million new texts, allocated, numbered and built one dictionary entry each. 121 ms when measured before the text header grew by the cached map hash. |
+| `text_slice` | 29 | 14.2 | 2.04 | Text is a dictionary of separate strings: a million results are a million new texts, numbered and built one dictionary entry each. |
 | `text_contains_regex` | 51 | 51.5 | 0.99 |  |
 | `month` | 3 | 4.6 | 0.65 |  |
 | `day_of_week` | 3 | 11.0 | 0.27 |  |
 | `strftime` | 224 | 635.3 | 0.35 |  |
-| `floor_day` | 4 | 2.9 | 1.38 |  |
+| `floor_day` | 3 | 2.7 | 1.11 |  |
 | `frame_binary` | 3 | 2.2 | 1.36 |  |
 | `row_sum` | 3 | 3.2 | 0.94 |  |
 | `value_counts_normalize` | 8 | 10.8 | 0.74 |  |

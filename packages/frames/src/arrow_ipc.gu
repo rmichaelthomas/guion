@@ -3220,7 +3220,17 @@ fn arw_text_buffers(column: Column) -> Result[List[Bytes], StdError]:
     var most = docio_limit("allocation_bytes") // 4
     if docio_limit("file_bytes") < most:
         set most = docio_limit("file_bytes")
-    match native_arrow_text(column_dictionary(column), column_codes(column), column_valid(column), most):
+    # A dictionary over the limit is for the reading in Guion to judge (a batch keeps the whole of its column's), so
+    # the entries are laid out once by themselves first: the native function refuses them when they are too much.
+    let dictionary = column_dictionary(column)
+    let entries = len(dictionary)
+    if entries > 0:
+        match native_arrow_text(dictionary, array_i64_range(0, entries, 1), array_bool_full([entries], true), most):
+            Ok(whole):
+                let fits = true
+            Err(problem):
+                return arw_text_buffers_in_guion(column)
+    match native_arrow_text(dictionary, column_codes(column), column_valid(column), most):
         Ok(parts):
             return Ok(parts)
         Err(problem):
