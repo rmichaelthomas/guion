@@ -3610,6 +3610,24 @@
       "operation": "UnicodeIsNormalized"
     },
     {
+      "name": "native_unicode_bidi_levels",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[List[Int], Record[StdError]]",
+      "operation": "UnicodeBidiLevels"
+    },
+    {
+      "name": "native_unicode_bidi_reorder",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "UnicodeBidiReorder"
+    },
+    {
       "name": "native_unicode_segments",
       "parameters": [
         "Text",

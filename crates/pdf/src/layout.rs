@@ -345,51 +345,16 @@ fn columns(
     flush(&mut left, &mut right, out);
 }
 
-fn right_to_left(c: char) -> bool {
-    matches!(guion_unicode::props::bidi_class(c), "R" | "AL")
-}
-
-fn left_to_right(c: char) -> bool {
-    matches!(guion_unicode::props::bidi_class(c), "L" | "EN" | "AN")
-}
-
-/// Glyph texts in visual order (left to right) into reading order. This is the reordering of
-/// runs, not the whole of UAX #9: the paragraph runs the way most of its letters do.
+/// Glyph texts in visual order (left to right) into reading order, by the levels UAX #9 gives
+/// them.
 fn logical(units: &mut [(String, usize)]) {
-    let strong = |f: fn(char) -> bool, u: &[(String, usize)]| {
-        u.iter().filter(|(t, _)| t.chars().any(f)).count()
-    };
-    let rtl = strong(right_to_left, units);
-    if rtl == 0 {
+    let texts: Vec<&str> = units.iter().map(|unit| unit.0.as_str()).collect();
+    let Some(order) = guion_unicode::bidi::visual_to_logical(&texts) else {
         return;
-    }
-    let base_rtl = rtl > strong(|c| guion_unicode::props::bidi_class(c) == "L", units);
-    let inner: fn(char) -> bool = if base_rtl {
-        left_to_right
-    } else {
-        right_to_left
     };
-    if base_rtl {
-        units.reverse();
-    }
-    let has = |u: &(String, usize)| u.0.chars().any(inner);
-    let neutral = |u: &(String, usize)| !u.0.chars().any(|c| right_to_left(c) || left_to_right(c));
-    let mut at = 0;
-    while at < units.len() {
-        if !has(&units[at]) {
-            at += 1;
-            continue;
-        }
-        let mut last = at;
-        let mut next = at + 1;
-        while next < units.len() && (has(&units[next]) || neutral(&units[next])) {
-            if has(&units[next]) {
-                last = next;
-            }
-            next += 1;
-        }
-        units[at..=last].reverse();
-        at = last + 1;
+    let mut taken: Vec<(String, usize)> = units.iter_mut().map(std::mem::take).collect();
+    for (slot, at) in units.iter_mut().zip(order) {
+        *slot = std::mem::take(&mut taken[at]);
     }
 }
 

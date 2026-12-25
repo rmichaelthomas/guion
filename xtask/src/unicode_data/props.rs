@@ -177,6 +177,45 @@ pub fn generate(root: &Path, output: &mut Output, tables: &mut RustOut) -> Resul
     emit_names(tables, "BIDI_NAMES", &bc_aliases);
     emit_consts(tables, "BC", &bc_aliases);
     emit_blob(output, tables, "BIDI", bidi.to_bytes(1));
+
+    // ---- paired brackets and mirroring (UAX #9) --------------------------------------------------
+    let hex = |part: &str| {
+        u32::from_str_radix(part.trim(), 16).map_err(|_| format!("bad code point `{part}`"))
+    };
+    let mut pairs: Vec<(u32, u32, bool)> = Vec::new();
+    for line in read(root, "ucd/BidiBrackets.txt")?.lines() {
+        let Some(parts) = fields(line) else { continue };
+        if parts.len() < 3 {
+            continue;
+        }
+        pairs.push((hex(parts[0])?, hex(parts[1])?, parts[2] == "o"));
+    }
+    pairs.sort_unstable();
+    tables.line(&format!(
+        "pub static BIDI_BRACKETS: [(u32, u32, bool); {}] = [",
+        pairs.len()
+    ));
+    for (code, pair, open) in &pairs {
+        tables.line(&format!("    ({code:#x}, {pair:#x}, {open}),"));
+    }
+    tables.line("];");
+    let mut mirrors: Vec<(u32, u32)> = Vec::new();
+    for line in read(root, "ucd/BidiMirroring.txt")?.lines() {
+        let Some(parts) = fields(line) else { continue };
+        if parts.len() < 2 {
+            continue;
+        }
+        mirrors.push((hex(parts[0])?, hex(parts[1])?));
+    }
+    mirrors.sort_unstable();
+    tables.line(&format!(
+        "pub static BIDI_MIRRORING: [(u32, u32); {}] = [",
+        mirrors.len()
+    ));
+    for (code, mirror) in &mirrors {
+        tables.line(&format!("    ({code:#x}, {mirror:#x}),"));
+    }
+    tables.line("];");
     let ea_aliases = Aliases::load(root, "ea")?;
     let mut eaw = Table::new(ea_aliases.index("N")? as u64);
     let eaw_text = read(root, "ucd/EastAsianWidth.txt")?;

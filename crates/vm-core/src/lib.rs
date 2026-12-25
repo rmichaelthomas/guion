@@ -5946,6 +5946,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::UnicodeCaselessEq => "UnicodeCaselessEq",
         Op::UnicodeVersion => "UnicodeVersion",
         Op::UnicodeLocales => "UnicodeLocales",
+        Op::UnicodeBidiLevels => "UnicodeBidiLevels",
+        Op::UnicodeBidiReorder => "UnicodeBidiReorder",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",
         Op::StdinReadLine => "StdinReadLine",

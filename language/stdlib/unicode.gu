@@ -60,6 +60,19 @@ pub fn unicode_compat_caseless_equal(left: Text, right: Text) -> Bool:
 pub fn unicode_segments(value: Text, kind: Text) -> Result[List[Text], StdError]:
     return native_unicode_segments(value, kind)
 
+# Text is stored in the order it is read. These two give the order it is shown in when it has
+# right-to-left writing (the Unicode bidirectional algorithm, UAX #9). `direction` is the
+# direction of each paragraph: "auto" (from its first strong character), "ltr" or "rtl".
+
+# The embedding level of each character of `value`: even reads left to right, odd right to left.
+pub fn unicode_bidi_levels(value: Text, direction: Text) -> Result[List[Int], StdError]:
+    return native_unicode_bidi_levels(value, direction)
+
+# `value` in display order, left to right: each paragraph reordered, mirrored characters such as
+# brackets replaced, and the directional control characters left out.
+pub fn unicode_bidi_reorder(value: Text, direction: Text) -> Result[Text, StdError]:
+    return native_unicode_bidi_reorder(value, direction)
+
 pub fn unicode_graphemes(value: Text) -> List[Text]:
     match native_unicode_segments(value, "grapheme"):
         Ok(pieces):

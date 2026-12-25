@@ -6,6 +6,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 Artifact format 118; older artifacts still load.
 
+- `std:unicode` has the bidirectional algorithm, UAX #9: `unicode_bidi_levels` and `unicode_bidi_reorder`. All 770,241 cases of `BidiTest.txt` and 91,707 of `BidiCharacterTest.txt` (Unicode 18.0.0) pass. `std:pdf` orders right-to-left lines with it.
 - `std:pdf` reads: page sizes, document information, XMP, the outline, and the text of each page in reading order, with positioned runs; encrypted files of the standard security handler open with their password. The reader is Guion's own (`crates/pdf`).
 - New module `std:image`: PNG and APNG, JPEG, GIF, BMP and TIFF decoded and encoded, WebP decoded, header probing of all of those, HEIC and AVIF, Exif and other metadata, and convert, crop, resize, rotate and flip, on Guion's own codecs (`crates/image`, no `unsafe`). The package name `image` is reserved.
 - `std:pdf`'s `pdf_add_png` embeds interlaced, 16-bit transparent and `tRNS` PNG files, which it refused or drew opaque before.

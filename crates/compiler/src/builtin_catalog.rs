@@ -367,6 +367,8 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "UnicodeCaselessEq" => Op::UnicodeCaselessEq,
         "UnicodeVersion" => Op::UnicodeVersion,
         "UnicodeLocales" => Op::UnicodeLocales,
+        "UnicodeBidiLevels" => Op::UnicodeBidiLevels,
+        "UnicodeBidiReorder" => Op::UnicodeBidiReorder,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,
         "CryptoHmacSha256" => Op::CryptoHmacSha256,
