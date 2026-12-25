@@ -6136,6 +6136,19 @@
       "operation": "XlsxSheet"
     },
     {
+      "name": "native_xml_rows",
+      "parameters": [
+        "XmlDocument",
+        "List[Int]",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Int"
+      ],
+      "result": "Result[Record[XmlRows], Record[StdError]]",
+      "operation": "XmlRows"
+    },
+    {
       "name": "native_xlsx_shared_strings",
       "parameters": [
         "Bytes",

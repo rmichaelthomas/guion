@@ -366,11 +366,16 @@ fn ow_int_stat(slice: Array[i64], nulls: Int, kind: Text) -> OwStat:
     var summed = true
     var total = 0
     if kind == "int":
-        let approx = array_sum(array_to_f64(slice))
-        if approx > 4000000000000000000.0 or approx < -4000000000000000000.0:
-            set summed = false
-        else:
+        # the extremes bound the sum; only a slice that could pass 64 bits is summed as floats to find out
+        let bound = 4000000000000000000 // count
+        if low >= 0 - bound and high <= bound:
             set total = array_sum(slice)
+        else:
+            let approx = array_sum(array_to_f64(slice))
+            if approx > 4000000000000000000.0 or approx < -4000000000000000000.0:
+                set summed = false
+            else:
+                set total = array_sum(slice)
     return OwStat(kind, count, nulls > 0, true, summed, low, high, total, 0.0, 0.0, 0.0, "", "", 0)
 
 fn ow_double_stat(slice: Array[f64], nulls: Int) -> OwStat:
@@ -613,7 +618,7 @@ fn ow_value_bounds(valid: Array[bool], lo: Int, bounds: List[Int]) -> List[Int]:
 fn ow_count_missing(valid: Array[bool], from: Int, to: Int) -> Int:
     if to <= from:
         return 0
-    return (to - from) - array_sum(array_to_i64(array_slice(valid, from, to)))
+    return (to - from) - array_count(array_slice(valid, from, to))
 
 # The values of a column's array for the rows of the stripe that are present, with the validity of the stripe's rows.
 record OwRows:
@@ -625,7 +630,7 @@ fn ow_rows(column: Column, lo: Int, hi: Int, bounds: List[Int]) -> OwRows:
     var valid = array_bool_full([hi - lo], true)
     if column_missing(column) > 0:
         set valid = array_slice(column_valid(column), lo, hi)
-    let nulls = (hi - lo) - array_sum(array_to_i64(valid))
+    let nulls = (hi - lo) - array_count(valid)
     return OwRows(valid, nulls, ow_value_bounds(valid, lo, bounds))
 
 fn ow_present_stream(r: OwRows, lo: Int, bounds: List[Int]) -> List[OwStream]:
@@ -684,7 +689,7 @@ fn ow_bool_stats(values: Array[bool], r: OwRows, bounds: List[Int], lo: Int) -> 
     while g < len(bounds) - 1:
         let part = array_slice(values, r.vb[g], r.vb[g + 1])
         var s = ow_stat_empty("bool", missing[g])
-        set s = OwStat("bool", array_size(part), missing[g] > 0, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", array_sum(array_to_i64(part)))
+        set s = OwStat("bool", array_size(part), missing[g] > 0, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", array_count(part))
         set out = list_push(out, s)
         set g = g + 1
     return out
@@ -758,7 +763,7 @@ fn ow_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r:
     var uses = ow_no_ints()
     if count > 0:
         set uses = array_count_by(present, size)
-        set distinct = array_sum(array_to_i64(array_gt_scalar(uses, 0)))
+        set distinct = array_count(array_gt_scalar(uses, 0))
     var dict_on = false
     if ctx.threshold > 0.0 and count > 0:
         if int_to_float(distinct) <= ctx.threshold * int_to_float(count):

@@ -86,6 +86,13 @@ pub fn column_fill(column: Column, scalar: Scalar) -> Result[Column, StdError]:
         return Ok(column)
     if column_kind(column) == "category":
         return fill_category(column, scalar)
+    # A number into an `f64` column is one choice between the two arrays.
+    if column_kind(column) == "f64" and (scalar.kind == "f64" or scalar.kind == "i64") and len(column_meta(column)) == 0:
+        var value = scalar.float
+        if scalar.kind == "i64":
+            set value = int_to_float(scalar.int)
+        let filled = array_where(column_valid(column), column_floats(column), array_f64_full([column_len(column)], value))
+        return Ok(column_from_f64(column_name(column), filled, array_bool_zeros([0])))
     let constant = constant_of(column, scalar, column_len(column))?
     return choose(column, array_not(column_valid(column)), constant)
 

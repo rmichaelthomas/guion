@@ -772,6 +772,7 @@ native_xml_remove(XmlDocument, Int) -> Result[Unit, Record[StdError]]
 native_xml_remove_attribute(XmlDocument, Int, Text, Text) -> Result[Bool, Record[StdError]]
 native_xml_render(XmlDocument) -> Bytes
 native_xml_root(XmlDocument) -> Int
+native_xml_rows(XmlDocument, List[Int], Bool, Bool, Bool, Int) -> Result[Record[XmlRows], Record[StdError]]
 native_xml_set_attribute(XmlDocument, Int, Text, Text, Text, Text) -> Result[Unit, Record[StdError]]
 native_xml_set_text(XmlDocument, Int, Text) -> Result[Unit, Record[StdError]]
 native_xml_skip(XmlReader) -> Result[Bool, Record[StdError]]
@@ -2909,4 +2910,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:661d602843b1707ca3c2f4e244b488c0e6359508f17eaf05d9a75394ba7cb84a. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:0c68dd839714cbcfc6a41e166bf1ec866b356c20b5e5bc9599bc6acfae40ef1e. Validated by `cargo xtask agent-reference --check`. -->

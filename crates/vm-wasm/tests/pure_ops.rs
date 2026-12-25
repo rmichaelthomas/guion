@@ -1724,6 +1724,37 @@ fn main() -> Int:
     );
 }
 
+/// The native row walk of `read_xml` (format 118) reads a document of the instance, so the browser
+/// VM answers as native does.
+#[test]
+fn browser_xml_rows_match_native() {
+    agree(
+        "frames-xml-rows",
+        r##"import "std:types"
+import "std:xml"
+import "std:text"
+
+fn transcript() -> Text:
+    let doc = unwrap(xml_parse(bytes_from_text("<r><row a='1'><b> 2 </b></row><row><c>x</c></row></r>")))
+    let found = unwrap(native_xml_rows(doc, native_xml_children(doc, xml_root(doc).id), false, false, false, 100))
+    var out = int_to_text(found.rows) + ":" + text_join(found.names, ",")
+    for column in found.cells:
+        set out = out + "|" + text_join(column, ",")
+    match native_xml_rows(doc, native_xml_children(doc, xml_root(doc).id), false, false, false, 2):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["2:a,b,c|1,|2,|,x|E_FRAME_PARSE"],
+    );
+}
+
 /// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
 /// the browser VM answers as native does.
 #[test]

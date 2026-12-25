@@ -295,3 +295,89 @@ fn large_byte_columns_round_trip() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// The XML row walk of `frames` reads a document the host holds; a compiled function calls it and
+/// stays in machine code.
+#[test]
+fn compiled_functions_call_the_xml_row_walk() {
+    let scratch = Scratch::new("xml-rows");
+    write(
+        &scratch,
+        r#"import "std:types"
+import "std:xml"
+
+fn walked(doc: XmlDocument, nodes: List[Int]) -> Int:
+    match native_xml_rows(doc, nodes, false, false, false, 1000):
+        Ok(found):
+            return found.rows + len(found.names)
+        Err(problem):
+            return -1
+
+fn main() -> Unit:
+    let doc = unwrap(xml_parse(bytes_from_text("<r><a id='1'><b>2</b></a><a><c>3</c></a></r>")))
+    let nodes = native_xml_children(doc, xml_root(doc).id)
+    var i = 0
+    var total = 0
+    while i < 50:
+        set total = total + walked(doc, nodes)
+        set i = i + 1
+    print(total)
+"#,
+    );
+    let native = native_report(&scratch);
+    let compiled: Vec<&str> = native["compiled_functions"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|entry| entry["name"].as_str().or_else(|| entry.as_str()))
+        .collect();
+    assert!(
+        compiled.contains(&"walked"),
+        "walked did not compile to machine code: {}",
+        native["compile_profile"]["rejected_functions"]
+    );
+    assert_eq!(native["deoptimizations"], 0, "the walk left machine code");
+    let output = guion(&scratch, &["run", "main.gu"]);
+    assert_eq!(stdout_of(&output), "250\n");
+    assert_eq!(stdout_of(&output), stdout_of(&vm_run(&scratch)));
+}
+
+/// A list a compiled function was handed goes to a `Frames` function as the list it is.
+#[test]
+fn a_list_parameter_reaches_a_frames_function_from_machine_code() {
+    let scratch = Scratch::new("xlsx-list");
+    write(
+        &scratch,
+        r#"import "std:types"
+
+fn scanned(part: Bytes, limits: List[Int], classes: List[Int], shared: List[Text]) -> Int:
+    match native_xlsx_sheet(part, limits, classes, shared, 1000):
+        Ok(found):
+            return found.rows + found.cols
+        Err(problem):
+            return -1
+
+fn main() -> Unit:
+    let limits = [1073741824, 512, 1024, 4096, 16777216, 10000000]
+    let part = bytes_from_text("<w><row r='2'><c r='B2' t='s'><v>0</v></c></row></w>")
+    let classes = native_classes()
+    var i = 0
+    var total = 0
+    while i < 50:
+        set total = total + scanned(part, limits, classes, ["a"])
+        set i = i + 1
+    print(total)
+
+fn native_classes() -> List[Int]:
+    var out: List[Int] = []
+    set out = list_push(out, 0)
+    set out = list_push(out, 1)
+    return out
+"#,
+    );
+    let native = native_report(&scratch);
+    assert_eq!(native["deoptimizations"], 0, "the scan left machine code");
+    let output = guion(&scratch, &["run", "main.gu"]);
+    assert_eq!(stdout_of(&output), "200\n");
+    assert_eq!(stdout_of(&output), stdout_of(&vm_run(&scratch)));
+}

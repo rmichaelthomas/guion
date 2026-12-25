@@ -1291,21 +1291,21 @@ Speed (Apple M1 Pro, release build, median of five calls in one process; 40,000 
 | `.sas7bdat` RLE | 37 ms | 59 ms | 1.60 |
 | `.sas7bdat` RDC | 42 ms | 81 ms | 1.94 |
 
-Every lane is faster than pandas. Measured 2026-12-24 at commit 0cd19477, Apple M1 Pro with other work running (load average 4 to 17).
+Every lane is faster than pandas. Measured 2026-12-24 at commit e6cb5b0e, Apple M1 Pro with other work running (load average 6 to 18). The reads are 1.4 to 4.3 times pandas and the writes 2.6 to 3.0 times. A column of plain values (int64, float64, bool, utf8 and timestamps) is built from every batch at once by `native_arrow_column`, on several threads. What is left of a read is reading the file into memory and a copy of each batch body; pyarrow copies neither for an uncompressed file, it maps the file and points its arrays at it. `frames` does not map files: a file cut short by another program while it is mapped faults the process, and a damaged or changing file is an error here, never a fault. The writers build the bytes of each batch in array operations, and a text column's offsets and bytes are most of an uncompressed write (about 20 of 36 ms); `lz4` packs its blocks on several threads. The durable write (a temporary file, a full flush of the disk, `F_FULLFSYNC` on macOS, and a rename) is a few milliseconds of an uncompressed write on this disk; pandas does not flush.
 
 ### Speed of the document readers and writers (release build, median of three, milliseconds)
 
-A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benchmark table as SQLite and Parquet (Apple M1 Pro, pandas 3.1.1 with openpyxl, lxml, `sqlite3` and pyarrow; the two programs run in turn and the outputs are checked against each other; `evaluation/development/frames/bench_docio.py`). The `[runtime]` limits are raised as described above. Measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19). XML read is 2 times pandas: of 3.9 s, parsing is 0.24, taking the 100,000 row elements 0.4, and walking their children and text in machine code, one native call for each node, 1.7, and the rest is building the columns from the rows; lxml walks its tree in C. It needs a native function that gives the cells of the row elements. A filtered Parquet read is 1.8 times pyarrow; where the difference lies has not been profiled.
+A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benchmark table as SQLite and Parquet (Apple M1 Pro, pandas 3.1.1 with openpyxl, lxml, `sqlite3` and pyarrow; the two programs run in turn and the outputs are checked against each other; `evaluation/development/frames/bench_docio.py`). The `[runtime]` limits are raised as described above. Measured 2026-12-24 at commit e6cb5b0e, Apple M1 Pro with other work running (load average 10 to 19). XML read takes the cells of the row elements in one native function (`native_xml_rows`). HTML read is 1.2 times pandas: the parser is native, and the walk of the table over about two million nodes is interpreted Guion. A filtered Parquet read is 1.7 times pyarrow: a profile shows the time in threads started for the read, their allocator caches filled and dropped each time, and in Snappy and building the columns.
 
 | Lane | Guion | pandas | Guion / pandas |
 |---|---|---|---|
-| xlsx read | 732 | 4,007 | 0.18 |
-| xlsx write | 1,539 | 6,076 | 0.25 |
-| SQL read, 1,000,000 rows | 228 | 831 | 0.27 |
-| SQL write, 1,000,000 rows | 404 | 899 | 0.45 |
-| XML read (`read_xml`) | 3,899 | 1,928 | 2.0 |
-| HTML read (`read_html`) | 4,156 | 3,515 | 1.2 |
-| Parquet read with a filter | 28 | 15.9 | 1.8 |
+| xlsx read | 730 | 4,047 | 0.18 |
+| xlsx write | 1,590 | 6,161 | 0.26 |
+| SQL read, 1,000,000 rows | 234 | 861 | 0.27 |
+| SQL write, 1,000,000 rows | 451 | 935 | 0.48 |
+| XML read (`read_xml`) | 536 | 1,985 | 0.27 |
+| HTML read (`read_html`) | 4,169 | 3,517 | 1.2 |
+| Parquet read with a filter | 26 | 15.6 | 1.7 |
 
 Text cells are read as typed columns by one native function (`native_text_parse_column`) that applies the delimited-file reader's rules, so a CSV file and the cells of an HTML table, an XML document or the clipboard agree on which texts are missing, how numbers and booleans are written and which kind a column has; the older reading in Guion (`cells_column_in_guion`) is kept for the rules the native one does not take (a fixed kind, extra boolean texts, dates), and `tests_cells_native.gu` compares the two over random columns. HTML pages are parsed by a native tokenizer and tree builder (`native_html_parse`); An xlsx sheet and its shared strings are scanned natively (`native_xlsx_sheet`, `native_xlsx_shared_strings`) into a dense grid that becomes columns with array kernels; the readings in Guion are kept, and `tests_xlsx_native.gu` compares the two over random and damaged parts.
 
@@ -1339,13 +1339,13 @@ Speed of Arrow and Feather (`bench_arrow.py`, 1,000,000 rows of an integer, a te
 
 | lane | frames | pandas (`read_feather`, `to_feather`) | frames / pandas | pyarrow (table functions) | frames / pyarrow |
 |---|---|---|---|---|---|
-| `read_feather` | 19 | 10 | 1.9 | 7 | 2.7 |
-| `read_feather_zstd` | 20 | 15 | 1.3 | 12 | 1.7 |
-| `read_feather_none` | 17 | 8 | 2.1 | 5 | 3.4 |
-| `read_ipc_stream` | 16 | 4 | 4.0 | 1 | 16 |
-| `write_feather` | 94 | 31 | 3.0 | 69 | 1.4 |
-| `write_feather_none` | 33 | 10 | 3.3 | 7 | 4.7 |
-| `write_ipc_stream` | 34 | 9 | 3.8 | 7 | 4.9 |
+| `read_feather` | 21 | 11 | 1.9 | 8 | 2.6 |
+| `read_feather_zstd` | 23 | 16 | 1.4 | 13 | 1.8 |
+| `read_feather_none` | 18 | 9 | 2.0 | 6 | 3.0 |
+| `read_ipc_stream` | 17 | 4 | 4.3 | 2 | 8.5 |
+| `write_feather` | 85 | 30 | 2.8 | 27 | 3.1 |
+| `write_feather_none` | 36 | 14 | 2.6 | 10 | 3.6 |
+| `write_ipc_stream` | 36 | 12 | 3.0 | 9 | 4.0 |
 
 Measured 2026-12-24 at commit 0cd19477, Apple M1 Pro with other work running (load average 4 to 17). The reads are 1.3 to 4 times pandas and the writes 3.0 to 3.8 times. A column of plain values (int64, float64, bool, utf8 and timestamps) is built from every batch at once by `native_arrow_column`, on several threads. What is left of a read is reading the file into memory and a copy of each batch body; pyarrow copies neither for an uncompressed file, it maps the file and points its arrays at it. `frames` does not map files: a file cut short by another program while it is mapped faults the process, and a damaged or changing file is an error here, never a fault. The writers build the bytes of each batch in array operations, and the durable write (a temporary file, a full flush of the disk, `F_FULLFSYNC` on macOS, and a rename) costs about 18 ms of an uncompressed write; pandas does not flush.
 

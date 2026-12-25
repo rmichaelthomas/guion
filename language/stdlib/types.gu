@@ -63,6 +63,13 @@ pub record XlsxCells:
     values: Array[f64]
     strings: List[Text]
 
+# The rows of an XML document as the frames package's `read_xml` lists them (`native_xml_rows`): how many row elements
+# there are, the column names in the order they first appear and, for each, the cell text of every row ("" for none).
+pub record XmlRows:
+    rows: Int
+    names: List[Text]
+    cells: List[List[Text]]
+
 pub record CalendarEvent:
     uid: Text
     summary: Text

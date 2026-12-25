@@ -3,45 +3,45 @@
   "runs": 3,
   "lanes": {
     "xlsx_read": {
-      "guion_ms": 732.0,
-      "pandas_ms": 4006.97287498042,
-      "guion_over_pandas": 0.18268154610444598,
+      "guion_ms": 730.0,
+      "pandas_ms": 4047.3931659944355,
+      "guion_over_pandas": 0.18036300652314824,
       "checksum": 50090494887.999
     },
     "xlsx_write": {
-      "guion_ms": 1539.0,
-      "pandas_ms": 6075.862291036174,
-      "guion_over_pandas": 0.25329738007237484,
+      "guion_ms": 1590.0,
+      "pandas_ms": 6160.735832992941,
+      "guion_over_pandas": 0.25808605385820665,
       "checksum": 100000.0
     },
     "sql_read": {
-      "guion_ms": 228.0,
-      "pandas_ms": 831.2957079615444,
-      "guion_over_pandas": 0.27427063296054843,
+      "guion_ms": 234.0,
+      "pandas_ms": 861.3635409856215,
+      "guion_over_pandas": 0.2716622992102078,
       "checksum": 1494764.345556
     },
     "sql_write": {
-      "guion_ms": 404.0,
-      "pandas_ms": 899.2322499398142,
-      "guion_over_pandas": 0.44927214301648966,
+      "guion_ms": 451.0,
+      "pandas_ms": 934.8493749275804,
+      "guion_over_pandas": 0.4824306589871095,
       "checksum": 1000000.0
     },
     "xml_read": {
-      "guion_ms": 3899.0,
-      "pandas_ms": 1927.7652919990942,
-      "guion_over_pandas": 2.022549122645908,
+      "guion_ms": 536.0,
+      "pandas_ms": 1985.4077500058338,
+      "guion_over_pandas": 0.26996973291679005,
       "checksum": 50090494887.999
     },
     "html_read": {
-      "guion_ms": 4156.0,
-      "pandas_ms": 3515.0824579177424,
-      "guion_over_pandas": 1.182333572470992,
+      "guion_ms": 4169.0,
+      "pandas_ms": 3516.909791971557,
+      "guion_over_pandas": 1.1854156764319184,
       "checksum": 50090494887.999
     },
     "parquet_filtered": {
-      "guion_ms": 28.0,
-      "pandas_ms": 15.942124999128282,
-      "guion_over_pandas": 1.756353058424209,
+      "guion_ms": 26.0,
+      "pandas_ms": 15.5508330790326,
+      "guion_over_pandas": 1.6719361508070043,
       "checksum": 150778.024578
     }
   }
