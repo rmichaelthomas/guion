@@ -48,19 +48,19 @@ The Guion lanes call the package as it is (`pkg:frames`, copied into `programs_b
 
 ## Parquet
 
-The table was measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7). The codec table below it is older. Guion `guion 0.16.0 (artifact format 118)`, built with `cargo build --release`; pandas 3.1.1, NumPy 2.5.4, PyArrow 26.0.1, DuckDB 2.0.1 (`pip install -r requirements.txt`).
+The table was measured 2026-12-25 at commit bf9560ff, Apple M1 Pro with other work running (load average 8 to 11). The codec table below it is older. Guion `guion 0.16.0 (artifact format 118)`, built with `cargo build --release`; pandas 3.1.1, NumPy 2.5.4, PyArrow 26.0.1, DuckDB 2.0.1 (`pip install -r requirements.txt`).
 
 Run `python3 generate.py` and then `python3 bench_parquet.py [path-to-pandas-python]`. `rows.csv` is converted to `programs_parquet/data/rows.parquet` with pyarrow (Snappy). Each lane times one call inside the process after one warm-up call: the median of 7 calls, the whole program run three times, the table holding the median of the three medians (the three agree within 4 percent; `results_parquet.json` has every run). Each lane prints a checksum (rows, the sum and count of `x`, the sum of `id`) and a Guion checksum must match pandas' to a relative 1e-9 or the run stops. The pandas lanes are `pandas.read_parquet(..., engine="pyarrow")`, `pandas.read_csv` and `DataFrame.to_parquet(..., engine="pyarrow")` (Snappy).
 
 | Operation | Guion ms | pandas ms | Guion / pandas |
 |---|---:|---:|---:|
-| `frame_read_parquet` (1,000,000 rows, 5 columns, Snappy) | 14 | 15 | 0.93 |
-| `frame_read_csv` (the same data) | 24 | 17 | 1.41 |
-| `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 95 | 80 | 1.19 |
-| `frame_read_parquet` (the same file with zstd pages, level 3) | 19 | 16 | 1.19 |
-| `frame_write_parquet_with(..., "zstd")` (level 3; 15.4 MB against pandas' 16.2 MB) | 165 | 154 | 1.07 |
+| `frame_read_parquet` (1,000,000 rows, 5 columns, Snappy) | 16 | 16 | 1.00 |
+| `frame_read_csv` (the same data) | 27 | 18 | 1.50 |
+| `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 86 | 87 | 0.99 |
+| `frame_read_parquet` (the same file with zstd pages, level 3) | 23 | 16 | 1.44 |
+| `frame_write_parquet_with(..., "zstd")` (level 3; 15.4 MB against pandas' 16.2 MB) | 174 | 163 | 1.07 |
 
-`frame_read_parquet` takes 0.58 of `frame_read_csv` on the same data. The flat columns of a file of 65,536 rows or more are decoded one to a thread, on up to `[runtime] max_parallelism` threads, over positioned reads of one open file; the calling thread makes every charge to the allocation budget. A file of one column, a smaller one, an encrypted or nested column, or bytes already in memory decode on one thread, with the pages decompressed ahead as before.
+`frame_read_parquet` takes 0.59 of `frame_read_csv` on the same data. The flat columns of a file of 65,536 rows or more are decoded one to a thread, on up to `[runtime] max_parallelism` threads, over positioned reads of one open file; the calling thread makes every charge to the allocation budget. A file of one column, a smaller one, an encrypted or nested column, or bytes already in memory decode on one thread, with the pages decompressed ahead as before.
 
 Codecs on the 35.8 MB `rows.csv` (`programs_parquet/codecs.gu`, and `programs_parquet/codecs_pd.py` for the libraries pyarrow wraps), best of 3 calls:
 
@@ -79,44 +79,44 @@ Snappy and LZ4 are within 2 times of the libraries on both sides (Snappy 1.7 tim
 
 ## Round 2 operations
 
-Measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19); the `abs`, `fillna`, `between` and `skew` rows at commit e6cb5b0e (load average 6 to 19). The `between` lane counts the true rows of the mask, as pandas' `between(...).sum()` does; it no longer builds an all-true mask and combines it.
+Measured 2026-12-25 at commit bf9560ff (the seventh round of speed work), Apple M1 Pro with other work running (load average 9 to 19); read the figures as rough. The `between` lane counts the true rows of the mask, as pandas' `between(...).sum()` does; it no longer builds an all-true mask and combines it.
 
-The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 speed kernels (format 114), on the same seeded 1,000,000-row CSV, same machine and pandas as above. `programs_round2/round2.gu` and `round2_pd.py` time one call in process after one warm-up (median of 7 calls, 3 for the slow regex and text lanes); `LANE=name` times one lane. Every checksum matches pandas to a relative 1e-9 or better (sums of floats add in a different order). `holes` is `y` with every fifth row missing; `stamps` is a `timestamp` column of 1,000,000 distinct values and `stamp_text` its text (1,000,000 distinct strings, which were kept as a dictionary when this table was measured; such a column is now kept as offsets and bytes, see `bench_text_forms.py`).
+The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 speed kernels (format 114), on the same seeded 1,000,000-row CSV, same machine and pandas as above. `programs_round2/round2.gu` and `round2_pd.py` time one call in process after one warm-up (median of 7 calls, 3 for the slow regex and text lanes); `LANE=name` times one lane. Every checksum matches pandas to a relative 1e-9 or better (sums of floats add in a different order). `holes` is `y` with every fifth row missing; `stamps` is a `timestamp` column of 1,000,000 distinct values and `stamp_text` its text (1,000,000 distinct strings, 19 MB of text, over the 16 MiB one value may hold by default, so it is kept as a dictionary; a column that fits is kept as offsets and bytes, see `bench_text_forms.py`).
 
 | Lane | Guion ms | pandas ms | Guion / pandas | Why, where it is more than 1.5x |
 |---|---:|---:|---:|---|
-| `add` | 2 | 1.5 | 1.33 |  |
-| `floordiv` | 4 | 16.7 | 0.24 |  |
-| `abs` | 1 | 1.2 | 0.83 |  |
-| `round` | 2 | 1.5 | 1.33 |  |
-| `ffill` | 2 | 2.1 | 0.95 |  |
-| `fillna` | 1 | 1.7 | 0.59 |  |
-| `interpolate` | 18 | 22.6 | 0.80 |  |
-| `rank` | 55 | 129.4 | 0.43 |  |
-| `sort` | 35 | 93.9 | 0.37 |  |
-| `argsort` | 38 | 108.2 | 0.35 |  |
-| `shift` | 1 | 1.5 | 0.67 |  |
-| `diff` | 2 | 2.5 | 0.80 |  |
-| `cummax` | 2 | 5.5 | 0.36 |  |
-| `quantile` | 5 | 15.1 | 0.33 |  |
-| `mode` | 9 | 10.5 | 0.86 |  |
-| `nunique` | 20 | 24.0 | 0.83 |  |
-| `duplicated` | 23 | 19.0 | 1.21 |  |
-| `corr_pearson` | 4 | 4.6 | 0.87 |  |
-| `skew` | 2 | 0.8 | 2.50 | The column is filtered to its present values, then one pass for the mean and the powers of the deviations and one for the extremes; the times are whole milliseconds. |
-| `between` | 1 | 1.2 | 0.83 |  |
-| `hash` | 5 | 4.9 | 1.02 |  |
-| `text_len` | 17 | 5.1 | 3.33 | A length per dictionary entry over a million separate strings, then a take over a million codes and a sum. |
-| `text_replace` | 176 | 36.9 | 4.77 | Text is a dictionary of separate strings: a million results are a million new texts, allocated, numbered and built one dictionary entry each. 121 ms when measured before the text header grew by the cached map hash. |
-| `text_slice` | 29 | 14.2 | 2.04 | Text is a dictionary of separate strings: a million results are a million new texts, numbered and built one dictionary entry each. |
-| `text_contains_regex` | 51 | 51.5 | 0.99 |  |
-| `month` | 3 | 4.6 | 0.65 |  |
-| `day_of_week` | 3 | 11.0 | 0.27 |  |
-| `strftime` | 224 | 635.3 | 0.35 |  |
-| `floor_day` | 3 | 2.7 | 1.11 |  |
-| `frame_binary` | 3 | 2.2 | 1.36 |  |
-| `row_sum` | 3 | 3.2 | 0.94 |  |
-| `value_counts_normalize` | 8 | 10.8 | 0.74 |  |
-| `describe_all` | 94 | 65.1 | 1.44 |  |
-| `rolling_mean` | 9 | 8.4 | 1.07 |  |
-| `corr_spearman` | 113 | 252.3 | 0.45 |  |
+| `add` | 2 | 1.5 | 1.32 |  |
+| `floordiv` | 4 | 17.1 | 0.23 |  |
+| `abs` | 1 | 1.3 | 0.76 |  |
+| `round` | 2 | 1.6 | 1.28 |  |
+| `ffill` | 2 | 2.1 | 0.94 |  |
+| `fillna` | 1 | 1.8 | 0.57 |  |
+| `interpolate` | 16 | 23.7 | 0.67 |  |
+| `rank` | 70 | 130.8 | 0.54 |  |
+| `sort` | 43 | 98.7 | 0.44 |  |
+| `argsort` | 40 | 111.8 | 0.36 |  |
+| `shift` | 1 | 1.6 | 0.61 |  |
+| `diff` | 2 | 2.6 | 0.76 |  |
+| `cummax` | 2 | 5.8 | 0.34 |  |
+| `quantile` | 5 | 15.6 | 0.32 |  |
+| `mode` | 9 | 11.0 | 0.82 |  |
+| `nunique` | 23 | 25.2 | 0.91 |  |
+| `duplicated` | 26 | 21.3 | 1.22 |  |
+| `corr_pearson` | 4 | 5.1 | 0.79 |  |
+| `skew` | 2 | 0.8 | 2.54 | The column is filtered to its present values, then one pass for the mean and the powers of the deviations and one for the extremes; the times are whole milliseconds. |
+| `between` | 1 | 1.1 | 0.87 |  |
+| `hash` | 5 | 5.2 | 0.96 |  |
+| `text_len` | 11 | 5.3 | 2.07 | `stamp_text` is 19 MB of text, more than the 16 MiB one value may hold by default, so it stays a dictionary: a length per entry over a million separate strings, then a take and a sum. |
+| `text_replace` | 134 | 38.1 | 3.52 | A dictionary of separate strings (see `text_len`): a million results are a million new texts, allocated, numbered and built one entry each. |
+| `text_slice` | 27 | 14.4 | 1.88 | A dictionary of separate strings (see `text_len`): a million results are a million new texts, numbered and built one entry each. |
+| `text_contains_regex` | 53 | 53.2 | 1.00 |  |
+| `month` | 3 | 4.7 | 0.63 |  |
+| `day_of_week` | 2 | 11.2 | 0.18 |  |
+| `strftime` | 314 | 571.0 | 0.55 |  |
+| `floor_day` | 4 | 3.0 | 1.33 |  |
+| `frame_binary` | 3 | 5.3 | 0.56 |  |
+| `row_sum` | 3 | 3.4 | 0.88 |  |
+| `value_counts_normalize` | 9 | 20.4 | 0.44 |  |
+| `describe_all` | 97 | 68.1 | 1.42 |  |
+| `rolling_mean` | 8 | 8.5 | 0.94 |  |
+| `corr_spearman` | 115 | 265.5 | 0.43 |  |
