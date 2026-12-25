@@ -8,6 +8,7 @@
 use crate::parser::{Component, ComponentKind, PropertyName, Value};
 use crate::recur::{occurrences, Recur};
 use crate::time::{civil_from_seconds, civil_seconds, IcalTime};
+use guion_sort::ColdSort as _;
 
 /// The last year a calendar time can name.
 pub const LAST_YEAR: i64 = 2582;
@@ -173,7 +174,7 @@ impl EmbeddedZone {
                 }
             }
         }
-        changes.sort_by_key(|change| change.at);
+        changes.cold_sort_by_key(|change| change.at);
         let mut offsets: Vec<i32> = Vec::new();
         for change in &changes {
             for offset in [change.from, change.to] {
@@ -229,7 +230,7 @@ impl EmbeddedZone {
                 instants.push(candidate);
             }
         }
-        instants.sort_unstable();
+        instants.cold_sort_unstable();
         Reading::Instants(instants)
     }
 }

@@ -1,6 +1,7 @@
 //! The file structure (ISO 32000 7.5): cross-reference tables and streams, object streams,
 //! incremental updates, and a scan of the whole file when the table is wrong.
 
+use guion_sort::ColdSort as _;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -431,7 +432,7 @@ impl<'a> File<'a> {
                 _ => None,
             })
             .collect();
-        numbers.sort_by_key(|&(_, at)| at);
+        numbers.cold_sort_by_key(|&(_, at)| at);
         let mut catalog = None;
         for (number, offset) in numbers {
             let head = &data[offset..data.len().min(offset + 1024)];
@@ -483,7 +484,7 @@ impl<'a> File<'a> {
     fn packed_numbers(&self, stream: u32) -> Vec<u32> {
         let objects = self.object_stream(stream);
         let mut numbers: Vec<u32> = objects.keys().copied().collect();
-        numbers.sort_unstable();
+        numbers.cold_sort_unstable();
         numbers
     }
 

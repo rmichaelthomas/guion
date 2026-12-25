@@ -6,3 +6,4 @@ license.workspace = true
 description = "Guion's own Unicode: properties, case mapping, normalization, segmentation, line breaking, width and collation, from the Unicode Character Database and CLDR. No dependencies."
 
 [dependencies]
+guion-sort.workspace = true

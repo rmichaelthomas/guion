@@ -6,4 +6,5 @@ license.workspace = true
 description = "Guion's own image codecs: PNG, JPEG, GIF, BMP and TIFF, and the operations on them."
 
 [dependencies]
+guion-sort.workspace = true
 guion-deflate.workspace = true

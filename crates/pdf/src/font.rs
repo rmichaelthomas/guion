@@ -1,6 +1,7 @@
 //! Fonts as text extraction sees them (ISO 32000 9.5 to 9.10): how a string splits into codes,
 //! what text each code stands for, and how far it moves the pen.
 
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -532,7 +533,7 @@ impl Font {
                 }
             }
         }
-        widths.sort_by_key(|w| w.0);
+        widths.cold_sort_by_key(|w| w.0);
         let mut program_text = HashMap::new();
         let mut gids = None;
         if !has_unicode && charset.is_none() {

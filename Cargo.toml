@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bytes-search", "crates/deflate", "crates/pdf", "crates/office", "crates/image", "crates/regex", "crates/json", "crates/toml", "crates/encodings", "crates/xml", "crates/html", "crates/unicode", "crates/url", "crates/http", "crates/tz", "crates/ical", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
+members = ["crates/bytes-search", "crates/sort", "crates/deflate", "crates/pdf", "crates/office", "crates/image", "crates/regex", "crates/json", "crates/toml", "crates/encodings", "crates/xml", "crates/html", "crates/unicode", "crates/url", "crates/http", "crates/tz", "crates/ical", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
 exclude = ["embedding/ios-smoke"]
 
 [workspace.package]
@@ -10,6 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 guion-bytes-search = { path = "crates/bytes-search" }
+guion-sort = { path = "crates/sort" }
 guion-regex = { path = "crates/regex" }
 guion-json = { path = "crates/json" }
 guion-toml = { path = "crates/toml" }

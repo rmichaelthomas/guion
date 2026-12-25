@@ -4,6 +4,7 @@
 
 use super::vp8l::{predicted, ORDER};
 use crate::{Error, Image, Layout, Limits};
+use guion_sort::ColdSort as _;
 
 const BLOCK_BITS: u32 = 4;
 const MAX_LENGTH: usize = 4096;
@@ -59,7 +60,7 @@ fn lengths(counts: &[u32], limit: u8) -> Vec<u8> {
             .filter(|(_, &c)| c > 0)
             .map(|(i, &c)| (u64::from(c), i))
             .collect();
-        leaves.sort_unstable();
+        leaves.cold_sort_unstable();
         let n = leaves.len();
         let mut weight: Vec<u64> = leaves.iter().map(|l| l.0).collect();
         let mut parent = vec![0usize; 2 * n - 1];

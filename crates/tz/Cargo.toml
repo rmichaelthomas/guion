@@ -6,6 +6,7 @@ license.workspace = true
 description = "Guion's own time zones: the IANA time zone database, compiled by Guion's own generator into tables, with UTC offsets and local-time resolution. No dependencies."
 
 [dependencies]
+guion-sort.workspace = true
 
 [dev-dependencies]
 guion-vm-core.workspace = true

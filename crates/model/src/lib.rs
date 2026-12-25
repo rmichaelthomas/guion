@@ -133,6 +133,7 @@ mod tests {
         ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
         TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
     };
+    use guion_sort::ColdSort as _;
 
     #[test]
     fn record_field_labels_require_format_106_and_round_trip() {
@@ -2228,7 +2229,7 @@ mod tests {
     #[test]
     fn int_keys_order_as_numbers() {
         let mut keys = vec!["10", "-2", "9", "0", "-10", "100000000000000000000", "-9"];
-        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+        keys.cold_sort_unstable_by(|left, right| int_text_order(left, right));
         assert_eq!(
             keys,
             ["-10", "-9", "-2", "0", "9", "10", "100000000000000000000"]
@@ -2753,6 +2754,7 @@ mod tests {
 
 mod array;
 mod show;
+use guion_sort::ColdSort as _;
 pub use show::{inspect_value, FormatOperand, FormatSpec};
 pub use show::{FORMAT_DECIMALS_LIMIT, FORMAT_WIDTH_LIMIT};
 mod shared;
@@ -4757,7 +4759,7 @@ impl TextMap {
     /// Entries in key order.
     pub fn iter(&self) -> std::vec::IntoIter<(&SharedText, &Value)> {
         let mut entries: Vec<_> = self.iter_unordered().collect();
-        entries.sort_unstable_by_key(|entry| entry.0);
+        entries.cold_sort_unstable_by_key(|entry| entry.0);
         entries.into_iter()
     }
 
@@ -4815,7 +4817,7 @@ impl IntoIterator for TextMap {
     /// Entries in key order.
     fn into_iter(self) -> Self::IntoIter {
         let mut entries: Vec<_> = self.entries.into_iter().collect();
-        entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        entries.cold_sort_unstable_by(|left, right| left.0.cmp(&right.0));
         entries.into_iter()
     }
 }
@@ -5019,9 +5021,9 @@ pub fn set_items<'a>(name: &str, fields: &'a [Value]) -> Vec<&'a str> {
     };
     let mut keys: Vec<&str> = items.iter_unordered().map(|(key, _)| &**key).collect();
     if name == "Set[Int]" {
-        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+        keys.cold_sort_unstable_by(|left, right| int_text_order(left, right));
     } else {
-        keys.sort_unstable();
+        keys.cold_sort_unstable();
     }
     keys
 }
@@ -8645,7 +8647,7 @@ impl Op {
                 Value::List(items) => items.iter().for_each(|item| walk(item, found)),
                 Value::Map(items) => {
                     let mut entries: Vec<_> = items.iter_unordered().collect();
-                    entries.sort_by(|left, right| left.0.cmp(right.0));
+                    entries.cold_sort_by(|left, right| left.0.cmp(right.0));
                     for (key, item) in entries {
                         found(key);
                         walk(item, found);

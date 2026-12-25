@@ -1,5 +1,6 @@
 //! GIF: every frame as it shows, and an encoder with a median-cut palette.
 
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 
 use crate::{Error, Frame, Image, Layout, Limits, Metadata};
@@ -346,7 +347,7 @@ fn median_cut(mut found: Vec<([u8; 3], u64)>, colours: usize) -> Vec<[u8; 3]> {
             break;
         };
         let (start, end) = boxes[i];
-        found[start..end].sort_by_key(|f| (f.0[channel], f.0));
+        found[start..end].cold_sort_by_key(|f| (f.0[channel], f.0));
         let half: u64 = found[start..end].iter().map(|f| f.1).sum::<u64>() / 2;
         let mut seen = 0;
         let mut cut = start;
@@ -471,7 +472,7 @@ pub fn encode(frames: &[Frame], loops: u16, limits: &Limits) -> Result<Vec<u8>, 
             }
         }
         let mut found: Vec<([u8; 3], u64)> = counts.into_iter().collect();
-        found.sort_unstable();
+        found.cold_sort_unstable();
         // A very colourful picture is counted on a coarser grid first.
         if found.len() > 65_536 {
             let mut coarse: HashMap<[u8; 3], u64> = HashMap::new();
@@ -479,7 +480,7 @@ pub fn encode(frames: &[Frame], loops: u16, limits: &Limits) -> Result<Vec<u8>, 
                 *coarse.entry(colour.map(|c| c & 0xF8 | 4)).or_default() += count;
             }
             found = coarse.into_iter().collect();
-            found.sort_unstable();
+            found.cold_sort_unstable();
         }
         let mut palette = median_cut(found, 256 - usize::from(clear));
         let transparent = clear.then_some(palette.len() as u8);

@@ -6,6 +6,7 @@
 //! does not unpack) or cannot hold within the run's limits gives `ok` false, and the caller
 //! reads the file the long way, which words the error.
 
+use guion_sort::ColdSort as _;
 use std::sync::Mutex;
 
 use guion_model::{ArrayData, ArrayValue, RuntimeError, Shared, Span, Value};
@@ -323,7 +324,7 @@ fn build(batches: &[Batch<'_>], kind: i64, rows: usize, budget: &Budget) -> Opti
             // The batches' dictionaries merged in order, which is the order of first
             // appearance over the whole column.
             let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
-            kept.sort_by_key(|(index, _)| *index);
+            kept.cold_sort_by_key(|(index, _)| *index);
             let distinct: usize = kept.iter().map(|(_, part)| part.ends.len()).sum();
             let mut whole = Dictionary::for_rows(distinct);
             let slices = split(&mut parts.codes, batches);

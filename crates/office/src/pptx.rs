@@ -1,5 +1,6 @@
 //! PresentationML (`.pptx`).
 
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 
 use crate::docx::{numbered, picture, properties, relationships, NESTING};
@@ -298,9 +299,9 @@ impl Reading<'_, '_> {
         }
         // Reading order: top to bottom when every shape says where it is, else the file's order.
         if shapes.iter().all(|s| s.title || s.at.is_some()) {
-            shapes.sort_by_key(|s| (!s.title, s.at));
+            shapes.cold_sort_by_key(|s| (!s.title, s.at));
         } else {
-            shapes.sort_by_key(|s| !s.title);
+            shapes.cold_sort_by_key(|s| !s.title);
         }
         Ok(shapes)
     }
@@ -319,7 +320,7 @@ impl Reading<'_, '_> {
             .filter(|r| !r.2)
             .map(|r| (r.0.clone(), r.1.clone()))
             .collect();
-        related.sort();
+        related.cold_sort();
         let mut slide = Slide::default();
         for shape in self.part_shapes(&root)? {
             if shape.title && slide.title.is_empty() {
@@ -397,7 +398,7 @@ pub fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Document, Erro
         .filter(|(kind, _, external)| kind == "theme" && !external)
         .map(|(_, target, _)| target)
         .collect();
-    themes.sort();
+    themes.cold_sort();
     if let Some(name) = themes.first() {
         if let Some(data) = budget.part(parts, name)? {
             theme = ThemeFonts::read(&parse(&data)?);

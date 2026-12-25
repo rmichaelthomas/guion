@@ -1,6 +1,7 @@
 //! CMaps (ISO 32000 9.7.5 and 9.10.3): the code space of a font's strings, the map from codes to
 //! CIDs, and `ToUnicode`.
 
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 
 use crate::object::{Object, Parser, Token};
@@ -171,7 +172,7 @@ impl CMap {
                 }
             }
         }
-        map.cids.sort_unstable();
+        map.cids.cold_sort_unstable();
         map
     }
 

@@ -6,5 +6,6 @@ license.workspace = true
 description = "Guion's own regular-expression engine: Rust regex syntax with Python re's backreferences, lookaround, atomic groups, possessive quantifiers and conditionals. Linear-time automata for ordinary patterns, a step-budgeted backtracker for the rest. Safe Rust."
 
 [dependencies]
+guion-sort.workspace = true
 guion-unicode.workspace = true
 guion-bytes-search.workspace = true

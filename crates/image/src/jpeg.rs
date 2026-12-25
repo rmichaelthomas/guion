@@ -5,6 +5,7 @@
 
 use crate::jpeg_arithmetic::{Arithmetic, Conditioning};
 use crate::{Error, Image, Layout, Limits, Metadata};
+use guion_sort::ColdSort as _;
 
 pub(crate) const ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
@@ -1220,7 +1221,7 @@ pub fn metadata(data: &[u8], limits: &Limits, out: &mut Metadata) -> Result<(), 
             _ => {}
         }
     }
-    profile.sort_by_key(|p| p.0);
+    profile.cold_sort_by_key(|p| p.0);
     if profile.iter().map(|p| p.1.len()).sum::<usize>() <= room {
         out.icc = profile.iter().flat_map(|p| p.1.iter().copied()).collect();
     }

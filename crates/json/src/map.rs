@@ -8,6 +8,7 @@
 //! Equality ignores the insertion order.
 
 use crate::value::Value;
+use guion_sort::ColdSort as _;
 use std::borrow::Borrow;
 use std::collections::btree_map::{self, BTreeMap};
 use std::fmt::{self, Debug};
@@ -245,7 +246,7 @@ impl<K: Ord, V> Members<K, V> {
     {
         self.members.retain(|key, slot| keep(key, &mut slot.value));
         let mut orders: Vec<u32> = self.members.values().map(|slot| slot.order).collect();
-        orders.sort_unstable();
+        orders.cold_sort_unstable();
         for slot in self.members.values_mut() {
             slot.order = orders.partition_point(|&order| order < slot.order) as u32;
         }
@@ -271,7 +272,7 @@ impl<K: Ord, V> Members<K, V> {
             .iter()
             .map(|(key, slot)| (slot.order, key, &slot.value))
             .collect();
-        members.sort_unstable_by_key(|member| member.0);
+        members.cold_sort_unstable_by_key(|member| member.0);
         members
             .into_iter()
             .map(|(_, key, value)| (key, value))
@@ -293,7 +294,7 @@ impl<K: Ord, V> Members<K, V> {
             .into_iter()
             .map(|(key, slot)| (slot.order, key, slot.value))
             .collect();
-        members.sort_unstable_by_key(|member| member.0);
+        members.cold_sort_unstable_by_key(|member| member.0);
         members.into_iter().map(|(_, key, value)| (key, value))
     }
 }

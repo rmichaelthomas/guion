@@ -2,6 +2,7 @@
 //! `cmap` and `post` tables of TrueType and OpenType, the charset and encoding of CFF, and the
 //! encoding array of Type 1.
 
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 
 /// Glyphs one font may map.
@@ -206,7 +207,7 @@ impl TrueType {
     /// Glyph to the lowest Unicode character that maps to it.
     pub fn reverse(&self) -> HashMap<u16, char> {
         let mut codes: Vec<(u32, u16)> = self.unicode.iter().map(|(&c, &g)| (c, g)).collect();
-        codes.sort_unstable();
+        codes.cold_sort_unstable();
         let mut out = HashMap::new();
         for (code, glyph) in codes {
             if let Some(c) = char::from_u32(code) {

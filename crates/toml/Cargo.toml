@@ -6,3 +6,4 @@ license.workspace = true
 description = "Guion's own TOML engine: TOML 1.1 and 1.0 reading, a format-preserving editor and a serializer. No dependencies."
 
 [dependencies]
+guion-sort.workspace = true

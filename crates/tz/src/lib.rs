@@ -17,6 +17,7 @@ mod table;
 #[allow(dead_code, clippy::all)]
 mod zstd;
 
+use guion_sort::ColdSort as _;
 pub use table::TZDB_VERSION;
 
 /// One time zone of the database.
@@ -122,7 +123,7 @@ impl Zone {
                 instants.push(candidate);
             }
         }
-        instants.sort_unstable();
+        instants.cold_sort_unstable();
         match instants.as_slice() {
             [] => Resolution::Gap,
             [one] => Resolution::Exact(*one),

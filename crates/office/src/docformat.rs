@@ -1,6 +1,7 @@
 //! The formatting of a `.doc`: the style sheet and the pages of character and paragraph
 //! properties of Word 97 and later, and of Word 6 and 95.
 
+use guion_sort::ColdSort as _;
 use std::collections::{HashMap, HashSet};
 
 use guion_encodings::{decode, Encoding};
@@ -183,8 +184,8 @@ impl<'a> Sheet<'a> {
                     .push((u32_at(page, run * 4), u32_at(page, run * 4 + 4), istd));
             }
         }
-        sheet.characters.sort_by_key(|s| s.from);
-        sheet.paragraphs.sort_by_key(|p| p.0);
+        sheet.characters.cold_sort_by_key(|s| s.from);
+        sheet.paragraphs.cold_sort_by_key(|p| p.0);
         sheet
     }
 

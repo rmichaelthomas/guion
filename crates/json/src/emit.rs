@@ -6,6 +6,7 @@ use crate::float::write_f64;
 use crate::map::Map;
 use crate::number::Number;
 use crate::value::Value;
+use guion_sort::ColdSort as _;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
@@ -893,7 +894,7 @@ impl<K: AsRef<str>, V: ToJson, S> ToJson for HashMap<K, V, S> {
     /// Members are written in key order so the output does not depend on hashing.
     fn to_json<E: Emitter>(&self, out: &mut E) -> Result<()> {
         let mut members: Vec<(&K, &V)> = self.iter().collect();
-        members.sort_by(|a, b| a.0.as_ref().cmp(b.0.as_ref()));
+        members.cold_sort_by(|a, b| a.0.as_ref().cmp(b.0.as_ref()));
         out.begin_object();
         for (key, value) in members {
             out.object_key(key.as_ref());
