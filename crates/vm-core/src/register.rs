@@ -101,6 +101,16 @@ enum Kind {
     CallSome,
     /// `Call` of a function that is exactly `MakeNone; Return`.
     CallNone,
+    /// `Call` of a small function whose body follows in this program: the arguments move from
+    /// the stack to the callee's locals, which sit after the function's own.
+    InlineEnter {
+        /// Which of `RegisterProgram::inlines`, plus one.
+        inline: u32,
+    },
+    /// `Return` of an inlined call: the callee's locals are released and the caller goes on.
+    InlineReturn,
+    /// `map_set` of a map held only by this frame's locals, whose result is returned.
+    MapSetBeforeReturn,
     MakeOk,
     MakeErr,
     MakeSome,
@@ -110,10 +120,27 @@ enum Kind {
     },
     /// `JsonTryGet` of a key that is present.
     JsonGet,
-    /// `JsonTryGet; Unwrap; JsonTryInt` of a key that is present and an `i64`.
+    /// `JsonTryGet; Unwrap; JsonTryInt`, or `JsonTryGetInt`, of a key that is present and an
+    /// `i64`.
     JsonGetInt,
-    /// `JsonTryGet; Unwrap; JsonTryText` of a key that is present and a string.
+    /// `JsonTryGet; Unwrap; JsonTryText`, or `JsonTryGetText`, of a key that is present and a
+    /// string.
     JsonGetText,
+    /// `GetField; IsSome` (`some`) or `GetField; IsOk`: the field is looked at where it is.
+    GetFieldIs {
+        record: u32,
+        field: u32,
+        nested: u32,
+        some: bool,
+    },
+    /// `GetField; Unwrap` of a field that is an `Ok` or a `Some`.
+    GetFieldUnwrap {
+        record: u32,
+        field: u32,
+        nested: u32,
+    },
+    /// `NumberToText` of an integer within `i64`.
+    NumberToText,
     /// `Unwrap; JsonTryInt` of an `Ok` holding an `i64`.
     UnwrapJsonInt,
     /// `Unwrap; JsonTryText` of an `Ok` holding a JSON string.
@@ -165,7 +192,73 @@ struct Instr {
     charges_end: u32,
     /// How to rebuild the stack the original code has at `start`.
     recipe: u32,
+    /// The inlined call this instruction is part of (an index into `RegisterProgram::inlines`,
+    /// plus one), or zero for the function's own instructions. `start` then counts in the
+    /// callee's code.
+    inline: u32,
 }
+
+/// What the stack interpreter does to the caller's locals when a call starts: a local whose
+/// value is dead once the call starts must not keep a second reference alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterCall {
+    Nothing,
+    /// The result is stored straight back into this local.
+    Store(u32),
+    /// The result is returned, which ends every local.
+    Return,
+}
+
+/// A call whose callee is translated in place.
+///
+/// The callee's instructions charge the fuel and allocation the callee's own frame would, in
+/// the same order. Whenever one of them cannot go on in this form, the callee's frame is built
+/// as the stack interpreter would have it at that instruction and run there to its return, so
+/// errors, traces and limits are those of a real call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Inline {
+    function: u32,
+    /// The first of the callee's locals among the caller's.
+    base: u32,
+    locals: u32,
+    arguments: u32,
+    /// The `Call` in the caller's code.
+    call_ip: u32,
+    /// Where the caller goes on, with the result on the stack.
+    join: u32,
+    after: AfterCall,
+}
+
+/// Counts of inlined calls, kept in builds with debug assertions so tests can tell that their
+/// programs took these paths: calls entered, and calls that left for a frame of their own.
+#[cfg(debug_assertions)]
+static INLINE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// How many calls this process has run inlined, and how many of those left for a frame of
+/// their own part way. Both are zero in a build without debug assertions.
+pub fn inlined_call_counts() -> (u64, u64) {
+    #[cfg(debug_assertions)]
+    {
+        (
+            INLINE_COUNTS[0].load(Ordering::Relaxed),
+            INLINE_COUNTS[1].load(Ordering::Relaxed),
+        )
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        (0, 0)
+    }
+}
+
+/// The most instructions a function may have to be translated into its callers.
+const INLINE_MAX_INSTRUCTIONS: usize = 64;
+/// The most instructions of callees translated into one function.
+const INLINE_BUDGET: usize = 512;
+/// The most locals a callee may have to be translated into its callers.
+const INLINE_MAX_LOCALS: usize = 32;
 
 /// One function in register form.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +269,9 @@ pub struct RegisterProgram {
     consts: Vec<Value>,
     charges: Vec<Src>,
     recipes: Vec<Vec<Option<Src>>>,
+    inlines: Vec<Inline>,
+    /// The locals a frame needs here: the function's own, then room for an inlined callee's.
+    locals: u32,
     required_integer_digits: usize,
     required_text_bytes: usize,
 }
@@ -232,12 +328,14 @@ impl RegisterPrograms {
     pub(super) fn get(
         &self,
         index: usize,
-        function: &guion_model::Function,
+        functions: &[guion_model::Function],
     ) -> Option<&RegisterProgram> {
+        let function = functions.get(index)?;
         self.programs.get(index).map(|program| {
             program.get_or_init(|| {
                 let program =
-                    Translator::new(function, &self.constructors, &self.field_records).translate();
+                    Translator::new(function, functions, &self.constructors, &self.field_records)
+                        .translate();
                 if self.shared.load(Ordering::Acquire) {
                     program.consts.share_across_threads();
                 }
@@ -405,6 +503,14 @@ enum Virtual {
 
 struct Translator<'a> {
     function: &'a guion_model::Function,
+    functions: &'a [guion_model::Function],
+    /// Added to every local of the function: zero, or where an inlined callee's locals begin.
+    base: u32,
+    /// `Instr::inline` of what is emitted.
+    inline: u32,
+    inlines: Vec<Inline>,
+    inlined_instructions: usize,
+    extra_locals: u32,
     constructors: &'a [Option<Kind>],
     field_records: &'a [Vec<u32>],
     is_leader: Vec<bool>,
@@ -425,6 +531,7 @@ struct Translator<'a> {
 impl<'a> Translator<'a> {
     fn new(
         function: &'a guion_model::Function,
+        functions: &'a [guion_model::Function],
         constructors: &'a [Option<Kind>],
         field_records: &'a [Vec<u32>],
     ) -> Self {
@@ -468,6 +575,12 @@ impl<'a> Translator<'a> {
         }
         Self {
             function,
+            functions,
+            base: 0,
+            inline: 0,
+            inlines: Vec::new(),
+            inlined_instructions: 0,
+            extra_locals: 0,
             constructors,
             field_records,
             is_leader,
@@ -482,6 +595,114 @@ impl<'a> Translator<'a> {
             required_integer_digits: 19,
             required_text_bytes: 0,
         }
+    }
+
+    /// The register of one of the function's locals.
+    fn local(&self, slot: usize) -> u32 {
+        slot as u32 + self.base
+    }
+
+    /// The callee of a call that is translated in place: a small function that is not this
+    /// one. A callee's own calls are left as calls, so recursion never unfolds.
+    fn inline_candidate(
+        &self,
+        target: usize,
+        arguments: usize,
+    ) -> Option<&'a guion_model::Function> {
+        if self.inline != 0 {
+            return None;
+        }
+        let callee = self.functions.get(target)?;
+        let fits = !std::ptr::eq(callee, self.function)
+            && callee.parameters.len() == arguments
+            && callee.local_count >= arguments
+            && callee.local_count <= INLINE_MAX_LOCALS
+            && callee.code.len() <= INLINE_MAX_INSTRUCTIONS
+            && self.inlined_instructions + callee.code.len() <= INLINE_BUDGET
+            && forwarded_host_operation(callee).is_none();
+        fits.then_some(callee)
+    }
+
+    /// Translate the call at `ip` and its callee's body in place.
+    fn emit_inlined_call(
+        &mut self,
+        ip: usize,
+        target: usize,
+        callee: &'a guion_model::Function,
+        arguments: usize,
+    ) {
+        // The arguments become real, each `Load` charged as the plain instruction charges it.
+        self.realize_all(ip);
+        let after = match self.op_at(ip + 1) {
+            Some(Op::Store(slot)) => AfterCall::Store(self.local(*slot)),
+            Some(Op::Return) => AfterCall::Return,
+            _ => AfterCall::Nothing,
+        };
+        let inline = self.inlines.len() as u32 + 1;
+        let base = self.function.local_count as u32;
+        let charges = self.charges.len() as u32;
+        self.code.push(Instr {
+            kind: Kind::InlineEnter { inline },
+            a: Src::Stack(0),
+            b: Src::Stack(0),
+            c: Src::Stack(0),
+            dest: Dest::Local(u32::MAX),
+            start: ip as u32,
+            fuel: 1,
+            pops: arguments as u32,
+            charges_start: charges,
+            charges_end: charges,
+            recipe: NO_RECIPE,
+            inline: 0,
+        });
+        let offset = self.code.len() as u32;
+        let mut body = Translator::new(
+            callee,
+            self.functions,
+            self.constructors,
+            self.field_records,
+        );
+        body.base = base;
+        body.inline = inline;
+        body.consts = std::mem::take(&mut self.consts);
+        body.charges = std::mem::take(&mut self.charges);
+        body.recipes = std::mem::take(&mut self.recipes);
+        body.required_integer_digits = self.required_integer_digits;
+        body.required_text_bytes = self.required_text_bytes;
+        let length = callee.code.len();
+        body.translate_all(length);
+        body.resolve_targets(length);
+        self.consts = body.consts;
+        self.charges = body.charges;
+        self.recipes = body.recipes;
+        self.required_integer_digits = body.required_integer_digits;
+        self.required_text_bytes = body.required_text_bytes;
+        for mut instruction in body.code {
+            if let Kind::Jump { target, .. } = &mut instruction.kind {
+                if *target != NO_ENTRY {
+                    *target += offset;
+                }
+            }
+            if let Dest::Branch { target, .. } = &mut instruction.dest {
+                if *target != NO_ENTRY {
+                    *target += offset;
+                }
+            }
+            self.code.push(instruction);
+        }
+        self.inlines.push(Inline {
+            function: target as u32,
+            base,
+            locals: callee.local_count as u32,
+            arguments: arguments as u32,
+            call_ip: ip as u32,
+            join: self.code.len() as u32,
+            after,
+        });
+        self.inlined_instructions += length;
+        self.extra_locals = self.extra_locals.max(callee.local_count as u32);
+        self.stack.clear();
+        self.stack.push(Virtual::Real);
     }
 
     fn nested_record(&self, record: usize, field: usize) -> u32 {
@@ -619,6 +840,7 @@ impl<'a> Translator<'a> {
             charges_start,
             charges_end,
             recipe,
+            inline: self.inline,
         });
     }
 
@@ -635,9 +857,9 @@ impl<'a> Translator<'a> {
         let store = match self.follower(next) {
             Some(Op::Store(slot))
                 if !self.stack[..remaining]
-                    .contains(&Virtual::Deferred(Src::Local(*slot as u32))) =>
+                    .contains(&Virtual::Deferred(Src::Local(self.local(*slot)))) =>
             {
-                Some(*slot as u32)
+                Some(self.local(*slot))
             }
             _ => None,
         };
@@ -651,14 +873,28 @@ impl<'a> Translator<'a> {
 
     /// As `emit_value`, for a `Bool` result that a conditional jump may consume directly.
     fn emit_bool(&mut self, kind: Kind, arguments: usize, ip: usize) -> usize {
+        self.emit_bool_chain(kind, arguments, ip, 0)
+    }
+
+    /// As `emit_bool`, for an instruction that also stands for the `chained` after `ip`.
+    fn emit_bool_chain(
+        &mut self,
+        kind: Kind,
+        arguments: usize,
+        ip: usize,
+        chained: usize,
+    ) -> usize {
         let remaining = self.stack.len().saturating_sub(arguments);
         let settled = !self.stack[..remaining]
             .iter()
             .any(|entry| matches!(entry, Virtual::Deferred(_)));
+        let last = ip + chained;
         if settled {
-            let branch = match (self.follower(ip + 1), self.follower(ip + 2)) {
-                (Some(Op::JumpIfFalse(target)), _) => Some((*target, false, ip + 1, 1)),
-                (Some(Op::Not), Some(Op::JumpIfFalse(target))) => Some((*target, true, ip + 2, 2)),
+            let branch = match (self.follower(last + 1), self.follower(last + 2)) {
+                (Some(Op::JumpIfFalse(target)), _) => Some((*target, false, last + 1, 1)),
+                (Some(Op::Not), Some(Op::JumpIfFalse(target))) => {
+                    Some((*target, true, last + 2, 2))
+                }
                 _ => None,
             };
             if let Some((target, jump_when, jump_ip, folded)) = branch {
@@ -667,23 +903,24 @@ impl<'a> Translator<'a> {
                     jump_when,
                     backward: target <= jump_ip,
                 };
-                self.emit(kind, arguments, ip, dest, folded as u32);
-                return folded;
+                self.emit(kind, arguments, ip, dest, (chained + folded) as u32);
+                return chained + folded;
             }
             let code = &self.function.code;
-            let test = match (self.follower(ip + 1), self.follower(ip + 2)) {
-                (Some(Op::Jump(_)), _) => jump_to_test(code, ip + 1).map(|test| (test, false, 1)),
+            let test = match (self.follower(last + 1), self.follower(last + 2)) {
+                (Some(Op::Jump(_)), _) => jump_to_test(code, last + 1).map(|test| (test, false, 1)),
                 (Some(Op::Not), Some(Op::Jump(_))) => {
-                    jump_to_test(code, ip + 2).map(|test| (test, true, 2))
+                    jump_to_test(code, last + 2).map(|test| (test, true, 2))
                 }
                 _ => None,
             };
             if let Some(((test, target), jump_when, covered)) = test {
+                let covered = chained + covered;
                 self.emit_test_jump(kind, arguments, ip, test, target, jump_when, covered);
                 return covered;
             }
         }
-        self.emit_value(kind, arguments, ip)
+        self.emit_chain(kind, arguments, ip, chained as u32)
     }
 
     /// A `Bool` result whose next `Jump` goes to a `JumpIfFalse`: branch on it here, then go
@@ -723,6 +960,7 @@ impl<'a> Translator<'a> {
             charges_start: charges,
             charges_end: charges,
             recipe: NO_RECIPE,
+            inline: self.inline,
         });
     }
 
@@ -745,6 +983,7 @@ impl<'a> Translator<'a> {
                 charges_start: 0,
                 charges_end: 0,
                 recipe,
+                inline: self.inline,
             });
         }
         for offset in 0..pending {
@@ -769,6 +1008,7 @@ impl<'a> Translator<'a> {
                 charges_start,
                 charges_end,
                 recipe: NO_RECIPE,
+                inline: self.inline,
             });
         }
         self.pending = 0;
@@ -792,6 +1032,7 @@ impl<'a> Translator<'a> {
                 charges_start: 0,
                 charges_end: 0,
                 recipe,
+                inline: self.inline,
             });
         }
         let (charges_start, charges_end) = self.take_pending_charges(true);
@@ -813,6 +1054,7 @@ impl<'a> Translator<'a> {
             charges_start,
             charges_end,
             recipe: NO_RECIPE,
+            inline: self.inline,
         });
     }
 
@@ -834,6 +1076,7 @@ impl<'a> Translator<'a> {
             charges_start: 0,
             charges_end: 0,
             recipe,
+            inline: self.inline,
         });
     }
 
@@ -896,11 +1139,17 @@ impl<'a> Translator<'a> {
             charges_start: index.charges_start,
             charges_end: set.charges_end,
             recipe: index.recipe,
+            inline: self.inline,
         });
     }
 
     fn translate(mut self) -> RegisterProgram {
         let length = self.function.code.len();
+        self.translate_all(length);
+        self.finish(length)
+    }
+
+    fn translate_all(&mut self, length: usize) {
         let mut ip = 0;
         while ip < length {
             if self.is_leader[ip] {
@@ -911,14 +1160,13 @@ impl<'a> Translator<'a> {
         }
         self.realize_all(length);
         self.emit_exit(length);
-        self.finish(length)
     }
 
     fn translate_one(&mut self, ip: usize) -> usize {
         let code = &self.function.code;
         match &code[ip].op {
             Op::Load(slot) => {
-                self.push_deferred(Src::Local(*slot as u32), ip);
+                self.push_deferred(Src::Local(self.local(*slot)), ip);
                 0
             }
             Op::Const(_) if self.threaded[ip].is_some() => {
@@ -946,7 +1194,7 @@ impl<'a> Translator<'a> {
                 0
             }
             Op::Store(slot) => {
-                let slot = *slot as u32;
+                let slot = self.local(*slot);
                 let top = self.stack.pop();
                 let held_below = self.holds_local(slot);
                 if let Some(top) = top {
@@ -992,7 +1240,7 @@ impl<'a> Translator<'a> {
                     let remaining = self.stack.len().saturating_sub(2);
                     if self.is_leader[ip + 1]
                         || self.stack[..remaining]
-                            .contains(&Virtual::Deferred(Src::Local(*slot as u32)))
+                            .contains(&Virtual::Deferred(Src::Local(self.local(*slot))))
                     {
                         self.emit_exit(ip);
                         return 0;
@@ -1019,7 +1267,7 @@ impl<'a> Translator<'a> {
             Op::TextSlice => self.emit_value(Kind::TextSlice, 3, ip),
             Op::TextFind => self.emit_value(Kind::TextFind, 3, ip),
             Op::ListPushLocal(slot) => {
-                let slot = *slot as u32;
+                let slot = self.local(*slot);
                 let top = self.stack.pop();
                 let held_below = self.holds_local(slot);
                 if let Some(top) = top {
@@ -1032,7 +1280,7 @@ impl<'a> Translator<'a> {
                 0
             }
             Op::ListSetLocal(slot) => {
-                let slot = *slot as u32;
+                let slot = self.local(*slot);
                 let value = self.stack.pop();
                 let index = self.stack.pop();
                 let held_below = self.holds_local(slot);
@@ -1070,15 +1318,45 @@ impl<'a> Translator<'a> {
                 }
                 _ => self.emit_value(Kind::JsonGet, 2, ip),
             },
-            Op::GetField(record, field) => self.emit_value(
-                Kind::GetField {
-                    record: *record as u32,
-                    field: *field as u32,
-                    nested: self.nested_record(*record, *field),
-                },
-                1,
-                ip,
-            ),
+            Op::GetField(record, field) => {
+                let (record, field) = (*record as u32, *field as u32);
+                let nested = self.nested_record(record as usize, field as usize);
+                match self.follower(ip + 1) {
+                    Some(test @ (Op::IsSome | Op::IsOk)) => self.emit_bool_chain(
+                        Kind::GetFieldIs {
+                            record,
+                            field,
+                            nested,
+                            some: matches!(test, Op::IsSome),
+                        },
+                        1,
+                        ip,
+                        1,
+                    ),
+                    Some(Op::Unwrap) => self.emit_chain(
+                        Kind::GetFieldUnwrap {
+                            record,
+                            field,
+                            nested,
+                        },
+                        1,
+                        ip,
+                        1,
+                    ),
+                    _ => self.emit_value(
+                        Kind::GetField {
+                            record,
+                            field,
+                            nested,
+                        },
+                        1,
+                        ip,
+                    ),
+                }
+            }
+            Op::JsonTryGetInt => self.emit_value(Kind::JsonGetInt, 2, ip),
+            Op::JsonTryGetText => self.emit_value(Kind::JsonGetText, 2, ip),
+            Op::NumberToText => self.emit_value(Kind::NumberToText, 1, ip),
             Op::Not => self.emit_bool(Kind::Not, 1, ip),
             Op::IsOk => self.emit_bool(Kind::IsOk, 1, ip),
             Op::IsSome => self.emit_bool(Kind::IsSome, 1, ip),
@@ -1094,9 +1372,26 @@ impl<'a> Translator<'a> {
                 self.emit(Kind::AssertValues, 3, ip, Dest::Local(u32::MAX), 0);
                 0
             }
+            Op::MapSet if matches!(self.op_at(ip + 1), Some(Op::Return)) => {
+                // The map must be a local that is not also the key, the value, or waiting
+                // further down.
+                let map = match self.stack.len().checked_sub(3).map(|at| self.stack[at]) {
+                    Some(map @ Virtual::Deferred(Src::Local(_))) => map,
+                    _ => {
+                        self.emit_exit(ip);
+                        return 0;
+                    }
+                };
+                if self.stack.iter().filter(|entry| **entry == map).count() != 1 {
+                    self.emit_exit(ip);
+                    return 0;
+                }
+                self.emit(Kind::MapSetBeforeReturn, 3, ip, Dest::Push, 0);
+                0
+            }
             Op::MapSet => {
                 let store = match self.follower(ip + 1) {
-                    Some(Op::Store(slot)) => *slot as u32,
+                    Some(Op::Store(slot)) => self.local(*slot),
                     _ => {
                         self.emit_exit(ip);
                         return 0;
@@ -1163,7 +1458,7 @@ impl<'a> Translator<'a> {
                 );
                 0
             }
-            Op::Call(target, _) => {
+            Op::Call(target, arguments) => {
                 match self.constructors.get(*target).copied().flatten() {
                     Some(Kind::CallSome) => {
                         self.realize_all(ip);
@@ -1175,8 +1470,21 @@ impl<'a> Translator<'a> {
                         // The call, and the callee's `MakeNone` and `Return`.
                         self.emit(Kind::CallNone, 0, ip, Dest::Push, 2);
                     }
-                    _ => self.emit_exit(ip),
+                    _ => match self.inline_candidate(*target, *arguments) {
+                        Some(callee) => self.emit_inlined_call(ip, *target, callee, *arguments),
+                        None => self.emit_exit(ip),
+                    },
                 }
+                0
+            }
+            Op::Return if self.inline != 0 => {
+                self.emit(Kind::InlineReturn, 1, ip, Dest::Push, 0);
+                0
+            }
+            // These update one of the frame's locals by its own number, which an inlined
+            // callee's locals do not have.
+            Op::JsonSetLocal(_) | Op::JsonPushLocal(_) if self.inline != 0 => {
+                self.emit_exit(ip);
                 0
             }
             op if host_operation_spends_no_fuel(op) => {
@@ -1190,10 +1498,17 @@ impl<'a> Translator<'a> {
         }
     }
 
-    fn finish(mut self, length: usize) -> RegisterProgram {
+    /// Point every jump of the function's own instructions at the instruction that stands for
+    /// its target. Returns, for each original position, the instruction to enter at.
+    fn resolve_targets(&mut self, length: usize) -> Vec<u32> {
+        let own = self.inline;
         let mut clean = vec![NO_ENTRY; length + 1];
         let mut claimed = vec![false; length + 1];
         for (pc, instruction) in self.code.iter().enumerate() {
+            // An inlined callee's instructions count in its own code and are never entered.
+            if instruction.inline != own {
+                continue;
+            }
             let start = instruction.start as usize;
             // The first instruction at a start owns it. If it cannot be entered (it needs the
             // stack rebuilt), nothing after it with the same start may be either: that is the
@@ -1211,6 +1526,9 @@ impl<'a> Translator<'a> {
         }
         let resolve = |target: u32| clean.get(target as usize).copied().unwrap_or(NO_ENTRY);
         for instruction in &mut self.code {
+            if instruction.inline != own {
+                continue;
+            }
             if let Kind::Jump { target, .. } = &mut instruction.kind {
                 *target = resolve(*target);
             }
@@ -1218,6 +1536,11 @@ impl<'a> Translator<'a> {
                 *target = resolve(*target);
             }
         }
+        clean
+    }
+
+    fn finish(mut self, length: usize) -> RegisterProgram {
+        let clean = self.resolve_targets(length);
         // Entering only to leave at once would cost more than never entering.
         let entries: Vec<u32> = clean
             .iter()
@@ -1232,6 +1555,8 @@ impl<'a> Translator<'a> {
             consts: self.consts,
             charges: self.charges,
             recipes: self.recipes,
+            inlines: self.inlines,
+            locals: self.function.local_count as u32 + self.extra_locals,
             required_integer_digits: self.required_integer_digits,
             required_text_bytes: self.required_text_bytes,
         }
@@ -1241,6 +1566,9 @@ impl<'a> Translator<'a> {
 pub(super) struct RegisterExit {
     pub ip: usize,
     pub poll_cancellation: bool,
+    /// What an inlined callee, run in its own frame, stopped at instead of returning: a call or
+    /// a host call for the frame loop. The caller's frame is then past its `Call`.
+    pub step: Option<Box<VmStep>>,
 }
 
 pub(super) struct RegisterRun<'a, 'fuel, H: VmHost> {
@@ -1253,6 +1581,70 @@ pub(super) struct RegisterRun<'a, 'fuel, H: VmHost> {
     pub budget: &'a Arc<Budget>,
     pub limits: &'a VmLimits,
     pub depth: usize,
+    pub shared: &'a VmRunShared<'a>,
+    pub pool: &'a mut VmVecPool,
+    pub nest: usize,
+}
+
+/// Leave an inlined callee for the stack interpreter: build the frame the callee would have at
+/// `ip` from its locals and its part of the stack, and run it to its return. `Ok(None)` leaves
+/// the returned value on the caller's stack.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn leave_inlined<H: VmHost>(
+    host: &mut H,
+    call: &Inline,
+    ip: usize,
+    span: Span,
+    stack_base: usize,
+    locals: &mut [Value],
+    stack: &mut Vec<Value>,
+    fuel: &mut InstructionFuel<'_>,
+    budget: &Arc<Budget>,
+    shared: &VmRunShared<'_>,
+    pool: &mut VmVecPool,
+    depth: usize,
+    nest: usize,
+) -> Result<Option<Box<VmStep>>, RuntimeError> {
+    #[cfg(debug_assertions)]
+    INLINE_COUNTS[1].fetch_add(1, Ordering::Relaxed);
+    let callee_stack = stack.split_off(stack_base);
+    let first = call.base as usize;
+    let count = call.locals as usize;
+    let mut callee_locals = pool.take(count);
+    callee_locals.extend(
+        locals[first..first + count]
+            .iter_mut()
+            .map(|local| std::mem::replace(local, Value::Unit)),
+    );
+    let frame = VmFrame {
+        function_index: call.function as usize,
+        depth: depth.saturating_add(1),
+        call_site: Some(span),
+        locals: callee_locals,
+        stack: callee_stack,
+        ip,
+    };
+    // This form only runs unprofiled.
+    match execute_vm_frame_with_forwarders::<false, H>(
+        host,
+        frame,
+        budget,
+        shared,
+        pool,
+        fuel,
+        nest + 1,
+    ) {
+        Ok(VmStep::Return(value)) => {
+            stack.push(value);
+            Ok(None)
+        }
+        Ok(step) => Ok(Some(Box::new(step))),
+        Err(mut error) => {
+            error.trace.push(span);
+            Err(error)
+        }
+    }
 }
 
 /// `value_matches_shallow(item, ty, records)`, with the common answers inline. `nested` is the
@@ -1337,114 +1729,129 @@ pub(super) fn run_registers<H: VmHost>(
         budget,
         limits,
         depth,
+        shared,
+        pool,
+        nest,
     } = run;
-    loop {
+    // Where the stack of the inlined call being run begins.
+    let mut inline_base = 0usize;
+    'run: loop {
         let instruction = &program.code[pc];
-
-        macro_rules! exit {
-            () => {{
-                if instruction.recipe != NO_RECIPE {
-                    program.materialize(instruction.recipe, locals, stack);
-                }
-                return Ok(RegisterExit {
-                    ip: instruction.start as usize,
-                    poll_cancellation: false,
-                });
-            }};
-        }
-        macro_rules! read {
-            ($source:expr) => {
-                match $source {
-                    Src::Local(slot) => &locals[slot as usize],
-                    Src::Const(index) => &program.consts[index as usize],
-                    Src::Stack(distance) => match stack.len().checked_sub(distance as usize + 1) {
-                        Some(position) => &stack[position],
-                        None => exit!(),
-                    },
-                }
-            };
-        }
-        // Everything that can refuse, checked together: a refusal takes nothing, so the
-        // stack interpreter replays the range and reports it at its own instruction.
-        macro_rules! commit {
-            ($own:expr) => {{
-                let needed = u64::from(instruction.fuel);
-                if fuel.remaining < needed {
-                    exit!();
-                }
-                let mut charge: usize = $own;
-                for source in &program.charges
-                    [instruction.charges_start as usize..instruction.charges_end as usize]
-                {
-                    let value = match *source {
+        // Where the stack interpreter takes over when this instruction leaves, whether it polls
+        // cancellation first, and whether the stack must be rebuilt for it.
+        let mut leave_ip = instruction.start as usize;
+        let mut leave_polling = false;
+        'leave: {
+            macro_rules! exit {
+                () => {{
+                    break 'leave;
+                }};
+            }
+            // An error raised here inside an inlined callee gains the call, as a frame's would.
+            macro_rules! raise {
+                ($error:expr) => {{
+                    let mut error: RuntimeError = $error;
+                    if instruction.inline != 0 {
+                        let call = &program.inlines[instruction.inline as usize - 1];
+                        error.trace.push(function.code[call.call_ip as usize].span);
+                    }
+                    return Err(error);
+                }};
+            }
+            macro_rules! read {
+                ($source:expr) => {
+                    match $source {
                         Src::Local(slot) => &locals[slot as usize],
                         Src::Const(index) => &program.consts[index as usize],
-                        Src::Stack(_) => unreachable!("charges only name locals and constants"),
-                    };
-                    charge = charge.saturating_add(cloned_value_allocation_fast(value));
-                }
-                if charge != 0 && !budget.allocate(charge) {
-                    exit!();
-                }
-                fuel.remaining -= needed;
-            }};
-        }
-        macro_rules! drop_operands {
-            () => {
-                for _ in 0..instruction.pops {
-                    if let Some(value) = stack.pop() {
-                        drop_value_fast(value);
+                        Src::Stack(distance) => {
+                            match stack.len().checked_sub(distance as usize + 1) {
+                                Some(position) => &stack[position],
+                                None => exit!(),
+                            }
+                        }
                     }
-                }
-            };
-        }
-        macro_rules! jump {
-            ($target:expr, $backward:expr) => {{
-                let target = $target as usize;
-                if $backward && (budget.is_cancelled() || host.externally_cancelled()) {
-                    return Ok(RegisterExit {
-                        ip: program.code[target].start as usize,
-                        poll_cancellation: true,
-                    });
-                }
-                pc = target;
-                continue;
-            }};
-        }
-        macro_rules! finish_value {
-            ($value:expr) => {{
-                let value = $value;
-                match instruction.dest {
-                    Dest::Push => stack.push(value),
-                    Dest::Local(slot) => {
-                        drop_value_fast(std::mem::replace(&mut locals[slot as usize], value));
+                };
+            }
+            // Everything that can refuse, checked together: a refusal takes nothing, so the
+            // stack interpreter replays the range and reports it at its own instruction.
+            macro_rules! commit {
+                ($own:expr) => {{
+                    let needed = u64::from(instruction.fuel);
+                    if fuel.remaining < needed {
+                        exit!();
                     }
-                    Dest::Branch { .. } => unreachable!("only Bool results branch"),
-                }
-                pc += 1;
-                continue;
-            }};
-        }
-        macro_rules! finish_bool {
-            ($value:expr) => {{
-                let value: bool = $value;
-                drop_operands!();
-                if let Dest::Branch {
-                    target,
-                    jump_when,
-                    backward,
-                } = instruction.dest
-                {
-                    if value == jump_when {
-                        jump!(target, backward);
+                    let mut charge: usize = $own;
+                    for source in &program.charges
+                        [instruction.charges_start as usize..instruction.charges_end as usize]
+                    {
+                        let value = match *source {
+                            Src::Local(slot) => &locals[slot as usize],
+                            Src::Const(index) => &program.consts[index as usize],
+                            Src::Stack(_) => unreachable!("charges only name locals and constants"),
+                        };
+                        charge = charge.saturating_add(cloned_value_allocation_fast(value));
+                    }
+                    if charge != 0 && !budget.allocate(charge) {
+                        exit!();
+                    }
+                    fuel.remaining -= needed;
+                }};
+            }
+            macro_rules! drop_operands {
+                () => {
+                    for _ in 0..instruction.pops {
+                        if let Some(value) = stack.pop() {
+                            drop_value_fast(value);
+                        }
+                    }
+                };
+            }
+            macro_rules! jump {
+                ($target:expr, $backward:expr) => {{
+                    let target = $target as usize;
+                    if $backward && (budget.is_cancelled() || host.externally_cancelled()) {
+                        leave_ip = program.code[target].start as usize;
+                        leave_polling = true;
+                        break 'leave;
+                    }
+                    pc = target;
+                    continue 'run;
+                }};
+            }
+            macro_rules! finish_value {
+                ($value:expr) => {{
+                    let value = $value;
+                    match instruction.dest {
+                        Dest::Push => stack.push(value),
+                        Dest::Local(slot) => {
+                            drop_value_fast(std::mem::replace(&mut locals[slot as usize], value));
+                        }
+                        Dest::Branch { .. } => unreachable!("only Bool results branch"),
                     }
                     pc += 1;
-                    continue;
-                }
-                finish_value!(Value::Bool(value))
-            }};
-        }
-        macro_rules! compare {
+                    continue 'run;
+                }};
+            }
+            macro_rules! finish_bool {
+                ($value:expr) => {{
+                    let value: bool = $value;
+                    drop_operands!();
+                    if let Dest::Branch {
+                        target,
+                        jump_when,
+                        backward,
+                    } = instruction.dest
+                    {
+                        if value == jump_when {
+                            jump!(target, backward);
+                        }
+                        pc += 1;
+                        continue 'run;
+                    }
+                    finish_value!(Value::Bool(value))
+                }};
+            }
+            macro_rules! compare {
             ($int:expr, $float:expr, $text:expr) => {{
                 let result = match (read!(instruction.a), read!(instruction.b)) {
                     (Value::Int(left), Value::Int(right)) => {
@@ -1469,731 +1876,1010 @@ pub(super) fn run_registers<H: VmHost>(
                 finish_bool!(result)
             }};
         }
-        macro_rules! arithmetic {
-            ($int:expr, $float:expr) => {
-                arithmetic!($int, $float, exit!())
-            };
-            // `$other` handles any other operand types; it must not fall through.
-            ($int:expr, $float:expr, $other:expr) => {{
-                let result = match (read!(instruction.a), read!(instruction.b)) {
-                    (Value::Int(left), Value::Int(right)) => {
-                        let compute: fn(i64, i64) -> Option<i64> = $int;
-                        let small = match (left.small(), right.small()) {
-                            (Some(left), Some(right)) => compute(left, right),
-                            _ => None,
-                        };
-                        match small {
-                            Some(value) => Value::Int(BigInt::from_i64(value)),
-                            // Beyond i64 (an operand, or the result): the stack interpreter's
-                            // arithmetic, leaving only for what it would refuse.
-                            None => match big_int_arithmetic(
-                                instruction.kind,
-                                left,
-                                right,
-                                limits.max_integer_digits,
-                            ) {
-                                Some(value) => Value::Int(value),
+            macro_rules! arithmetic {
+                ($int:expr, $float:expr) => {
+                    arithmetic!($int, $float, exit!())
+                };
+                // `$other` handles any other operand types; it must not fall through.
+                ($int:expr, $float:expr, $other:expr) => {{
+                    let result = match (read!(instruction.a), read!(instruction.b)) {
+                        (Value::Int(left), Value::Int(right)) => {
+                            let compute: fn(i64, i64) -> Option<i64> = $int;
+                            let small = match (left.small(), right.small()) {
+                                (Some(left), Some(right)) => compute(left, right),
+                                _ => None,
+                            };
+                            match small {
+                                Some(value) => Value::Int(BigInt::from_i64(value)),
+                                // Beyond i64 (an operand, or the result): the stack interpreter's
+                                // arithmetic, leaving only for what it would refuse.
+                                None => match big_int_arithmetic(
+                                    instruction.kind,
+                                    left,
+                                    right,
+                                    limits.max_integer_digits,
+                                ) {
+                                    Some(value) => Value::Int(value),
+                                    None => exit!(),
+                                },
+                            }
+                        }
+                        (Value::Float64(left), Value::Float64(right)) => {
+                            let compute: fn(f64, f64) -> f64 = $float;
+                            match Float64::new(compute(left.get(), right.get())) {
+                                Some(value) => Value::Float64(value),
                                 None => exit!(),
-                            },
+                            }
                         }
-                    }
-                    (Value::Float64(left), Value::Float64(right)) => {
-                        let compute: fn(f64, f64) -> f64 = $float;
-                        match Float64::new(compute(left.get(), right.get())) {
-                            Some(value) => Value::Float64(value),
-                            None => exit!(),
-                        }
-                    }
-                    _ => $other,
-                };
-                commit!(0);
-                drop_operands!();
-                finish_value!(result)
-            }};
-        }
+                        _ => $other,
+                    };
+                    commit!(0);
+                    drop_operands!();
+                    finish_value!(result)
+                }};
+            }
 
-        match instruction.kind {
-            Kind::Exit => exit!(),
-            Kind::Materialize => {
-                program.materialize(instruction.recipe, locals, stack);
-                pc += 1;
-            }
-            Kind::Move => {
-                commit!(0);
-                let value = match instruction.a {
-                    Src::Stack(_) => match stack.pop() {
-                        Some(value) => value,
-                        None => unreachable!("verified bytecode has an operand to store"),
-                    },
-                    Src::Local(slot) => clone_value_fast(&locals[slot as usize]),
-                    Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
-                };
-                finish_value!(value)
-            }
-            Kind::Pop => {
-                commit!(0);
-                drop_operands!();
-                pc += 1;
-            }
-            Kind::Jump { target, backward } => {
-                commit!(0);
-                jump!(target, backward);
-            }
-            Kind::Truth | Kind::Not => {
-                let Value::Bool(value) = read!(instruction.a) else {
-                    exit!()
-                };
-                let value = *value != (instruction.kind == Kind::Not);
-                commit!(0);
-                finish_bool!(value)
-            }
-            Kind::IsOk => {
-                let value = match read!(instruction.a) {
-                    Value::ResultOk(_) => true,
-                    Value::ResultErr(_) => false,
-                    _ => exit!(),
-                };
-                commit!(0);
-                finish_bool!(value)
-            }
-            Kind::IsSome => {
-                let value = match read!(instruction.a) {
-                    Value::OptionSome(_) => true,
-                    Value::OptionNone => false,
-                    _ => exit!(),
-                };
-                commit!(0);
-                finish_bool!(value)
-            }
-            // Integers and floats first; text concatenation is the fallback.
-            Kind::Add | Kind::AddBeforeReturn => {
-                arithmetic!(i64::checked_add, |left, right| left + right, {
-                    if instruction.kind == Kind::AddBeforeReturn
-                        && matches!(read!(instruction.a), Value::Text(_))
-                    {
-                        exit!();
-                    }
-                    if let (Dest::Local(slot), Value::Text(left)) =
-                        (instruction.dest, read!(instruction.a))
-                    {
-                        // `set s = s + piece`: the stack interpreter appends in place.
-                        if matches!(&locals[slot as usize], Value::Text(local) if SharedText::ptr_eq(local, left))
+            match instruction.kind {
+                Kind::Exit => exit!(),
+                Kind::Materialize => {
+                    program.materialize(instruction.recipe, locals, stack);
+                    pc += 1;
+                }
+                Kind::Move => {
+                    commit!(0);
+                    let value = match instruction.a {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(value) => value,
+                            None => unreachable!("verified bytecode has an operand to store"),
+                        },
+                        Src::Local(slot) => clone_value_fast(&locals[slot as usize]),
+                        Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                    };
+                    finish_value!(value)
+                }
+                Kind::Pop => {
+                    commit!(0);
+                    drop_operands!();
+                    pc += 1;
+                }
+                Kind::Jump { target, backward } => {
+                    commit!(0);
+                    jump!(target, backward);
+                }
+                Kind::Truth | Kind::Not => {
+                    let Value::Bool(value) = read!(instruction.a) else {
+                        exit!()
+                    };
+                    let value = *value != (instruction.kind == Kind::Not);
+                    commit!(0);
+                    finish_bool!(value)
+                }
+                Kind::IsOk => {
+                    let value = match read!(instruction.a) {
+                        Value::ResultOk(_) => true,
+                        Value::ResultErr(_) => false,
+                        _ => exit!(),
+                    };
+                    commit!(0);
+                    finish_bool!(value)
+                }
+                Kind::IsSome => {
+                    let value = match read!(instruction.a) {
+                        Value::OptionSome(_) => true,
+                        Value::OptionNone => false,
+                        _ => exit!(),
+                    };
+                    commit!(0);
+                    finish_bool!(value)
+                }
+                // Integers and floats first; text concatenation is the fallback.
+                Kind::Add | Kind::AddBeforeReturn => {
+                    arithmetic!(i64::checked_add, |left, right| left + right, {
+                        if instruction.kind == Kind::AddBeforeReturn
+                            && matches!(read!(instruction.a), Value::Text(_))
                         {
                             exit!();
                         }
-                    }
-                    let (Value::Text(left), Value::Text(right)) =
-                        (read!(instruction.a), read!(instruction.b))
-                    else {
-                        exit!()
-                    };
-                    let Some((charge, value)) = concatenate_text(left, right, limits) else {
-                        exit!()
-                    };
-                    commit!(charge);
-                    drop_operands!();
-                    finish_value!(value)
-                })
-            }
-            Kind::Subtract => arithmetic!(i64::checked_sub, |left, right| left - right),
-            Kind::Multiply => arithmetic!(i64::checked_mul, |left, right| left * right),
-            // A float operand gives a non-finite result here, which leaves, and the stack
-            // interpreter reports the type error; so does a zero divisor.
-            Kind::IntegerDivide => arithmetic!(i64::checked_div, |_, _| f64::NAN),
-            Kind::FloorDivide => arithmetic!(
-                |left, right| {
-                    let (quotient, remainder) =
-                        (left.checked_div(right)?, left.checked_rem(right)?);
-                    let adjust = remainder != 0 && (left < 0) != (right < 0);
-                    Some(if adjust { quotient - 1 } else { quotient })
-                },
-                |_, _| f64::NAN
-            ),
-            Kind::Remainder => arithmetic!(
-                |left, right| {
-                    let remainder = left.checked_rem(right)?;
-                    let adjust = remainder != 0 && (left < 0) != (right < 0);
-                    Some(if adjust { remainder + right } else { remainder })
-                },
-                |_, _| f64::NAN
-            ),
-            Kind::Equal | Kind::NotEqual => {
-                let equal = values_equal(read!(instruction.a), read!(instruction.b));
-                commit!(0);
-                finish_bool!(equal == (instruction.kind == Kind::Equal))
-            }
-            Kind::AssertValues => {
-                if !matches!(read!(instruction.c), Value::Bool(true)) {
-                    exit!();
-                }
-                commit!(0);
-                drop_operands!();
-                pc += 1;
-            }
-            Kind::Less => compare!(i64::lt, f64::lt, |left, right| left < right),
-            Kind::LessEqual => compare!(i64::le, f64::le, |left, right| left <= right),
-            Kind::Greater => compare!(i64::gt, f64::gt, |left, right| left > right),
-            Kind::GreaterEqual => compare!(i64::ge, f64::ge, |left, right| left >= right),
-            Kind::Index => {
-                let item = match (read!(instruction.a), read!(instruction.b)) {
-                    (Value::Map(items), Value::Text(key)) => items.get_text(key),
-                    (Value::List(items), Value::Int(position)) => position
-                        .small()
-                        .and_then(|position| usize::try_from(position).ok())
-                        .and_then(|position| items.get(position)),
-                    // Lists and maps first; a text index is the fallback.
-                    (Value::Text(text), Value::Int(position)) => {
-                        let Some((charge, value)) = text_scalar_value(text, position) else {
+                        if let (Dest::Local(slot), Value::Text(left)) =
+                            (instruction.dest, read!(instruction.a))
+                        {
+                            // `set s = s + piece`: the stack interpreter appends in place.
+                            if matches!(&locals[slot as usize], Value::Text(local) if SharedText::ptr_eq(local, left))
+                            {
+                                exit!();
+                            }
+                        }
+                        let (Value::Text(left), Value::Text(right)) =
+                            (read!(instruction.a), read!(instruction.b))
+                        else {
+                            exit!()
+                        };
+                        let Some((charge, value)) = concatenate_text(left, right, limits) else {
                             exit!()
                         };
                         commit!(charge);
                         drop_operands!();
                         finish_value!(value)
+                    })
+                }
+                Kind::Subtract => arithmetic!(i64::checked_sub, |left, right| left - right),
+                Kind::Multiply => arithmetic!(i64::checked_mul, |left, right| left * right),
+                // A float operand gives a non-finite result here, which leaves, and the stack
+                // interpreter reports the type error; so does a zero divisor.
+                Kind::IntegerDivide => arithmetic!(i64::checked_div, |_, _| f64::NAN),
+                Kind::FloorDivide => arithmetic!(
+                    |left, right| {
+                        let (quotient, remainder) =
+                            (left.checked_div(right)?, left.checked_rem(right)?);
+                        let adjust = remainder != 0 && (left < 0) != (right < 0);
+                        Some(if adjust { quotient - 1 } else { quotient })
+                    },
+                    |_, _| f64::NAN
+                ),
+                Kind::Remainder => arithmetic!(
+                    |left, right| {
+                        let remainder = left.checked_rem(right)?;
+                        let adjust = remainder != 0 && (left < 0) != (right < 0);
+                        Some(if adjust { remainder + right } else { remainder })
+                    },
+                    |_, _| f64::NAN
+                ),
+                Kind::Equal | Kind::NotEqual => {
+                    let equal = values_equal(read!(instruction.a), read!(instruction.b));
+                    commit!(0);
+                    finish_bool!(equal == (instruction.kind == Kind::Equal))
+                }
+                Kind::AssertValues => {
+                    if !matches!(read!(instruction.c), Value::Bool(true)) {
+                        exit!();
                     }
-                    _ => None,
-                };
-                let Some(item) = item else { exit!() };
-                commit!(cloned_value_allocation_fast(item));
-                let value = clone_value_fast(item);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::MapHas => {
-                let (Value::Map(items), Value::Text(key)) =
-                    (read!(instruction.a), read!(instruction.b))
-                else {
-                    exit!()
-                };
-                let value = items.get_text(key).is_some();
-                commit!(0);
-                finish_bool!(value)
-            }
-            Kind::MapSetLocal => {
-                let Src::Local(slot) = instruction.a else {
-                    exit!()
-                };
-                if !matches!(locals[slot as usize], Value::Map(_)) {
-                    exit!();
+                    commit!(0);
+                    drop_operands!();
+                    pc += 1;
                 }
-                // Out of the local so the key and value can still be read from the others.
-                let Value::Map(mut map) =
-                    std::mem::replace(&mut locals[slot as usize], Value::Unit)
-                else {
-                    unreachable!("the local was checked just above")
-                };
-                macro_rules! leave {
-                    () => {{
-                        locals[slot as usize] = Value::Map(map);
-                        exit!()
-                    }};
-                }
-                let existing = {
-                    let key = match read_operand(program, locals, stack, instruction.b) {
-                        Some(Value::Text(key)) if key.len() <= limits.max_text_bytes => key,
-                        _ => leave!(),
-                    };
-                    Shared::get_mut(&mut map).and_then(|entries| entries.get_text_mut(key))
-                };
-                let Some(existing) = existing else { leave!() };
-                let within_limits = match read_operand(program, locals, stack, instruction.c) {
-                    Some(value) => stored_limit_error(value, limits, Span::default()).is_none(),
-                    None => false,
-                };
-                if !within_limits {
-                    leave!();
-                }
-                if fuel.remaining < u64::from(instruction.fuel) {
-                    leave!();
-                }
-                let mut charge = 0usize;
-                for source in &program.charges
-                    [instruction.charges_start as usize..instruction.charges_end as usize]
-                {
-                    let value = match *source {
-                        // The map itself charges nothing, and it is out of its local here.
-                        Src::Local(charged) if charged == slot => continue,
-                        Src::Local(charged) => &locals[charged as usize],
-                        Src::Const(index) => &program.consts[index as usize],
-                        Src::Stack(_) => unreachable!("charges only name locals and constants"),
-                    };
-                    charge = charge.saturating_add(cloned_value_allocation_fast(value));
-                }
-                if charge != 0 && !budget.allocate(charge) {
-                    leave!();
-                }
-                fuel.remaining -= u64::from(instruction.fuel);
-                let value = match instruction.c {
-                    Src::Stack(_) => match stack.pop() {
-                        Some(value) => value,
-                        None => unreachable!("the value was read from the stack just above"),
-                    },
-                    Src::Local(source) => clone_value_fast(&locals[source as usize]),
-                    Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
-                };
-                drop_value_fast(std::mem::replace(existing, value));
-                // The value is already off the stack if it was there; the key may be next.
-                let value_popped = u32::from(matches!(instruction.c, Src::Stack(_)));
-                for _ in value_popped..instruction.pops {
-                    drop(stack.pop());
-                }
-                locals[slot as usize] = Value::Map(map);
-                pc += 1;
-            }
-            Kind::MapAddLocal { unwrap } => {
-                let Value::Text(key) = read!(instruction.b) else {
-                    exit!()
-                };
-                let hash = key.key_hash();
-                if !add_to_map_entry(
-                    program,
-                    instruction,
-                    unwrap,
-                    hash,
-                    locals,
-                    stack,
-                    fuel,
-                    budget,
-                    limits,
-                ) {
-                    exit!();
-                }
-                pc += 1;
-            }
-            Kind::Length => {
-                let length = match read!(instruction.a) {
-                    Value::List(items) => items.len(),
-                    Value::Float64List(items) => items.len(),
-                    Value::Map(items) => items.len(),
-                    Value::Bytes(items) => items.len(),
-                    Value::Text(text) => text.char_count(),
-                    _ => exit!(),
-                };
-                commit!(0);
-                drop_operands!();
-                finish_value!(Value::Int(BigInt::from_i64(length as i64)))
-            }
-            Kind::TextTrim => {
-                let Value::Text(text) = read!(instruction.a) else {
-                    exit!()
-                };
-                let Some((charge, value)) = trim_text(text) else {
-                    exit!()
-                };
-                commit!(charge);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::TextSplit => {
-                let (Value::Text(text), Value::Text(delimiter)) =
-                    (read!(instruction.a), read!(instruction.b))
-                else {
-                    exit!()
-                };
-                let Some((charge, value)) = split_text(text, delimiter, limits) else {
-                    exit!()
-                };
-                commit!(charge);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::TextSlice => {
-                let (Value::Text(text), Value::Int(start), Value::Int(end)) = (
-                    read!(instruction.a),
-                    read!(instruction.b),
-                    read!(instruction.c),
-                ) else {
-                    exit!()
-                };
-                let Some((charge, value)) = slice_text(text, start, end) else {
-                    exit!()
-                };
-                commit!(charge);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::TextFind => {
-                let (Value::Text(text), Value::Text(needle), Value::Int(from)) = (
-                    read!(instruction.a),
-                    read!(instruction.b),
-                    read!(instruction.c),
-                ) else {
-                    exit!()
-                };
-                let Some((charge, value)) = find_text(text, needle, from) else {
-                    exit!()
-                };
-                commit!(charge);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::ListPush { slot } => {
-                let value = read!(instruction.a);
-                if stored_limit_error(value, limits, Span::default()).is_some() {
-                    exit!();
-                }
-                let Value::List(items) = &locals[slot as usize] else {
-                    exit!()
-                };
-                let len = items.len();
-                if len >= limits.max_collection_items {
-                    exit!();
-                }
-                // Pushing the list's own local clones it first, which makes the list shared.
-                let shared = Shared::strong_count(items) > 1 || instruction.a == Src::Local(slot);
-                let capacity = items.capacity();
-                commit!(if shared || capacity == len {
-                    let grown = capacity.saturating_mul(2).max(len.saturating_add(1)).max(4);
-                    size_of::<Vec<Value>>().saturating_add(grown.saturating_mul(size_of::<Value>()))
-                } else {
-                    0
-                });
-                let value = match instruction.a {
-                    Src::Stack(_) => match stack.pop() {
-                        Some(value) => value,
-                        None => unreachable!("the value was read from the stack just above"),
-                    },
-                    Src::Local(source) => clone_value_fast(&locals[source as usize]),
-                    Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
-                };
-                let Value::List(items) = &mut locals[slot as usize] else {
-                    unreachable!("the local was checked just above")
-                };
-                Shared::make_mut(items).push(value);
-                pc += 1;
-            }
-            // As the stack interpreter's `ListSetLocal` does for a list held only in its local,
-            // which is updated in place and charged nothing; anything else is left to it.
-            Kind::ListSet { slot } => {
-                if instruction.a == Src::Local(slot) || instruction.b == Src::Local(slot) {
-                    exit!();
-                }
-                let Value::Int(index) = read!(instruction.a) else {
-                    exit!()
-                };
-                let Some(index) = index.small().and_then(|index| usize::try_from(index).ok())
-                else {
-                    exit!()
-                };
-                if stored_limit_error(read!(instruction.b), limits, Span::default()).is_some() {
-                    exit!();
-                }
-                let Value::List(items) = &locals[slot as usize] else {
-                    exit!()
-                };
-                if index >= items.len() || Shared::strong_count(items) != 1 {
-                    exit!();
-                }
-                commit!(0);
-                let value = match instruction.b {
-                    Src::Stack(_) => match stack.pop() {
-                        Some(value) => value,
-                        None => unreachable!("the value was read from the stack just above"),
-                    },
-                    Src::Local(source) => clone_value_fast(&locals[source as usize]),
-                    Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
-                };
-                // The index, if it was on the stack, is below the value.
-                if matches!(instruction.a, Src::Stack(_)) {
-                    drop(stack.pop());
-                }
-                let Value::List(items) = &mut locals[slot as usize] else {
-                    unreachable!("the local was checked just above")
-                };
-                budget.record_list_set_operation();
-                drop_value_fast(std::mem::replace(
-                    &mut Shared::make_mut(items)[index],
-                    value,
-                ));
-                budget.record_list_set_in_place_update();
-                pc += 1;
-            }
-            Kind::Negate => {
-                let value = match read!(instruction.a) {
-                    Value::Int(value) => match value.small().and_then(i64::checked_neg) {
-                        Some(value) => Value::Int(BigInt::from_i64(value)),
-                        None => exit!(),
-                    },
-                    Value::Float64(value) => match Float64::new(-value.get()) {
-                        Some(value) => Value::Float64(value),
-                        None => exit!(),
-                    },
-                    _ => exit!(),
-                };
-                commit!(0);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::Unwrap => {
-                if !matches!(
-                    read!(instruction.a),
-                    Value::ResultOk(_) | Value::OptionSome(_)
-                ) {
-                    exit!();
-                }
-                commit!(0);
-                let value = match instruction.a {
-                    Src::Stack(_) => match stack.pop() {
-                        Some(Value::ResultOk(payload) | Value::OptionSome(payload)) => *payload,
-                        _ => unreachable!("the operand was checked just above"),
-                    },
-                    source => match read!(source) {
-                        Value::ResultOk(payload) | Value::OptionSome(payload) => {
-                            clone_value_fast(payload)
+                Kind::Less => compare!(i64::lt, f64::lt, |left, right| left < right),
+                Kind::LessEqual => compare!(i64::le, f64::le, |left, right| left <= right),
+                Kind::Greater => compare!(i64::gt, f64::gt, |left, right| left > right),
+                Kind::GreaterEqual => compare!(i64::ge, f64::ge, |left, right| left >= right),
+                Kind::Index => {
+                    let item = match (read!(instruction.a), read!(instruction.b)) {
+                        (Value::Map(items), Value::Text(key)) => items.get_text(key),
+                        (Value::List(items), Value::Int(position)) => position
+                            .small()
+                            .and_then(|position| usize::try_from(position).ok())
+                            .and_then(|position| items.get(position)),
+                        // Lists and maps first; a text index is the fallback.
+                        (Value::Text(text), Value::Int(position)) => {
+                            let Some((charge, value)) = text_scalar_value(text, position) else {
+                                exit!()
+                            };
+                            commit!(charge);
+                            drop_operands!();
+                            finish_value!(value)
                         }
-                        _ => unreachable!("the operand was checked just above"),
-                    },
-                };
-                finish_value!(value)
-            }
-            Kind::GetField {
-                record,
-                field,
-                nested,
-            } => {
-                let Value::Record(name, fields) = read!(instruction.a) else {
-                    exit!()
-                };
-                let Some(definition) = artifact.records.get(record as usize) else {
-                    exit!()
-                };
-                let (Some(expected), Some(item)) = (
-                    definition.fields.get(field as usize),
-                    fields.get(field as usize),
-                ) else {
-                    exit!()
-                };
-                if *name != definition.name
-                    || !field_matches(item, &expected.ty, nested, &artifact.records)
-                {
-                    exit!();
+                        _ => None,
+                    };
+                    let Some(item) = item else { exit!() };
+                    commit!(cloned_value_allocation_fast(item));
+                    let value = clone_value_fast(item);
+                    drop_operands!();
+                    finish_value!(value)
                 }
-                commit!(cloned_value_allocation_fast(item));
-                let value = clone_value_fast(item);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::MakeOk | Kind::MakeErr | Kind::MakeSome => {
-                commit!(size_of::<Value>());
-                let value = match instruction.a {
-                    Src::Stack(_) => match stack.pop() {
-                        Some(value) => value,
-                        None => unreachable!("verified bytecode has an operand to wrap"),
-                    },
-                    Src::Local(slot) => clone_value_fast(&locals[slot as usize]),
-                    Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
-                };
-                let payload = Box::new(value);
-                finish_value!(match instruction.kind {
-                    Kind::MakeOk => Value::ResultOk(payload),
-                    Kind::MakeErr => Value::ResultErr(payload),
-                    _ => Value::OptionSome(payload),
-                })
-            }
-            Kind::MakeRecord { record, count } => {
-                let count = count as usize;
-                let Some(definition) = artifact.records.get(record as usize) else {
-                    exit!()
-                };
-                if count != definition.fields.len() || stack.len() < count {
-                    exit!();
+                Kind::MapHas => {
+                    let (Value::Map(items), Value::Text(key)) =
+                        (read!(instruction.a), read!(instruction.b))
+                    else {
+                        exit!()
+                    };
+                    let value = items.get_text(key).is_some();
+                    commit!(0);
+                    finish_bool!(value)
                 }
-                let record_bytes = size_of::<Vec<Value>>()
-                    .saturating_add(count.saturating_mul(size_of::<Value>()))
-                    .saturating_add(definition.name.len());
-                commit!(record_bytes);
-                let fields = stack.split_off(stack.len() - count);
-                finish_value!(Value::Record(definition.name.clone(), Shared::new(fields)))
-            }
-            Kind::JsonGet => {
-                let Some(child) = json_field(read!(instruction.a), read!(instruction.b), limits)
-                else {
-                    exit!()
-                };
-                let result = Value::ResultOk(Box::new(Value::Json(Shared::clone(child))));
-                commit!(0);
-                drop_operands!();
-                finish_value!(result)
-            }
-            Kind::JsonGetInt => {
-                let Some(field) = json_field(read!(instruction.a), read!(instruction.b), limits)
-                    .and_then(|child| json_small_int(child))
-                else {
-                    exit!()
-                };
-                commit!(0);
-                drop_operands!();
-                finish_value!(Value::ResultOk(Box::new(field)))
-            }
-            Kind::JsonGetText => {
-                let Some(text) = json_field(read!(instruction.a), read!(instruction.b), limits)
-                    .and_then(|child| json_text(child, limits))
-                else {
-                    exit!()
-                };
-                commit!(size_of::<String>().saturating_add(text.len()));
-                let text = SharedText::clone(text);
-                drop_operands!();
-                finish_value!(Value::ResultOk(Box::new(Value::Text(text))))
-            }
-            Kind::UnwrapJsonInt => {
-                let Value::ResultOk(payload) = read!(instruction.a) else {
-                    exit!()
-                };
-                let Value::Json(child) = payload.as_ref() else {
-                    exit!()
-                };
-                let Some(field) = json_small_int(child) else {
-                    exit!()
-                };
-                commit!(0);
-                drop_operands!();
-                finish_value!(Value::ResultOk(Box::new(field)))
-            }
-            Kind::UnwrapJsonText => {
-                let Value::ResultOk(payload) = read!(instruction.a) else {
-                    exit!()
-                };
-                let Value::Json(child) = payload.as_ref() else {
-                    exit!()
-                };
-                let Some(text) = json_text(child, limits) else {
-                    exit!()
-                };
-                commit!(size_of::<String>().saturating_add(text.len()));
-                let text = SharedText::clone(text);
-                drop_operands!();
-                finish_value!(Value::ResultOk(Box::new(Value::Text(text))))
-            }
-            Kind::ParseInt => {
-                let Some(parsed) = parse_short_digits(read!(instruction.a)) else {
-                    exit!()
-                };
-                commit!(0);
-                drop_operands!();
-                finish_value!(Value::ResultOk(Box::new(parsed)))
-            }
-            Kind::IndexParseInt => {
-                let (Value::List(items), Value::Int(position)) =
-                    (read!(instruction.a), read!(instruction.b))
-                else {
-                    exit!()
-                };
-                let Some(item) = position
-                    .small()
-                    .and_then(|position| usize::try_from(position).ok())
-                    .and_then(|position| items.get(position))
-                else {
-                    exit!()
-                };
-                let Some(parsed) = parse_short_digits(item) else {
-                    exit!()
-                };
-                commit!(cloned_value_allocation_fast(item));
-                drop_operands!();
-                finish_value!(Value::ResultOk(Box::new(parsed)))
-            }
-            Kind::UnwrapGetField {
-                record,
-                field,
-                nested,
-            } => {
-                let (Value::ResultOk(payload) | Value::OptionSome(payload)) = read!(instruction.a)
-                else {
-                    exit!()
-                };
-                let Value::Record(name, fields) = payload.as_ref() else {
-                    exit!()
-                };
-                let Some(definition) = artifact.records.get(record as usize) else {
-                    exit!()
-                };
-                let (Some(expected), Some(item)) = (
-                    definition.fields.get(field as usize),
-                    fields.get(field as usize),
-                ) else {
-                    exit!()
-                };
-                if *name != definition.name
-                    || !field_matches(item, &expected.ty, nested, &artifact.records)
-                {
-                    exit!();
+                Kind::MapSetLocal => {
+                    let Src::Local(slot) = instruction.a else {
+                        exit!()
+                    };
+                    if !matches!(locals[slot as usize], Value::Map(_)) {
+                        exit!();
+                    }
+                    // Out of the local so the key and value can still be read from the others.
+                    let Value::Map(mut map) =
+                        std::mem::replace(&mut locals[slot as usize], Value::Unit)
+                    else {
+                        unreachable!("the local was checked just above")
+                    };
+                    macro_rules! leave {
+                        () => {{
+                            locals[slot as usize] = Value::Map(map);
+                            exit!()
+                        }};
+                    }
+                    let existing = {
+                        let key = match read_operand(program, locals, stack, instruction.b) {
+                            Some(Value::Text(key)) if key.len() <= limits.max_text_bytes => key,
+                            _ => leave!(),
+                        };
+                        Shared::get_mut(&mut map).and_then(|entries| entries.get_text_mut(key))
+                    };
+                    let Some(existing) = existing else { leave!() };
+                    let within_limits = match read_operand(program, locals, stack, instruction.c) {
+                        Some(value) => stored_limit_error(value, limits, Span::default()).is_none(),
+                        None => false,
+                    };
+                    if !within_limits {
+                        leave!();
+                    }
+                    if fuel.remaining < u64::from(instruction.fuel) {
+                        leave!();
+                    }
+                    let mut charge = 0usize;
+                    for source in &program.charges
+                        [instruction.charges_start as usize..instruction.charges_end as usize]
+                    {
+                        let value = match *source {
+                            // The map itself charges nothing, and it is out of its local here.
+                            Src::Local(charged) if charged == slot => continue,
+                            Src::Local(charged) => &locals[charged as usize],
+                            Src::Const(index) => &program.consts[index as usize],
+                            Src::Stack(_) => unreachable!("charges only name locals and constants"),
+                        };
+                        charge = charge.saturating_add(cloned_value_allocation_fast(value));
+                    }
+                    if charge != 0 && !budget.allocate(charge) {
+                        leave!();
+                    }
+                    fuel.remaining -= u64::from(instruction.fuel);
+                    let value = match instruction.c {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(value) => value,
+                            None => unreachable!("the value was read from the stack just above"),
+                        },
+                        Src::Local(source) => clone_value_fast(&locals[source as usize]),
+                        Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                    };
+                    drop_value_fast(std::mem::replace(existing, value));
+                    // The value is already off the stack if it was there; the key may be next.
+                    let value_popped = u32::from(matches!(instruction.c, Src::Stack(_)));
+                    for _ in value_popped..instruction.pops {
+                        drop(stack.pop());
+                    }
+                    locals[slot as usize] = Value::Map(map);
+                    pc += 1;
                 }
-                commit!(cloned_value_allocation_fast(item));
-                let value = clone_value_fast(item);
-                drop_operands!();
-                finish_value!(value)
-            }
-            Kind::Host {
-                op_ip,
-                check_result,
-            } => {
-                commit!(0);
-                for source in &program.charges
-                    [instruction.charges_start as usize..instruction.charges_end as usize]
-                {
-                    stack.push(match *source {
+                Kind::MapAddLocal { unwrap } => {
+                    let Value::Text(key) = read!(instruction.b) else {
+                        exit!()
+                    };
+                    let hash = key.key_hash();
+                    if !add_to_map_entry(
+                        program,
+                        instruction,
+                        unwrap,
+                        hash,
+                        locals,
+                        stack,
+                        fuel,
+                        budget,
+                        limits,
+                    ) {
+                        exit!();
+                    }
+                    pc += 1;
+                }
+                Kind::GetFieldIs {
+                    record,
+                    field,
+                    nested,
+                    some,
+                } => {
+                    let Some(item) =
+                        record_field(read!(instruction.a), record, field, nested, artifact)
+                    else {
+                        exit!()
+                    };
+                    let value = match (item, some) {
+                        (Value::OptionSome(_), true) | (Value::ResultOk(_), false) => true,
+                        (Value::OptionNone, true) | (Value::ResultErr(_), false) => false,
+                        _ => exit!(),
+                    };
+                    // The field's copy is charged as `GetField` charges it, and never made.
+                    commit!(cloned_value_allocation_fast(item));
+                    finish_bool!(value)
+                }
+                Kind::GetFieldUnwrap {
+                    record,
+                    field,
+                    nested,
+                } => {
+                    let Some(item) =
+                        record_field(read!(instruction.a), record, field, nested, artifact)
+                    else {
+                        exit!()
+                    };
+                    let (Value::OptionSome(payload) | Value::ResultOk(payload)) = item else {
+                        exit!()
+                    };
+                    commit!(cloned_value_allocation_fast(item));
+                    let value = clone_value_fast(payload);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::NumberToText => {
+                    let Value::Int(number) = read!(instruction.a) else {
+                        exit!()
+                    };
+                    let Some(number) = number.small() else {
+                        exit!()
+                    };
+                    let (charge, value) = new_text(small_int_text(number));
+                    commit!(charge);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::Length => {
+                    let length = match read!(instruction.a) {
+                        Value::List(items) => items.len(),
+                        Value::Float64List(items) => items.len(),
+                        Value::Map(items) => items.len(),
+                        Value::Bytes(items) => items.len(),
+                        Value::Text(text) => text.char_count(),
+                        _ => exit!(),
+                    };
+                    commit!(0);
+                    drop_operands!();
+                    finish_value!(Value::Int(BigInt::from_i64(length as i64)))
+                }
+                Kind::TextTrim => {
+                    let Value::Text(text) = read!(instruction.a) else {
+                        exit!()
+                    };
+                    let Some((charge, value)) = trim_text(text) else {
+                        exit!()
+                    };
+                    commit!(charge);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::TextSplit => {
+                    let (Value::Text(text), Value::Text(delimiter)) =
+                        (read!(instruction.a), read!(instruction.b))
+                    else {
+                        exit!()
+                    };
+                    let Some((charge, value)) = split_text(text, delimiter, limits) else {
+                        exit!()
+                    };
+                    commit!(charge);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::TextSlice => {
+                    let (Value::Text(text), Value::Int(start), Value::Int(end)) = (
+                        read!(instruction.a),
+                        read!(instruction.b),
+                        read!(instruction.c),
+                    ) else {
+                        exit!()
+                    };
+                    let Some((charge, value)) = slice_text(text, start, end) else {
+                        exit!()
+                    };
+                    commit!(charge);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::TextFind => {
+                    let (Value::Text(text), Value::Text(needle), Value::Int(from)) = (
+                        read!(instruction.a),
+                        read!(instruction.b),
+                        read!(instruction.c),
+                    ) else {
+                        exit!()
+                    };
+                    let Some((charge, value)) = find_text(text, needle, from) else {
+                        exit!()
+                    };
+                    commit!(charge);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::ListPush { slot } => {
+                    let value = read!(instruction.a);
+                    if stored_limit_error(value, limits, Span::default()).is_some() {
+                        exit!();
+                    }
+                    let Value::List(items) = &locals[slot as usize] else {
+                        exit!()
+                    };
+                    let len = items.len();
+                    if len >= limits.max_collection_items {
+                        exit!();
+                    }
+                    // Pushing the list's own local clones it first, which makes the list shared.
+                    let shared =
+                        Shared::strong_count(items) > 1 || instruction.a == Src::Local(slot);
+                    let capacity = items.capacity();
+                    commit!(if shared || capacity == len {
+                        let grown = capacity.saturating_mul(2).max(len.saturating_add(1)).max(4);
+                        size_of::<Vec<Value>>()
+                            .saturating_add(grown.saturating_mul(size_of::<Value>()))
+                    } else {
+                        0
+                    });
+                    let value = match instruction.a {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(value) => value,
+                            None => unreachable!("the value was read from the stack just above"),
+                        },
+                        Src::Local(source) => clone_value_fast(&locals[source as usize]),
+                        Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                    };
+                    let Value::List(items) = &mut locals[slot as usize] else {
+                        unreachable!("the local was checked just above")
+                    };
+                    Shared::make_mut(items).push(value);
+                    pc += 1;
+                }
+                // As the stack interpreter's `ListSetLocal` does for a list held only in its local,
+                // which is updated in place and charged nothing; anything else is left to it.
+                Kind::ListSet { slot } => {
+                    if instruction.a == Src::Local(slot) || instruction.b == Src::Local(slot) {
+                        exit!();
+                    }
+                    let Value::Int(index) = read!(instruction.a) else {
+                        exit!()
+                    };
+                    let Some(index) = index.small().and_then(|index| usize::try_from(index).ok())
+                    else {
+                        exit!()
+                    };
+                    if stored_limit_error(read!(instruction.b), limits, Span::default()).is_some() {
+                        exit!();
+                    }
+                    let Value::List(items) = &locals[slot as usize] else {
+                        exit!()
+                    };
+                    if index >= items.len() || Shared::strong_count(items) != 1 {
+                        exit!();
+                    }
+                    commit!(0);
+                    let value = match instruction.b {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(value) => value,
+                            None => unreachable!("the value was read from the stack just above"),
+                        },
+                        Src::Local(source) => clone_value_fast(&locals[source as usize]),
+                        Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                    };
+                    // The index, if it was on the stack, is below the value.
+                    if matches!(instruction.a, Src::Stack(_)) {
+                        drop(stack.pop());
+                    }
+                    let Value::List(items) = &mut locals[slot as usize] else {
+                        unreachable!("the local was checked just above")
+                    };
+                    budget.record_list_set_operation();
+                    drop_value_fast(std::mem::replace(
+                        &mut Shared::make_mut(items)[index],
+                        value,
+                    ));
+                    budget.record_list_set_in_place_update();
+                    pc += 1;
+                }
+                Kind::Negate => {
+                    let value = match read!(instruction.a) {
+                        Value::Int(value) => match value.small().and_then(i64::checked_neg) {
+                            Some(value) => Value::Int(BigInt::from_i64(value)),
+                            None => exit!(),
+                        },
+                        Value::Float64(value) => match Float64::new(-value.get()) {
+                            Some(value) => Value::Float64(value),
+                            None => exit!(),
+                        },
+                        _ => exit!(),
+                    };
+                    commit!(0);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::Unwrap => {
+                    if !matches!(
+                        read!(instruction.a),
+                        Value::ResultOk(_) | Value::OptionSome(_)
+                    ) {
+                        exit!();
+                    }
+                    commit!(0);
+                    let value = match instruction.a {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(Value::ResultOk(payload) | Value::OptionSome(payload)) => *payload,
+                            _ => unreachable!("the operand was checked just above"),
+                        },
+                        source => match read!(source) {
+                            Value::ResultOk(payload) | Value::OptionSome(payload) => {
+                                clone_value_fast(payload)
+                            }
+                            _ => unreachable!("the operand was checked just above"),
+                        },
+                    };
+                    finish_value!(value)
+                }
+                Kind::GetField {
+                    record,
+                    field,
+                    nested,
+                } => {
+                    let Value::Record(name, fields) = read!(instruction.a) else {
+                        exit!()
+                    };
+                    let Some(definition) = artifact.records.get(record as usize) else {
+                        exit!()
+                    };
+                    let (Some(expected), Some(item)) = (
+                        definition.fields.get(field as usize),
+                        fields.get(field as usize),
+                    ) else {
+                        exit!()
+                    };
+                    if *name != definition.name
+                        || !field_matches(item, &expected.ty, nested, &artifact.records)
+                    {
+                        exit!();
+                    }
+                    commit!(cloned_value_allocation_fast(item));
+                    let value = clone_value_fast(item);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::MakeOk | Kind::MakeErr | Kind::MakeSome => {
+                    commit!(size_of::<Value>());
+                    let value = match instruction.a {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(value) => value,
+                            None => unreachable!("verified bytecode has an operand to wrap"),
+                        },
                         Src::Local(slot) => clone_value_fast(&locals[slot as usize]),
                         Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
-                        Src::Stack(_) => unreachable!("charges only name locals and constants"),
-                    });
+                    };
+                    let payload = Box::new(value);
+                    finish_value!(match instruction.kind {
+                        Kind::MakeOk => Value::ResultOk(payload),
+                        Kind::MakeErr => Value::ResultErr(payload),
+                        _ => Value::OptionSome(payload),
+                    })
                 }
-                let operation = &function.code[op_ip as usize];
-                host.host_op(HostOpContext {
-                    instruction: operation,
-                    function,
-                    stack: &mut *stack,
-                    locals: &mut *locals,
-                    budget,
-                    depth,
-                })?;
-                // A host operation can stop early on cancellation, leaving no result behind.
-                if budget.is_cancelled() || host.externally_cancelled() {
-                    return Ok(RegisterExit {
-                        ip: op_ip as usize + 1,
-                        poll_cancellation: true,
-                    });
+                Kind::MakeRecord { record, count } => {
+                    let count = count as usize;
+                    let Some(definition) = artifact.records.get(record as usize) else {
+                        exit!()
+                    };
+                    if count != definition.fields.len() || stack.len() < count {
+                        exit!();
+                    }
+                    let record_bytes = size_of::<Vec<Value>>()
+                        .saturating_add(count.saturating_mul(size_of::<Value>()))
+                        .saturating_add(definition.name.len());
+                    commit!(record_bytes);
+                    let fields = stack.split_off(stack.len() - count);
+                    finish_value!(Value::Record(definition.name.clone(), Shared::new(fields)))
                 }
-                if check_result {
-                    if let Some(result) = stack.last() {
-                        if let Some(error) = value_limit_error(result, limits, operation.span) {
-                            return Err(error);
+                Kind::JsonGet => {
+                    let Some(child) =
+                        json_field(read!(instruction.a), read!(instruction.b), limits)
+                    else {
+                        exit!()
+                    };
+                    let result = Value::ResultOk(Box::new(Value::Json(Shared::clone(child))));
+                    commit!(0);
+                    drop_operands!();
+                    finish_value!(result)
+                }
+                Kind::JsonGetInt => {
+                    let Some(field) =
+                        json_field(read!(instruction.a), read!(instruction.b), limits)
+                            .and_then(|child| json_small_int(child))
+                    else {
+                        exit!()
+                    };
+                    commit!(0);
+                    drop_operands!();
+                    finish_value!(Value::ResultOk(Box::new(field)))
+                }
+                Kind::JsonGetText => {
+                    let Some(text) = json_field(read!(instruction.a), read!(instruction.b), limits)
+                        .and_then(|child| json_text(child, limits))
+                    else {
+                        exit!()
+                    };
+                    commit!(size_of::<String>().saturating_add(text.len()));
+                    let text = SharedText::clone(text);
+                    drop_operands!();
+                    finish_value!(Value::ResultOk(Box::new(Value::Text(text))))
+                }
+                Kind::UnwrapJsonInt => {
+                    let Value::ResultOk(payload) = read!(instruction.a) else {
+                        exit!()
+                    };
+                    let Value::Json(child) = payload.as_ref() else {
+                        exit!()
+                    };
+                    let Some(field) = json_small_int(child) else {
+                        exit!()
+                    };
+                    commit!(0);
+                    drop_operands!();
+                    finish_value!(Value::ResultOk(Box::new(field)))
+                }
+                Kind::UnwrapJsonText => {
+                    let Value::ResultOk(payload) = read!(instruction.a) else {
+                        exit!()
+                    };
+                    let Value::Json(child) = payload.as_ref() else {
+                        exit!()
+                    };
+                    let Some(text) = json_text(child, limits) else {
+                        exit!()
+                    };
+                    commit!(size_of::<String>().saturating_add(text.len()));
+                    let text = SharedText::clone(text);
+                    drop_operands!();
+                    finish_value!(Value::ResultOk(Box::new(Value::Text(text))))
+                }
+                Kind::ParseInt => {
+                    let Some(parsed) = parse_short_digits(read!(instruction.a)) else {
+                        exit!()
+                    };
+                    commit!(0);
+                    drop_operands!();
+                    finish_value!(Value::ResultOk(Box::new(parsed)))
+                }
+                Kind::IndexParseInt => {
+                    let (Value::List(items), Value::Int(position)) =
+                        (read!(instruction.a), read!(instruction.b))
+                    else {
+                        exit!()
+                    };
+                    let Some(item) = position
+                        .small()
+                        .and_then(|position| usize::try_from(position).ok())
+                        .and_then(|position| items.get(position))
+                    else {
+                        exit!()
+                    };
+                    let Some(parsed) = parse_short_digits(item) else {
+                        exit!()
+                    };
+                    commit!(cloned_value_allocation_fast(item));
+                    drop_operands!();
+                    finish_value!(Value::ResultOk(Box::new(parsed)))
+                }
+                Kind::UnwrapGetField {
+                    record,
+                    field,
+                    nested,
+                } => {
+                    let (Value::ResultOk(payload) | Value::OptionSome(payload)) =
+                        read!(instruction.a)
+                    else {
+                        exit!()
+                    };
+                    let Value::Record(name, fields) = payload.as_ref() else {
+                        exit!()
+                    };
+                    let Some(definition) = artifact.records.get(record as usize) else {
+                        exit!()
+                    };
+                    let (Some(expected), Some(item)) = (
+                        definition.fields.get(field as usize),
+                        fields.get(field as usize),
+                    ) else {
+                        exit!()
+                    };
+                    if *name != definition.name
+                        || !field_matches(item, &expected.ty, nested, &artifact.records)
+                    {
+                        exit!();
+                    }
+                    commit!(cloned_value_allocation_fast(item));
+                    let value = clone_value_fast(item);
+                    drop_operands!();
+                    finish_value!(value)
+                }
+                Kind::Host {
+                    op_ip,
+                    check_result,
+                } => {
+                    commit!(0);
+                    for source in &program.charges
+                        [instruction.charges_start as usize..instruction.charges_end as usize]
+                    {
+                        stack.push(match *source {
+                            Src::Local(slot) => clone_value_fast(&locals[slot as usize]),
+                            Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                            Src::Stack(_) => unreachable!("charges only name locals and constants"),
+                        });
+                    }
+                    let (function, depth) = match instruction.inline {
+                        0 => (function, depth),
+                        inline => (
+                            &artifact.functions
+                                [program.inlines[inline as usize - 1].function as usize],
+                            depth.saturating_add(1),
+                        ),
+                    };
+                    let operation = &function.code[op_ip as usize];
+                    if let Err(error) = host.host_op(HostOpContext {
+                        instruction: operation,
+                        function,
+                        stack: &mut *stack,
+                        locals: &mut *locals,
+                        budget,
+                        depth,
+                    }) {
+                        raise!(error);
+                    }
+                    // A host operation can stop early on cancellation, leaving no result behind.
+                    if budget.is_cancelled() || host.externally_cancelled() {
+                        leave_ip = op_ip as usize + 1;
+                        leave_polling = true;
+                        break 'leave;
+                    }
+                    if check_result {
+                        if let Some(result) = stack.last() {
+                            if let Some(error) = value_limit_error(result, limits, operation.span) {
+                                raise!(error);
+                            }
                         }
                     }
+                    pc += 1;
                 }
-                pc += 1;
-            }
-            Kind::CallNone => {
-                if depth.saturating_add(1) >= limits.call_depth_limit {
-                    exit!();
-                }
-                commit!(0);
-                finish_value!(Value::OptionNone)
-            }
-            Kind::CallSome => {
-                if depth.saturating_add(1) >= limits.call_depth_limit
-                    || fuel.remaining < u64::from(instruction.fuel)
-                {
-                    exit!();
-                }
-                let Some(value) = stack.pop() else { exit!() };
-                let charged = budget.allocate(size_of::<Value>());
-                let wrapped = Value::OptionSome(Box::new(value));
-                let within_limits =
-                    charged && value_limit_error(&wrapped, limits, Span::default()).is_none();
-                if !within_limits {
-                    if charged {
-                        budget.refund_allocation(size_of::<Value>());
+                Kind::CallNone => {
+                    let depth = depth + usize::from(instruction.inline != 0);
+                    if depth.saturating_add(1) >= limits.call_depth_limit {
+                        exit!();
                     }
-                    let Value::OptionSome(value) = wrapped else {
-                        unreachable!("the wrapper was built just above")
-                    };
-                    stack.push(*value);
-                    exit!();
+                    commit!(0);
+                    finish_value!(Value::OptionNone)
                 }
-                fuel.remaining -= u64::from(instruction.fuel);
-                finish_value!(wrapped)
+                Kind::CallSome => {
+                    let depth = depth + usize::from(instruction.inline != 0);
+                    if depth.saturating_add(1) >= limits.call_depth_limit
+                        || fuel.remaining < u64::from(instruction.fuel)
+                    {
+                        exit!();
+                    }
+                    let Some(value) = stack.pop() else { exit!() };
+                    let charged = budget.allocate(size_of::<Value>());
+                    let wrapped = Value::OptionSome(Box::new(value));
+                    let within_limits =
+                        charged && value_limit_error(&wrapped, limits, Span::default()).is_none();
+                    if !within_limits {
+                        if charged {
+                            budget.refund_allocation(size_of::<Value>());
+                        }
+                        let Value::OptionSome(value) = wrapped else {
+                            unreachable!("the wrapper was built just above")
+                        };
+                        stack.push(*value);
+                        exit!();
+                    }
+                    fuel.remaining -= u64::from(instruction.fuel);
+                    finish_value!(wrapped)
+                }
+                Kind::InlineEnter { inline } => {
+                    let call = &program.inlines[inline as usize - 1];
+                    let arguments = call.arguments as usize;
+                    // What the stack interpreter checks before it runs a callee in place, and what
+                    // the callee's frame checks as it starts. Anything else is left to them.
+                    if !shared.nest_calls
+                        || nest >= NESTED_CALL_LIMIT
+                        || depth.saturating_add(1) >= limits.call_depth_limit
+                        || stack.len() < arguments
+                        || budget.is_cancelled()
+                        || host.externally_cancelled()
+                        || !host.starts_vm_frame_directly(call.function as usize)
+                    {
+                        exit!();
+                    }
+                    commit!(0);
+                    #[cfg(debug_assertions)]
+                    INLINE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+                    match call.after {
+                        AfterCall::Nothing => {}
+                        AfterCall::Store(slot) => release_dead_local(&mut locals[slot as usize]),
+                        AfterCall::Return => {
+                            locals[..function.local_count]
+                                .iter_mut()
+                                .for_each(release_dead_local);
+                        }
+                    }
+                    if locals.len() < program.locals as usize {
+                        locals.resize_with(program.locals as usize, || Value::Unit);
+                    }
+                    inline_base = stack.len() - arguments;
+                    let first = call.base as usize;
+                    for (local, argument) in
+                        locals[first..].iter_mut().zip(stack.drain(inline_base..))
+                    {
+                        *local = argument;
+                    }
+                    pc += 1;
+                }
+                Kind::InlineReturn => {
+                    let call = &program.inlines[instruction.inline as usize - 1];
+                    let callee = &artifact.functions[call.function as usize];
+                    if returned_value_error(
+                        read!(instruction.a),
+                        callee,
+                        &artifact.records,
+                        limits,
+                        Span::default(),
+                    )
+                    .is_some()
+                    {
+                        exit!();
+                    }
+                    commit!(0);
+                    let value = match instruction.a {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(value) => value,
+                            None => unreachable!("the value was read from the stack just above"),
+                        },
+                        // The local ends with the frame, so its value moves out.
+                        Src::Local(slot) => {
+                            std::mem::replace(&mut locals[slot as usize], Value::Unit)
+                        }
+                        Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                    };
+                    let first = call.base as usize;
+                    for local in &mut locals[first..first + call.locals as usize] {
+                        drop_value_fast(std::mem::replace(local, Value::Unit));
+                    }
+                    stack.truncate(inline_base);
+                    stack.push(value);
+                    // The caller polls cancellation when a call returns.
+                    if budget.is_cancelled() || host.externally_cancelled() {
+                        return Ok(RegisterExit {
+                            ip: call.call_ip as usize + 1,
+                            poll_cancellation: true,
+                            step: None,
+                        });
+                    }
+                    pc = call.join as usize;
+                }
+                Kind::MapSetBeforeReturn => {
+                    let Src::Local(slot) = instruction.a else {
+                        exit!()
+                    };
+                    let Value::Map(map) = &locals[slot as usize] else {
+                        exit!()
+                    };
+                    let Value::Text(key) = read!(instruction.b) else {
+                        exit!()
+                    };
+                    if key.len() > limits.max_text_bytes
+                        || stored_limit_error(read!(instruction.c), limits, Span::default())
+                            .is_some()
+                    {
+                        exit!();
+                    }
+                    // The stack interpreter releases the frame's locals that hold the map, since the
+                    // return ends them, and updates the map in place when nothing else holds it.
+                    let frame = match instruction.inline {
+                        0 => 0..locals.len(),
+                        inline => {
+                            let call = &program.inlines[inline as usize - 1];
+                            call.base as usize..(call.base + call.locals) as usize
+                        }
+                    };
+                    let holders = locals[frame.clone()]
+                        .iter()
+                        .filter(
+                            |local| matches!(local, Value::Map(held) if Shared::ptr_eq(held, map)),
+                        )
+                        .count();
+                    if Shared::strong_count(map) != holders {
+                        exit!();
+                    }
+                    let position = map.position_of_text(key);
+                    if position.is_none() && map.len() >= limits.max_collection_items {
+                        exit!();
+                    }
+                    let new_key = match position {
+                        Some(_) => None,
+                        None => Some(SharedText::clone(key)),
+                    };
+                    commit!(match &new_key {
+                        Some(key) => size_of::<(String, Value)>().saturating_add(key.len()),
+                        None => 0,
+                    });
+                    let value = match instruction.c {
+                        Src::Stack(_) => match stack.pop() {
+                            Some(value) => value,
+                            None => unreachable!("the value was read from the stack just above"),
+                        },
+                        Src::Local(source) => clone_value_fast(&locals[source as usize]),
+                        Src::Const(index) => clone_value_fast(&program.consts[index as usize]),
+                    };
+                    // The value is already off the stack if it was there; the key may be next.
+                    let value_popped = u32::from(matches!(instruction.c, Src::Stack(_)));
+                    for _ in value_popped..instruction.pops {
+                        drop(stack.pop());
+                    }
+                    let Value::Map(mut map) =
+                        std::mem::replace(&mut locals[slot as usize], Value::Unit)
+                    else {
+                        unreachable!("the local was checked just above")
+                    };
+                    for local in &mut locals[frame] {
+                        if matches!(local, Value::Map(held) if Shared::ptr_eq(held, &map)) {
+                            *local = Value::Unit;
+                        }
+                    }
+                    let entries = Shared::make_mut(&mut map);
+                    match (position, new_key) {
+                        (Some(position), _) => {
+                            drop_value_fast(std::mem::replace(
+                                entries.value_at_mut(position),
+                                value,
+                            ));
+                        }
+                        (None, Some(key)) => {
+                            entries.insert(key, value);
+                        }
+                        (None, None) => unreachable!("a key that is not held is inserted"),
+                    }
+                    finish_value!(Value::Map(map))
+                }
             }
+            continue 'run;
         }
+        if !leave_polling && instruction.recipe != NO_RECIPE {
+            program.materialize(instruction.recipe, locals, stack);
+        }
+        if instruction.inline == 0 {
+            return Ok(RegisterExit {
+                ip: leave_ip,
+                poll_cancellation: leave_polling,
+                step: None,
+            });
+        }
+        // Inside an inlined callee: its own frame takes over from here to its return.
+        let call = &program.inlines[instruction.inline as usize - 1];
+        let step = leave_inlined(
+            host,
+            call,
+            leave_ip,
+            function.code[call.call_ip as usize].span,
+            inline_base,
+            locals,
+            stack,
+            fuel,
+            budget,
+            shared,
+            pool,
+            depth,
+            nest,
+        )?;
+        if step.is_some() || budget.is_cancelled() || host.externally_cancelled() {
+            return Ok(RegisterExit {
+                ip: call.call_ip as usize + 1,
+                poll_cancellation: true,
+                step,
+            });
+        }
+        pc = call.join as usize;
+    }
+}
+
+/// As the stack interpreter's `Call` releases a local whose value is dead once the call starts.
+#[inline]
+fn release_dead_local(local: &mut Value) {
+    if matches!(
+        local,
+        Value::Map(_) | Value::List(_) | Value::Float64List(_) | Value::Text(_)
+    ) {
+        drop_value_fast(std::mem::replace(local, Value::Unit));
     }
 }
 
@@ -2283,6 +2969,49 @@ fn add_to_map_entry(
     let updated = update().is_some();
     locals[slot as usize] = Value::Map(map);
     updated
+}
+
+/// The field `GetField` would read, when the value is that record and the field has its type.
+#[inline(always)]
+fn record_field<'v>(
+    value: &'v Value,
+    record: u32,
+    field: u32,
+    nested: u32,
+    artifact: &Artifact,
+) -> Option<&'v Value> {
+    let Value::Record(name, fields) = value else {
+        return None;
+    };
+    let definition = artifact.records.get(record as usize)?;
+    let expected = definition.fields.get(field as usize)?;
+    let item = fields.get(field as usize)?;
+    (*name == definition.name && field_matches(item, &expected.ty, nested, &artifact.records))
+        .then_some(item)
+}
+
+/// An `i64` in decimal, as `int_to_text` gives it.
+#[inline(never)]
+fn small_int_text(number: i64) -> SharedText {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    let mut rest = number.unsigned_abs();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if number < 0 {
+        at -= 1;
+        digits[at] = b'-';
+    }
+    match std::str::from_utf8(&digits[at..]) {
+        Ok(text) => SharedText::from(text),
+        Err(_) => unreachable!("decimal digits and a sign are ASCII"),
+    }
 }
 
 #[inline(never)]

@@ -4719,6 +4719,18 @@ impl TextMap {
         self.get_hashed(key.key_hash(), key)
     }
 
+    /// Where the entry of `key` is, for [`Self::value_at_mut`]: good until the map next changes.
+    #[inline]
+    pub fn position_of_text(&self, key: &SharedText) -> Option<usize> {
+        self.entries.find(key.key_hash(), |entry| *entry.0 == **key)
+    }
+
+    /// The value of the entry [`Self::position_of_text`] found.
+    #[inline]
+    pub fn value_at_mut(&mut self, position: usize) -> &mut Value {
+        &mut self.entries.get_mut(position).1
+    }
+
     /// [`Self::get_mut`] for a key that is a text value.
     #[inline]
     pub fn get_text_mut(&mut self, key: &SharedText) -> Option<&mut Value> {
@@ -4976,7 +4988,8 @@ pub struct HttpErrorValue {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeResourceValue {
-    kind: String,
+    /// The kind's one text (see `kind_text`), so a copy of the handle does not copy the name.
+    kind: SharedText,
     owner: u64,
     id: u64,
 }
@@ -4984,10 +4997,25 @@ pub struct NativeResourceValue {
 impl NativeResourceValue {
     pub fn new(kind: impl Into<String>, owner: u64, id: u64) -> Self {
         Self {
-            kind: kind.into(),
+            kind: Self::kind_text(&kind.into()),
             owner,
             id,
         }
+    }
+
+    /// The one text of a kind's name. A program has a handful of kinds, each kept for the rest
+    /// of the process and never counted, so handles on any thread share it freely.
+    fn kind_text(kind: &str) -> SharedText {
+        static KINDS: std::sync::Mutex<Vec<SharedText>> = std::sync::Mutex::new(Vec::new());
+        let mut kinds = KINDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(known) = kinds.iter().find(|known| known.as_ref() as &str == kind) {
+            return SharedText::clone(known);
+        }
+        let made = SharedText::immortal(kind);
+        kinds.push(SharedText::clone(&made));
+        made
     }
     pub fn kind(&self) -> &str {
         &self.kind
