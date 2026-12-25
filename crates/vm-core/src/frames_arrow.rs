@@ -169,8 +169,15 @@ fn fill_valid(batch: &Batch<'_>, valid: &mut [bool]) -> Option<()> {
         None => valid.fill(true),
         Some(buffer) => {
             let bits = buffer.open()?;
-            for (at, slot) in valid.iter_mut().enumerate() {
-                *slot = bit(&bits, at);
+            // Eight rows to a byte; most bytes have every row present.
+            for (slots, &byte) in valid.chunks_mut(8).zip(bits.iter()) {
+                if byte == u8::MAX {
+                    slots.fill(true);
+                } else {
+                    for (at, slot) in slots.iter_mut().enumerate() {
+                        *slot = byte & (1 << at) != 0;
+                    }
+                }
             }
         }
     }
@@ -605,6 +612,21 @@ fn build(
     ok.then_some(parts)
 }
 
+/// How many texts `text_codes` remembers by their bytes.
+const RECENT: usize = 1 << 13;
+
+/// A text of under 16 bytes at `from..to` as one number, its length in the top byte.
+#[inline]
+fn short_key(data: &[u8], from: usize, to: usize) -> Option<u128> {
+    let length = to.checked_sub(from)?;
+    if length >= 16 {
+        return None;
+    }
+    let held = data.get(from..from + 16)?;
+    let word = u128::from_le_bytes(held.try_into().expect("sixteen bytes"));
+    Some((word & ((1u128 << (8 * length)) - 1)) | ((length as u128) << 120))
+}
+
 /// The codes of one chunk of rows, whose offsets into `data` are `cut`, and its dictionary;
 /// `None` for text that is wrong.
 fn text_codes(cut: &[i64], data: &[u8], codes: &mut [i64], budget: &Budget) -> Option<Dictionary> {
@@ -612,12 +634,29 @@ fn text_codes(cut: &[i64], data: &[u8], codes: &mut [i64], budget: &Budget) -> O
     // The rows' bytes are checked as one text, and each row then only for where it is cut.
     let first = cut[0] as usize;
     let whole = std::str::from_utf8(&data[first..cut[codes.len()] as usize]).ok()?;
+    // A short text seen lately is found by its bytes, without hashing it as a text. Equal bytes
+    // of a whole text met before are a whole text here too.
+    let mut recent = vec![(u128::MAX, 0i64); RECENT];
     for (row, slot) in codes.iter_mut().enumerate() {
         if row % 4096 == 0 && budget.is_cancelled() {
             return None;
         }
-        let piece = whole.get(cut[row] as usize - first..cut[row + 1] as usize - first)?;
-        *slot = dictionary.code(piece);
+        let (from, to) = (cut[row] as usize, cut[row + 1] as usize);
+        let key = short_key(data, from, to);
+        let at = key.map(|key| {
+            let folded = (key as u64) ^ ((key >> 64) as u64);
+            (folded.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - 13)) as usize
+        });
+        if let (Some(key), Some(at)) = (key, at) {
+            if recent[at].0 == key {
+                *slot = recent[at].1;
+                continue;
+            }
+        }
+        *slot = dictionary.code(whole.get(from - first..to - first)?);
+        if let (Some(key), Some(at)) = (key, at) {
+            recent[at] = (key, *slot);
+        }
     }
     Some(dictionary)
 }
@@ -827,5 +866,43 @@ mod tests {
         let plan = plan(2, (0, 16), (0, 0), -1);
         assert_eq!(built(body([1.0, f64::NAN]), &plan, FLOAT64), Some(2));
         assert_eq!(built(body([1.0, f64::INFINITY]), &plan, FLOAT64), None);
+    }
+
+    /// Short texts that differ only in length, in a NUL or past the eighth byte get codes of
+    /// their own, in order of first appearance.
+    #[test]
+    fn short_texts_have_codes_of_their_own() {
+        let words = [
+            "",
+            "a",
+            "a\0",
+            "abcdefgh",
+            "abcdefghi",
+            "abcdefghj",
+            "é",
+            "a",
+            "",
+            "abcdefghijklmno",
+            "abcdefghijklmnop",
+            "abcdefghijklmno",
+            "abcdefgh",
+        ];
+        let mut data = Vec::new();
+        let mut cut = vec![0i64];
+        for word in words {
+            data.extend_from_slice(word.as_bytes());
+            cut.push(data.len() as i64);
+        }
+        data.resize(data.len() + 32, b'x');
+        let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
+        let mut codes = vec![0; words.len()];
+        let dictionary = text_codes(&cut, &data, &mut codes, &budget).expect("codes");
+        for (word, &code) in words.iter().zip(&codes) {
+            assert_eq!(dictionary.text(code as usize), *word);
+        }
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 1, 0, 7, 8, 7, 3]);
+        // A row cut inside a character is wrong even when its bytes are all there.
+        let mut split = vec![0; 2];
+        assert!(text_codes(&[0, 1, 2], "é".as_bytes(), &mut split, &budget).is_none());
     }
 }
