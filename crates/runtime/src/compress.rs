@@ -31,7 +31,7 @@ fn int(value: u64) -> Value {
 }
 
 fn ok(value: Value) -> Value {
-    Value::ResultOk(value)
+    Value::ResultOk(Box::new(value))
 }
 
 /// A sibling path for a file being written, renamed over the destination on success so a refused

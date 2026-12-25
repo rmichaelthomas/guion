@@ -2988,14 +2988,14 @@ impl NativeListArena {
 
     pub(crate) fn encode_native_value(&mut self, value: Value) -> Option<i64> {
         match value {
-            Value::OkOf(value) => {
-                self.store_tagged_value(NATIVE_TAGGED_RESULT_OK, Some(value.into_value()))
+            Value::ResultOk(value) => {
+                self.store_tagged_value(NATIVE_TAGGED_RESULT_OK, Some(*value))
             }
-            Value::ErrOf(value) => {
-                self.store_tagged_value(NATIVE_TAGGED_RESULT_ERR, Some(value.into_value()))
+            Value::ResultErr(value) => {
+                self.store_tagged_value(NATIVE_TAGGED_RESULT_ERR, Some(*value))
             }
-            Value::SomeOf(value) => {
-                self.store_tagged_value(NATIVE_TAGGED_OPTION_SOME, Some(value.into_value()))
+            Value::OptionSome(value) => {
+                self.store_tagged_value(NATIVE_TAGGED_OPTION_SOME, Some(*value))
             }
             Value::OptionNone => self.store_tagged_value(NATIVE_TAGGED_OPTION_NONE, None),
             Value::Record(name, fields) => {
@@ -3387,7 +3387,7 @@ impl NativeListArena {
                 for value in items.into_owned() {
                     let fits = match item {
                         Type::Record(_) => matches!(value, Value::Record(_, _)),
-                        _ => matches!(value, Value::OkOf(_) | Value::ErrOf(_)),
+                        _ => matches!(value, Value::ResultOk(_) | Value::ResultErr(_)),
                     };
                     if !fits {
                         return None;
@@ -3664,8 +3664,8 @@ impl NativeListArena {
             // Options and results (of anything, lists included: machine code adopts a list
             // payload when it unwraps one) and records are encoded as the interpreter's own call
             // into machine code encodes them; the other kinds the arena holds as values.
-            (Type::Option(_), Value::OptionNone | Value::SomeOf(_))
-            | (Type::Result(_, _), Value::OkOf(_) | Value::ErrOf(_)) => {
+            (Type::Option(_), Value::OptionNone | Value::OptionSome(_))
+            | (Type::Result(_, _), Value::ResultOk(_) | Value::ResultErr(_)) => {
                 self.encode_native_value(value.clone())
             }
             (Type::Record(name), Value::Record(value_name, _)) if name == value_name => {
@@ -4005,7 +4005,7 @@ impl NativeListArena {
         for value in items.iter() {
             let fits = match item {
                 Type::Record(_) => matches!(value, Value::Record(_, _)),
-                _ => matches!(value, Value::OkOf(_) | Value::ErrOf(_)),
+                _ => matches!(value, Value::ResultOk(_) | Value::ResultErr(_)),
             };
             if !fits {
                 return None;
@@ -4194,9 +4194,9 @@ impl NativeListArena {
             _ => return None,
         };
         match kind {
-            NATIVE_TAGGED_RESULT_OK => Some(Value::ResultOk(payload)),
-            NATIVE_TAGGED_RESULT_ERR => Some(Value::ResultErr(payload)),
-            NATIVE_TAGGED_OPTION_SOME => Some(Value::OptionSome(payload)),
+            NATIVE_TAGGED_RESULT_OK => Some(Value::ResultOk(Box::new(payload))),
+            NATIVE_TAGGED_RESULT_ERR => Some(Value::ResultErr(Box::new(payload))),
+            NATIVE_TAGGED_OPTION_SOME => Some(Value::OptionSome(Box::new(payload))),
             _ => None,
         }
     }
@@ -4222,8 +4222,8 @@ impl NativeListArena {
                 };
                 let payload = self.materialize_tagged_payload(payload_tag, payload, inner)?;
                 match kind {
-                    NATIVE_TAGGED_RESULT_OK => Some(Value::ResultOk(payload)),
-                    NATIVE_TAGGED_RESULT_ERR => Some(Value::ResultErr(payload)),
+                    NATIVE_TAGGED_RESULT_OK => Some(Value::ResultOk(Box::new(payload))),
+                    NATIVE_TAGGED_RESULT_ERR => Some(Value::ResultErr(Box::new(payload))),
                     _ => None,
                 }
             }
@@ -4233,7 +4233,7 @@ impl NativeListArena {
                     return Some(Value::OptionNone);
                 }
                 let payload = self.materialize_tagged_payload(payload_tag, payload, inner)?;
-                (kind == NATIVE_TAGGED_OPTION_SOME).then(|| Value::OptionSome(payload))
+                (kind == NATIVE_TAGGED_OPTION_SOME).then(|| Value::OptionSome(Box::new(payload)))
             }
             Type::List(item) if matches!(&**item, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) =>
             {
@@ -6276,9 +6276,9 @@ impl NativeListArena {
                     Ok(handle) => {
                         instance.finish_effect(effect, EffectOutcome::Returned);
                         let (owner, id) = handle.parts();
-                        Value::ResultOk(Value::NativeResource(Shared::new(
+                        Value::ResultOk(Box::new(Value::NativeResource(Shared::new(
                             NativeResourceValue::new("FileReader", owner, id),
-                        )))
+                        ))))
                     }
                     Err(error) => {
                         instance.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -6326,7 +6326,7 @@ impl NativeListArena {
                 self.ensure_tagged_capacity_for(1)?;
                 let instance = unsafe { runtime.instance.as_mut()? };
                 let result = match instance.readers.close(handle) {
-                    Ok(()) => Value::ResultOk(Value::Unit),
+                    Ok(()) => Value::ResultOk(Box::new(Value::Unit)),
                     Err(error) => {
                         let error = reader_runtime_error(
                             error.kind,
@@ -6387,10 +6387,10 @@ impl NativeListArena {
                 }
                 let parsed = stdlib_data::parse_timestamp(text);
                 let result = match parsed {
-                    Ok(microseconds) => Value::ResultOk(Value::Record(
+                    Ok(microseconds) => Value::ResultOk(Box::new(Value::Record(
                         "Instant".into(),
                         Shared::new(vec![Value::Int(BigInt::from_i64(microseconds))]),
-                    )),
+                    ))),
                     Err(error) => file_error_result(RuntimeError::new(
                         error.code,
                         error.message,
@@ -6942,14 +6942,16 @@ impl NativeListArena {
             .readers
             .next_line(handle);
         let result = match line {
-            Ok(Some(line)) => Value::ResultOk(Value::OptionSome(Value::Record(
-                source_line_record_name(),
-                Shared::new(vec![
-                    Value::Int(BigInt::from_usize(line.number)),
-                    Value::Text(line.text),
-                ]),
-            ))),
-            Ok(None) => Value::ResultOk(Value::OptionNone),
+            Ok(Some(line)) => {
+                Value::ResultOk(Box::new(Value::OptionSome(Box::new(Value::Record(
+                    source_line_record_name(),
+                    Shared::new(vec![
+                        Value::Int(BigInt::from_usize(line.number)),
+                        Value::Text(line.text),
+                    ]),
+                )))))
+            }
+            Ok(None) => Value::ResultOk(Box::new(Value::OptionNone)),
             Err(error) => file_error_result(reader_runtime_error(
                 error.kind,
                 error.message,

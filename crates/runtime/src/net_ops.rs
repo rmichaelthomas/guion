@@ -320,11 +320,11 @@ pub(crate) fn run(
         }
     };
     Ok(match outcome {
-        Ok(value) => Value::ResultOk(value),
-        Err(failure) => Value::ResultErr(Value::List(Shared::new(vec![
+        Ok(value) => Value::ResultOk(Box::new(value)),
+        Err(failure) => Value::ResultErr(Box::new(Value::List(Shared::new(vec![
             text(failure.code),
             text(&failure.message),
-        ]))),
+        ])))),
     })
 }
 
@@ -841,11 +841,11 @@ pub(crate) fn run_tls(
         }
     };
     Ok(match outcome {
-        Ok(value) => Value::ResultOk(value),
-        Err(failure) => Value::ResultErr(Value::List(Shared::new(vec![
+        Ok(value) => Value::ResultOk(Box::new(value)),
+        Err(failure) => Value::ResultErr(Box::new(Value::List(Shared::new(vec![
             text(failure.code),
             text(&failure.message),
-        ]))),
+        ])))),
     })
 }
 

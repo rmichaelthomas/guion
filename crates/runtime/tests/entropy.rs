@@ -103,7 +103,7 @@ fn int(value: i64) -> Value {
 
 fn bytes_of(value: Value) -> Vec<u8> {
     match value {
-        Value::OkOf(inner) => match inner.into_value() {
+        Value::ResultOk(inner) => match *inner {
             Value::Bytes(bytes) => bytes.to_vec(),
             other => panic!("expected Bytes, got {other:?}"),
         },
@@ -113,7 +113,7 @@ fn bytes_of(value: Value) -> Vec<u8> {
 
 fn text_of(value: Value) -> String {
     match value {
-        Value::OkOf(inner) => match inner.into_value() {
+        Value::ResultOk(inner) => match *inner {
             Value::Text(text) => text.as_ref().to_owned(),
             other => panic!("expected Text, got {other:?}"),
         },
@@ -124,7 +124,7 @@ fn text_of(value: Value) -> String {
 /// The code of an `Err(StdError)` result.
 fn error_code(value: Value) -> String {
     match value {
-        Value::ErrOf(inner) => match inner.into_value() {
+        Value::ResultErr(inner) => match *inner {
             Value::Record(name, fields) => {
                 assert_eq!(&*name, "StdError");
                 match &fields[0] {
@@ -163,11 +163,11 @@ fn output_is_not_the_deterministic_generator_stream() {
     let mut vm = instance(HostPolicy::default());
     let drawn = bytes_of(draw(&mut vm, 32));
     for seed in [0, 1, 42] {
-        let seeded = bytes_of(Value::ResultOk(call(
+        let seeded = bytes_of(Value::ResultOk(Box::new(call(
             &mut vm,
             "seeded_bytes",
             vec![int(seed)],
-        )));
+        ))));
         assert_ne!(drawn, seeded, "matched the random_new({seed}) stream");
     }
 }
@@ -258,11 +258,11 @@ fn a_pinned_source_makes_a_session_token_a_known_value_that_verifies() {
     let policy = HostPolicy::default().with_entropy_source(EntropySource::fixed(pinned.clone()));
     let mut vm = instance(policy);
     let key = b"server-secret".to_vec();
-    let token = text_of(Value::ResultOk(call(
+    let token = text_of(Value::ResultOk(Box::new(call(
         &mut vm,
         "session_token",
         vec![Value::Bytes(guion_model::Shared::new(key.clone()))],
-    )));
+    ))));
     let nonce: String = pinned.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(
         nonce,

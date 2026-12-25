@@ -101,9 +101,9 @@ pub(crate) fn encode_value(value: &Value) -> Result<Json, String> {
         }
         Value::Unit => json!({"unit": true}),
         Value::OptionNone => json!({"none": true}),
-        Value::SomeOf(inner) => json!({"some": encode_value(&inner.get())?}),
-        Value::OkOf(inner) => json!({"ok": encode_value(&inner.get())?}),
-        Value::ErrOf(inner) => json!({"err": encode_value(&inner.get())?}),
+        Value::OptionSome(inner) => json!({"some": encode_value(inner)?}),
+        Value::ResultOk(inner) => json!({"ok": encode_value(inner)?}),
+        Value::ResultErr(inner) => json!({"err": encode_value(inner)?}),
         Value::List(items) => {
             json!({"list": items.iter().map(encode_value).collect::<Result<Vec<_>, _>>()?})
         }
@@ -180,9 +180,9 @@ pub(crate) fn decode_value(value: &Json) -> Result<Value, String> {
         }
         "unit" => Value::Unit,
         "none" => Value::OptionNone,
-        "some" => Value::OptionSome(decode_value(body)?),
-        "ok" => Value::ResultOk(decode_value(body)?),
-        "err" => Value::ResultErr(decode_value(body)?),
+        "some" => Value::OptionSome(Box::new(decode_value(body)?)),
+        "ok" => Value::ResultOk(Box::new(decode_value(body)?)),
+        "err" => Value::ResultErr(Box::new(decode_value(body)?)),
         "list" => Value::from_list_items(decode_list(body)?),
         "record" => {
             let fields = object.get("fields").ok_or_else(bad)?;
@@ -265,7 +265,7 @@ fn scrub_credentials(value: &Value) -> Value {
             name.clone(),
             Shared::new(fields.iter().map(scrub_credentials).collect()),
         ),
-        Value::SomeOf(inner) => Value::OptionSome(scrub_credentials(&inner.get())),
+        Value::OptionSome(inner) => Value::OptionSome(Box::new(scrub_credentials(inner))),
         other => other.clone(),
     }
 }

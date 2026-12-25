@@ -535,14 +535,11 @@ fn value_type(value: &Value) -> Option<Type> {
             Type::Map(Box::new(item_type))
         }
         Value::OptionNone => return None,
-        Value::SomeOf(value) => Type::Option(Box::new(value_type(&value.get())?)),
-        Value::OkOf(value) => Type::Result(
-            Box::new(value_type(&value.get())?),
-            Box::new(Type::TaskError),
-        ),
-        Value::ErrOf(value) => {
-            Type::Result(Box::new(Type::Unit), Box::new(value_type(&value.get())?))
+        Value::OptionSome(value) => Type::Option(Box::new(value_type(value)?)),
+        Value::ResultOk(value) => {
+            Type::Result(Box::new(value_type(value)?), Box::new(Type::TaskError))
         }
+        Value::ResultErr(value) => Type::Result(Box::new(Type::Unit), Box::new(value_type(value)?)),
         Value::TaskError(_) => Type::TaskError,
         Value::Json(_) => Type::Json,
         Value::JsonError(_) => Type::JsonError,

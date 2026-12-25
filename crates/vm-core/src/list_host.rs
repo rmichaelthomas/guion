@@ -205,7 +205,9 @@ pub fn apply_list_function(
             match function {
                 ListFunction::Contains => Ok(Value::Bool((0..length).any(matches))),
                 ListFunction::IndexOf => Ok(match (0..length).find(|index| matches(*index)) {
-                    Some(index) => Value::OptionSome(Value::Int(BigInt::from_usize(index))),
+                    Some(index) => {
+                        Value::OptionSome(Box::new(Value::Int(BigInt::from_usize(index))))
+                    }
                     None => Value::OptionNone,
                 }),
                 _ => Ok(Value::Int(BigInt::from_usize(
@@ -322,7 +324,7 @@ pub fn apply_list_function(
                             best = *item;
                         }
                     }
-                    Ok(Value::OptionSome(Value::Float64(best)))
+                    Ok(Value::OptionSome(Box::new(Value::Float64(best))))
                 }
                 Value::List(items) => {
                     let mut iterator = items.iter();
@@ -340,7 +342,7 @@ pub fn apply_list_function(
                             best = item.clone();
                         }
                     }
-                    Ok(Value::OptionSome(Value::Int(best)))
+                    Ok(Value::OptionSome(Box::new(Value::Int(best))))
                 }
                 _ => Err(type_error(function, span)),
             }

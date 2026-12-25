@@ -102,10 +102,10 @@ fn http_is_denied_by_default_with_a_typed_result() {
         .unwrap();
 
     let response = instance.invoke("response", vec![]).unwrap();
-    let Value::ErrOf(error) = response else {
+    let Value::ResultErr(error) = response else {
         panic!("expected typed network error");
     };
-    let Value::HttpError(error) = error.into_value() else {
+    let Value::HttpError(error) = *error else {
         panic!("expected HttpError payload");
     };
     assert_eq!(error.code, "R_NETWORK_DENIED");
@@ -130,7 +130,7 @@ fn allowed_http_get_runs_through_a_serialized_artifact() {
 
     assert_eq!(
         instance.invoke("response", vec![]).unwrap(),
-        Value::ResultOk(Value::Text("hello".into()))
+        Value::ResultOk(Box::new(Value::Text("hello".into())))
     );
     assert_eq!(
         instance.invoke("main", vec![]).unwrap(),
@@ -206,7 +206,7 @@ fn http_get_returns_typed_status_and_body_limit_errors() {
             HostPolicy::default().with_network_hosts(["127.0.0.1"], Duration::from_secs(2), cap);
         let mut instance = Runtime::new().load(artifact, policy).unwrap();
         let error = instance.invoke("response", vec![]).unwrap();
-        assert!(matches!(error, Value::ErrOf(_)));
+        assert!(matches!(error, Value::ResultErr(_)));
         assert!(format!("{error:?}").contains(expected_code));
     }
 }
@@ -257,10 +257,10 @@ fn main() -> Int:
             ],
         )
         .unwrap();
-    let Value::OkOf(response) = response else {
+    let Value::ResultOk(response) = response else {
         panic!("expected a successful HTTP response");
     };
-    let Value::Json(response) = response.into_value() else {
+    let Value::Json(response) = *response else {
         panic!("expected a JSON response envelope");
     };
     let response = response.to_value();
@@ -308,7 +308,7 @@ fn main() -> Int:
         .invoke("send", vec![Value::Text(url.into())])
         .unwrap();
     assert!(started.recv_timeout(Duration::from_secs(1)).is_ok());
-    assert!(matches!(response, Value::ErrOf(_)));
+    assert!(matches!(response, Value::ResultErr(_)));
     assert!(format!("{response:?}").contains("R_HTTP_TIMEOUT"));
     assert!(started_at.elapsed() < Duration::from_millis(150));
     server.join().unwrap();
@@ -335,7 +335,7 @@ fn main() -> Int:
         .invoke("send", vec![Value::Text(url.into())])
         .unwrap();
     assert!(started.recv_timeout(Duration::from_secs(1)).is_ok());
-    assert!(matches!(response, Value::ErrOf(_)));
+    assert!(matches!(response, Value::ResultErr(_)));
     assert!(format!("{response:?}").contains("R_HTTP_TIMEOUT"));
     assert!(started_at.elapsed() < Duration::from_millis(150));
     server.join().unwrap();
@@ -390,10 +390,10 @@ fn byte_http_preserves_binary_request_and_response_bodies() {
             ],
         )
         .unwrap();
-    let Value::OkOf(response) = result else {
+    let Value::ResultOk(response) = result else {
         panic!("expected successful byte response: {result:?}");
     };
-    let Value::Record(name, fields) = response.into_value() else {
+    let Value::Record(name, fields) = *response else {
         panic!("expected HttpResponse record");
     };
     assert_eq!(name, "HttpResponse");
@@ -588,10 +588,10 @@ fn parallel_worker_failure_cancels_in_flight_http_sibling_and_closes_socket() {
         HostPolicy::default().with_network_hosts(["127.0.0.1"], Duration::from_secs(3), 1024);
     let mut instance = Runtime::new().load(artifact, policy).unwrap();
 
-    let Value::ErrOf(error) = instance.invoke("fetch_all", vec![]).unwrap() else {
+    let Value::ResultErr(error) = instance.invoke("fetch_all", vec![]).unwrap() else {
         panic!("the failing HTTP worker must return a TaskError");
     };
-    let Value::TaskError(error) = error.into_value() else {
+    let Value::TaskError(error) = *error else {
         panic!("parallel_map Err contains a TaskError");
     };
     // The failing item is the lower one: only items after a failure are stopped, as the items
@@ -703,19 +703,17 @@ fn http_response_text_decodes_utf8_and_preserves_non_2xx_response() {
     let response = instance
         .invoke("request", vec![Value::Text(url.into())])
         .unwrap();
-    let Value::OkOf(response) = response else {
+    let Value::ResultOk(response) = response else {
         panic!("non-2xx HTTP status remains a response value: {response:?}");
     };
-    let Value::Record(name, fields) = &*response.get() else {
+    let Value::Record(name, fields) = response.as_ref() else {
         panic!("expected HttpResponse record");
     };
     assert_eq!(name, "HttpResponse");
     assert_eq!(fields[0], Value::Int(BigInt::from_i64(418)));
     assert_eq!(
-        instance
-            .invoke("decode", vec![response.into_value()])
-            .unwrap(),
-        Value::ResultOk(Value::Text("hello".into()))
+        instance.invoke("decode", vec![*response]).unwrap(),
+        Value::ResultOk(Box::new(Value::Text("hello".into())))
     );
 }
 
@@ -730,10 +728,10 @@ fn http_response_text_returns_recoverable_error_for_invalid_utf8() {
     let result = instance
         .invoke("decode", vec![http_response_value(200, &[b'a', 0xff])])
         .unwrap();
-    let Value::ErrOf(error) = result else {
+    let Value::ResultErr(error) = result else {
         panic!("invalid UTF-8 must return a recoverable error: {result:?}");
     };
-    let Value::HttpError(error) = error.into_value() else {
+    let Value::HttpError(error) = *error else {
         panic!("invalid UTF-8 must return HttpError");
     };
     assert_eq!(error.code, "R_HTTP_ENCODING");
@@ -753,10 +751,10 @@ fn http_response_text_observes_configured_text_limit() {
     let result = instance
         .invoke("decode", vec![http_response_value(200, b"ok")])
         .unwrap();
-    let Value::ErrOf(error) = result else {
+    let Value::ResultErr(error) = result else {
         panic!("text-size limit must return a recoverable error: {result:?}");
     };
-    let Value::HttpError(error) = error.into_value() else {
+    let Value::HttpError(error) = *error else {
         panic!("text-size limit must return HttpError");
     };
     assert_eq!(error.code, "R_HTTP_LIMIT");
@@ -778,9 +776,9 @@ fn http_response_json_parses_valid_json_body() {
         .unwrap();
     assert_eq!(
         result,
-        Value::ResultOk(Value::Json(SharedJson::from_value(
+        Value::ResultOk(Box::new(Value::Json(SharedJson::from_value(
             guion_json::json!({"ok": true, "count": 42}),
-        )))
+        ))))
     );
     let profile = instance.runtime_profile().expect("profile is enabled");
     assert_eq!(
@@ -805,10 +803,10 @@ fn http_response_json_maps_http_decode_error_to_std_error() {
     let result = instance
         .invoke("parse_response", vec![http_response_value(200, &[0xff])])
         .unwrap();
-    let Value::ErrOf(error) = result else {
+    let Value::ResultErr(error) = result else {
         panic!("invalid response encoding must be a recoverable error: {result:?}");
     };
-    let Value::Record(name, fields) = error.into_value() else {
+    let Value::Record(name, fields) = *error else {
         panic!("JSON response errors are normalized to StdError");
     };
     assert_eq!(name, "StdError");
@@ -829,10 +827,10 @@ fn http_response_json_returns_recoverable_error_for_malformed_json() {
     let result = instance
         .invoke("parse_response", vec![http_response_value(200, b"{")])
         .unwrap();
-    let Value::ErrOf(error) = result else {
+    let Value::ResultErr(error) = result else {
         panic!("malformed JSON must return a recoverable error: {result:?}");
     };
-    let Value::Record(name, fields) = error.into_value() else {
+    let Value::Record(name, fields) = *error else {
         panic!("JSON response errors are normalized to StdError");
     };
     assert_eq!(name, "StdError");
@@ -860,10 +858,10 @@ fn http_response_json_preserves_duplicate_key_errors() {
             vec![http_response_value(200, br#"{"ok":1,"ok":2}"#)],
         )
         .unwrap();
-    let Value::ErrOf(error) = result else {
+    let Value::ResultErr(error) = result else {
         panic!("duplicate JSON object keys must remain errors: {result:?}");
     };
-    let Value::Record(name, fields) = error.into_value() else {
+    let Value::Record(name, fields) = *error else {
         panic!("JSON response errors are normalized to StdError");
     };
     assert_eq!(name, "StdError");
@@ -890,10 +888,10 @@ fn http_response_json_observes_configured_text_limit() {
             vec![http_response_value(200, &oversized_body)],
         )
         .unwrap();
-    let Value::ErrOf(error) = result else {
+    let Value::ResultErr(error) = result else {
         panic!("HTTP JSON body over the text ceiling must return a typed error");
     };
-    let Value::Record(name, fields) = error.into_value() else {
+    let Value::Record(name, fields) = *error else {
         panic!("HTTP JSON response errors are normalized to StdError");
     };
     assert_eq!(name, "StdError");
@@ -947,7 +945,7 @@ fn http_get_decodes_a_zstd_response_the_server_sent_unasked() {
     let url = serve_raw_once(zstd_response(&ZSTD_HELLO));
     assert_eq!(
         fetch_text_with_cap(&url, 64),
-        Value::ResultOk(Value::Text("hello".into()))
+        Value::ResultOk(Box::new(Value::Text("hello".into())))
     );
 }
 
@@ -984,7 +982,7 @@ fn a_zstd_frame_with_a_correct_content_checksum_decodes() {
     ])));
     assert_eq!(
         fetch_text_with_cap(&url, 64),
-        Value::ResultOk(Value::Text("hello".into()))
+        Value::ResultOk(Box::new(Value::Text("hello".into())))
     );
 }
 
@@ -1009,7 +1007,7 @@ fn a_zstd_body_of_several_frames_decodes_every_frame() {
     let url = serve_raw_once(zstd_response(&body));
     assert_eq!(
         fetch_text_with_cap(&url, 64),
-        Value::ResultOk(Value::Text("hellohello".into()))
+        Value::ResultOk(Box::new(Value::Text("hellohello".into())))
     );
 }
 
@@ -1024,7 +1022,7 @@ fn the_response_limit_covers_all_zstd_frames_together() {
     let url = serve_raw_once(zstd_response(&body));
     assert_eq!(
         fetch_text_with_cap(&url, 200),
-        Value::ResultOk(Value::Text("a".repeat(200).as_str().into()))
+        Value::ResultOk(Box::new(Value::Text("a".repeat(200).as_str().into())))
     );
     let url = serve_raw_once(zstd_response(&body));
     let error = fetch_text_with_cap(&url, 199);
@@ -1076,7 +1074,7 @@ fn fetch_encoded(encoding: &str, body: &[u8], cap: usize) -> Value {
 fn assert_text(value: Value, expected: &str) {
     assert_eq!(
         value,
-        Value::ResultOk(Value::Text(expected.into())),
+        Value::ResultOk(Box::new(Value::Text(expected.into()))),
         "{expected:?}"
     );
 }
@@ -1352,10 +1350,10 @@ fn fetch_envelope(response: Vec<u8>) -> guion_json::Value {
     let policy =
         HostPolicy::default().with_network_hosts(["127.0.0.1"], Duration::from_secs(2), 1024);
     let mut instance = Runtime::new().load(artifact, policy).unwrap();
-    let Value::OkOf(response) = instance.invoke("response", vec![]).unwrap() else {
+    let Value::ResultOk(response) = instance.invoke("response", vec![]).unwrap() else {
         panic!("expected a successful HTTP response");
     };
-    let Value::Json(response) = response.into_value() else {
+    let Value::Json(response) = *response else {
         panic!("expected a JSON response envelope");
     };
     response.to_value()

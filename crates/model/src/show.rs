@@ -313,13 +313,13 @@ fn inspect(out: &mut Short, value: &Value, records: &[RecordDefinition]) -> std:
             }
             out.write_str("}")
         }
-        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
             out.write_str(match value {
-                Value::SomeOf(_) => "Some(",
-                Value::OkOf(_) => "Ok(",
+                Value::OptionSome(_) => "Some(",
+                Value::ResultOk(_) => "Ok(",
                 _ => "Err(",
             })?;
-            inspect(out, &inner.get(), records)?;
+            inspect(out, inner, records)?;
             out.write_str(")")
         }
         Value::Record(name, fields) if crate::is_set_name(name) => {

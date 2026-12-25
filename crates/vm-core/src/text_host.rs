@@ -61,11 +61,11 @@ fn radix_of(value: Value, span: guion_model::Span) -> Result<u32, RuntimeError> 
 }
 
 fn parse_failure(message: &str, span: guion_model::Span) -> Value {
-    Value::ResultErr(Value::FileError(Box::new(FileErrorValue {
+    Value::ResultErr(Box::new(Value::FileError(Box::new(FileErrorValue {
         code: "E_INT_PARSE".to_owned(),
         message: message.to_owned(),
         trace: vec![span],
-    })))
+    }))))
 }
 
 /// Runs `IntToTextRadix` or `TextParseIntRadix` on the frame in `context`. `Ok(false)` means the
@@ -150,6 +150,8 @@ pub fn run_radix_instruction(
             span,
         ));
     }
-    context.stack.push(Value::ResultOk(Value::Int(result)));
+    context
+        .stack
+        .push(Value::ResultOk(Box::new(Value::Int(result))));
     Ok(true)
 }

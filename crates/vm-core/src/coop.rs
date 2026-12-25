@@ -202,8 +202,8 @@ fn holds_function(value: &Value) -> bool {
         Value::Function(_) | Value::Closure(..) => true,
         Value::Record(_, fields) => fields.iter().any(holds_function),
         Value::List(items) => items.first().is_some_and(holds_function),
-        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
-            holds_function(&inner.get())
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            holds_function(inner)
         }
         Value::Map(map) => map.iter_unordered().any(|(_, item)| holds_function(item)),
         _ => false,
@@ -217,8 +217,8 @@ fn cannot_cross_threads(value: &Value) -> bool {
             fields.iter().any(cannot_cross_threads)
         }
         Value::List(items) => items.first().is_some_and(cannot_cross_threads),
-        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
-            cannot_cross_threads(&inner.get())
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            cannot_cross_threads(inner)
         }
         _ => false,
     }
@@ -608,14 +608,14 @@ impl PortableHost {
             });
         }
         Ok(match &self.coop.tasks[index].outcome {
-            Some(Outcome::Value(value)) => Value::ResultOk(value.clone()),
+            Some(Outcome::Value(value)) => Value::ResultOk(Box::new(value.clone())),
             Some(Outcome::Fault(error)) => {
-                Value::ResultErr(Value::TaskError(Box::new(TaskErrorValue {
+                Value::ResultErr(Box::new(Value::TaskError(Box::new(TaskErrorValue {
                     index: error.index.clone(),
                     code: error.code.clone(),
                     message: error.message.clone(),
                     trace: error.trace.clone(),
-                })))
+                }))))
             }
             None => unreachable!("settled above"),
         })
@@ -636,7 +636,7 @@ impl PortableHost {
             span,
         )));
         self.coop.epoch += 1;
-        Value::ResultErr(Value::TaskError(Box::new(error)))
+        Value::ResultErr(Box::new(Value::TaskError(Box::new(error))))
     }
 
     /// The cooperative operations; `Ok(false)` when `context.instruction` is not one of them.
@@ -851,18 +851,15 @@ impl PortableHost {
                     context.stack.truncate(len - 2);
                     context
                         .stack
-                        .push(Value::ResultErr(Value::TaskError(Box::new(fault(
-                            0,
-                            "R_CHANNEL_CLOSED",
-                            "the channel was closed",
-                            span,
+                        .push(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                            fault(0, "R_CHANNEL_CLOSED", "the channel was closed", span),
                         )))));
                 } else if channel.queue.len() < channel.capacity {
                     let value = context.stack.pop().expect("checked");
                     context.stack.pop();
                     channel.queue.push_back(value);
                     self.coop.epoch += 1;
-                    context.stack.push(Value::ResultOk(Value::Unit));
+                    context.stack.push(Value::ResultOk(Box::new(Value::Unit)));
                 } else {
                     self.coop_block()?;
                 }
@@ -879,7 +876,7 @@ impl PortableHost {
                 let channel = &mut self.coop.channels[index];
                 if let Some(value) = channel.queue.pop_front() {
                     context.stack.pop();
-                    context.stack.push(Value::OptionSome(value));
+                    context.stack.push(Value::OptionSome(Box::new(value)));
                     self.coop.epoch += 1;
                 } else if channel.closed {
                     context.stack.pop();
@@ -946,7 +943,7 @@ impl PortableHost {
                         let channel = &mut self.coop.channels[index];
                         if let Some(value) = channel.queue.pop_front() {
                             self.coop.epoch += 1;
-                            ready = Some((position, Value::OptionSome(value)));
+                            ready = Some((position, Value::OptionSome(Box::new(value))));
                             break;
                         } else if channel.closed {
                             ready = Some((position, Value::OptionNone));
@@ -955,10 +952,10 @@ impl PortableHost {
                     }
                 }
                 let result = match ready {
-                    Some((position, payload)) => Some(Value::OptionSome(Value::Record(
+                    Some((position, payload)) => Some(Value::OptionSome(Box::new(Value::Record(
                         name,
                         Shared::new(vec![Value::Int(BigInt::from_usize(position)), payload]),
-                    ))),
+                    )))),
                     None => {
                         let deadline = self.coop_deadline(milliseconds);
                         self.coop_reached(deadline).then_some(Value::OptionNone)
@@ -1153,8 +1150,8 @@ impl PortableHost {
                 let outcomes = items
                     .into_iter()
                     .map(|item| match item {
-                        Ok(value) => Value::ResultOk(value),
-                        Err(error) => Value::ResultErr(Value::TaskError(Box::new(error))),
+                        Ok(value) => Value::ResultOk(Box::new(value)),
+                        Err(error) => Value::ResultErr(Box::new(Value::TaskError(Box::new(error)))),
                     })
                     .collect::<Vec<_>>();
                 context.stack.push(Value::List(Shared::new(outcomes)));
@@ -1162,12 +1159,14 @@ impl PortableHost {
             Ok(ParallelOutcome::Whole(Ok(results))) => {
                 context
                     .stack
-                    .push(Value::ResultOk(Value::from_list_items(results)));
+                    .push(Value::ResultOk(Box::new(Value::from_list_items(results))));
             }
             Ok(ParallelOutcome::Whole(Err(error))) => {
                 context
                     .stack
-                    .push(Value::ResultErr(Value::TaskError(Box::new(error))));
+                    .push(Value::ResultErr(Box::new(Value::TaskError(Box::new(
+                        error,
+                    )))));
             }
             Err(mut error) => {
                 error.trace.push(span);

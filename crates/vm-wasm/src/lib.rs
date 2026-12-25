@@ -1841,27 +1841,27 @@ fn decode_wire_value_within(
             Ok(Value::Record(definition.name.clone(), Shared::new(values)))
         }
         WireValue::OptionNone => Ok(Value::OptionNone),
-        WireValue::OptionSome(value) => Ok(Value::OptionSome(decode_wire_value_within(
+        WireValue::OptionSome(value) => Ok(Value::OptionSome(Box::new(decode_wire_value_within(
             *value,
             records,
             depth + 1,
             nodes,
             ceilings,
-        )?)),
-        WireValue::ResultOk(value) => Ok(Value::ResultOk(decode_wire_value_within(
+        )?))),
+        WireValue::ResultOk(value) => Ok(Value::ResultOk(Box::new(decode_wire_value_within(
             *value,
             records,
             depth + 1,
             nodes,
             ceilings,
-        )?)),
-        WireValue::ResultErr(value) => Ok(Value::ResultErr(decode_wire_value_within(
+        )?))),
+        WireValue::ResultErr(value) => Ok(Value::ResultErr(Box::new(decode_wire_value_within(
             *value,
             records,
             depth + 1,
             nodes,
             ceilings,
-        )?)),
+        )?))),
         WireValue::Json(value) => {
             check_json_bounds(&value, 0, nodes, ceilings)?;
             Ok(Value::Json(SharedJson::from_value(value)))
@@ -2004,22 +2004,22 @@ fn encode_wire_value_within(
             }))
         }
         Value::OptionNone => Ok(WireValue::OptionNone),
-        Value::SomeOf(value) => Ok(WireValue::OptionSome(Box::new(encode_wire_value_within(
-            &value.get(),
+        Value::OptionSome(value) => Ok(WireValue::OptionSome(Box::new(encode_wire_value_within(
+            value,
             records,
             depth + 1,
             nodes,
             ceilings,
         )?))),
-        Value::OkOf(value) => Ok(WireValue::ResultOk(Box::new(encode_wire_value_within(
-            &value.get(),
+        Value::ResultOk(value) => Ok(WireValue::ResultOk(Box::new(encode_wire_value_within(
+            value,
             records,
             depth + 1,
             nodes,
             ceilings,
         )?))),
-        Value::ErrOf(value) => Ok(WireValue::ResultErr(Box::new(encode_wire_value_within(
-            &value.get(),
+        Value::ResultErr(value) => Ok(WireValue::ResultErr(Box::new(encode_wire_value_within(
+            value,
             records,
             depth + 1,
             nodes,
@@ -2295,9 +2295,9 @@ mod typed_abi_tests {
                 ]),
             ),
             Value::OptionNone,
-            Value::OptionSome(Value::Text("present".into())),
-            Value::ResultOk(Value::Int(BigInt::from_i64(3))),
-            Value::ResultErr(Value::Text("problem".into())),
+            Value::OptionSome(Box::new(Value::Text("present".into()))),
+            Value::ResultOk(Box::new(Value::Int(BigInt::from_i64(3)))),
+            Value::ResultErr(Box::new(Value::Text("problem".into()))),
             Value::Json(SharedJson::from_value(
                 guion_json::from_str(r#"{"count":12345678901234567890,"ok":true}"#).unwrap(),
             )),

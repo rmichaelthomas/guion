@@ -326,8 +326,8 @@ fn constant_words_fit(value: &Value) -> bool {
         Value::Int(value) => value.to_i64().is_some(),
         Value::List(items) => items.iter().all(constant_words_fit),
         Value::Record(_, fields) => fields.iter().all(constant_words_fit),
-        Value::SomeOf(held) | Value::OkOf(held) | Value::ErrOf(held) => {
-            constant_words_fit(&held.get())
+        Value::OptionSome(held) | Value::ResultOk(held) | Value::ResultErr(held) => {
+            constant_words_fit(held)
         }
         _ => true,
     }
