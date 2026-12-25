@@ -2195,9 +2195,15 @@ fn parquet_field_record_name() -> guion_model::RecordName {
         .clone()
 }
 
-fn parquet_column_value(column: parquet::Column, keyed: bool) -> Value {
+fn parquet_column_value(mut column: parquet::Column, keyed: bool) -> Value {
     use guion_model::{ArrayData, ArrayValue};
     let array = |data: ArrayData| Value::Array(Shared::new(ArrayValue::vector(data)));
+    // Text read as offsets and bytes (which only `frames` asks for) is handed over in pieces,
+    // as the CSV reader hands it: its bytes may be more than one value holds.
+    if matches!(column.kind, parquet::Kind::Text) && !column.offsets.is_empty() {
+        let data = std::mem::take(&mut column.data);
+        column.dictionary = guion_vm_core::csv_table::text_pieces(&column.offsets, &data);
+    }
     let mut fields = vec![
         Value::Text(column.name.into()),
         Value::Text(column.kind.name().into()),
@@ -2475,6 +2481,23 @@ fn parquet_column_args(item: &Value, depth: usize) -> Option<ParquetColumnArgs> 
             (Some(offsets.clone()), Some(data.clone()), kids)
         }
         Some(_) => return None,
+    };
+    // Offsets and bytes whose bytes are given as pieces of text.
+    let data = match data {
+        Some(data)
+            if &**kind == "text"
+                && data.is_empty()
+                && codes.data.is_empty()
+                && offsets.as_ref().is_some_and(|held| !held.data.is_empty())
+                && !texts.is_empty() =>
+        {
+            let mut joined = Vec::with_capacity(texts.iter().map(|text| text.len()).sum());
+            for text in texts.drain(..) {
+                joined.extend_from_slice(text.as_bytes());
+            }
+            Some(Shared::new(joined))
+        }
+        data => data,
     };
     Some(ParquetColumnArgs {
         name: name.clone(),

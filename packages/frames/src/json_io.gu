@@ -1824,4 +1824,4 @@ fn column_mask_missing(child: Column, parent_valid: Array[bool]) -> Column:
     if array_size(parent_valid) == 0:
         return child
     let both = array_and(column_valid(child), parent_valid)
-    return Column(child.name, child.kind, child.ints, child.floats, child.flags, child.codes, child.dictionary, both, child.offsets, child.data, child.children, child.meta)
+    return Column(child.name, child.kind, child.ints, child.floats, child.flags, child.codes, child.dictionary, both, child.offsets, child.data, child.text_bytes, child.children, child.meta)

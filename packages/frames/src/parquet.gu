@@ -66,7 +66,7 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "struct":
         return column_from_struct(part.name, parquet_columns_of(part.children)?, part.valid)
     if part.kind == "text" and array_size(part.offsets) > 0:
-        return Ok(column_packed_from(part.name, part.offsets, part.data, part.valid))
+        return Ok(column_from_read_text(part.name, part.offsets, part.dictionary, part.valid))
     return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 # A timestamp part in the unit the file stores: `ints` are whole microseconds (rounded down) and `offsets` hold the unit code
@@ -222,7 +222,7 @@ fn parquet_part_of(column: Column) -> ParquetColumn:
         let no_ints = array_i64_zeros([0])
         let no_texts: List[Text] = []
         let no_parts: List[ParquetColumn] = []
-        return ParquetColumn(column.name, "text", no_ints, array_to_f64(no_ints), array_ne_scalar(no_ints, 0), no_ints, no_texts, column_valid(column), column.offsets, column.data, no_parts)
+        return ParquetColumn(column.name, "text", no_ints, array_to_f64(no_ints), array_ne_scalar(no_ints, 0), no_ints, unwrap(column_packed_pieces(column)), column_valid(column), column.offsets, bytes_from_text(""), no_parts)
     var dictionary = column.dictionary
     if column.kind == "timestamp":
         match map_get(column_meta(column), "tz"):

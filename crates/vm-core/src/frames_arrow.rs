@@ -539,6 +539,7 @@ fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
     };
     let present = valid.len();
     let packed = (parts.offsets.len(),);
+    let packed_bytes = parts.data.len();
     Ok(Value::Record(
         "ColumnParts".into(),
         Shared::new(vec![
@@ -550,7 +551,7 @@ fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
             Value::List(Shared::new(parts.dictionary)),
             array(ArrayData::Bool(valid), present, span)?,
             array(ArrayData::I64(parts.offsets), packed.0, span)?,
-            Value::Bytes(parts.data.into()),
+            array(ArrayData::U8(parts.data), packed_bytes, span)?,
         ]),
     ))
 }
@@ -610,7 +611,9 @@ pub(crate) fn arrow_column(
     else {
         return record(false, Parts::default(), span);
     };
-    match build(&batches, kind, rows, budget, form, limit.min(1 << 26)) {
+    // The text of a packed column is handed over in an array, which the allocation limit holds
+    // (and its buffers were charged above), so the limit on one value does not apply to it.
+    match build(&batches, kind, rows, budget, form, u64::MAX) {
         Some(parts) => record(true, parts, span),
         None => record(false, Parts::default(), span),
     }

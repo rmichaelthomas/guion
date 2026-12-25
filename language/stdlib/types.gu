@@ -54,7 +54,7 @@ pub record ColumnParts:
     dictionary: List[Text]
     valid: Array[bool]
     offsets: Array[i64]
-    data: Bytes
+    data: Array[u8]
 
 # The cells of one worksheet, as the frames package's `read_excel` reads them (`native_xlsx_sheet`): the last row and
 # column that hold a cell (0 for none), the kind and value of every cell of that range a column at a time, and the strings

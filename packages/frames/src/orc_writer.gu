@@ -745,9 +745,11 @@ fn ow_packed_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[I
         set total = array_sum(lengths)
         # a missing row may hold bytes of its own, which are not written
         if total == array_get(offsets, hi) - array_get(offsets, lo):
-            set data = bytes_slice(column.data, array_get(offsets, lo), array_get(offsets, hi))
+            set data = array_to_bytes(array_slice(column.text_bytes, array_get(offsets, lo), array_get(offsets, hi)))
         else:
-            set data = ow_expand(column.data, offsets, array_filter(array_i64_range(lo, hi, 1), r.valid))?
+            let first = array_get(offsets, lo)
+            let run = array_to_bytes(array_slice(column.text_bytes, first, array_get(offsets, hi)))
+            set data = ow_expand(run, array_add_scalar(array_slice(offsets, lo, hi + 1), -first), array_filter(array_i64_range(0, hi - lo, 1), r.valid))?
     let ends = column_packed_op(column, 19, [], bounds)?.ints
     let missing = ow_group_counts(r, bounds, lo)
     var stats: List[OwStat] = []
@@ -1205,7 +1207,7 @@ fn ow_estimate(column: Column) -> Float64:
     if kind == "text" and column_packed(plain):
         if rows == 0:
             return 1.0
-        return int_to_float(len(plain.data)) / int_to_float(rows) + 2.0
+        return int_to_float(array_size(plain.text_bytes)) / int_to_float(rows) + 2.0
     if kind == "text":
         var total = 0
         let coded_plain = column_coded(plain)

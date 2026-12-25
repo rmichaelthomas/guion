@@ -3401,20 +3401,15 @@ pub fn text_column(name: &str, cells: &[&str], options: &Options) -> Result<Colu
 /// text passes the limit on one value.
 const PIECE_BYTES: usize = 1 << 20;
 
-/// A column in the packed form is handed to `frames` in the record's own fields: the kind
-/// `packed_text`, the offsets in `ints` and all the text in `dictionary`, in pieces that end
-/// where a row ends.
-pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
-    if column.offsets.is_empty() {
-        return None;
-    }
-    column.ints = std::mem::take(&mut column.offsets);
-    let data = std::mem::take(&mut column.data);
+/// The rows' bytes as texts of about [`PIECE_BYTES`], each ending where a row ends
+/// (`offsets` has one more entry than there are rows, the first 0), so that no text passes the
+/// limit on one value.
+pub fn text_pieces(offsets: &[i64], data: &[u8]) -> Vec<String> {
     let mut from = 0;
     let mut cuts = Vec::new();
-    for (row, &end) in column.ints.iter().enumerate() {
+    for (row, &end) in offsets.iter().enumerate() {
         let end = end as usize;
-        if end - from >= PIECE_BYTES || (row + 1 == column.ints.len() && end > from) {
+        if end - from >= PIECE_BYTES || (row + 1 == offsets.len() && end > from) {
             cuts.push(from..end);
             from = end;
         }
@@ -3435,11 +3430,22 @@ pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
         );
         *slots[at].lock().unwrap_or_else(|e| e.into_inner()) = piece;
     });
-    let pieces = slots
+    slots
         .into_iter()
         .map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()))
-        .collect();
-    column.dictionary = pieces;
+        .collect()
+}
+
+/// A column in the packed form is handed to `frames` in the record's own fields: the kind
+/// `packed_text`, the offsets in `ints` and all the text in `dictionary`, in pieces that end
+/// where a row ends.
+pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
+    if column.offsets.is_empty() {
+        return None;
+    }
+    column.ints = std::mem::take(&mut column.offsets);
+    let data = std::mem::take(&mut column.data);
+    column.dictionary = text_pieces(&column.ints, &data);
     Some("packed_text")
 }
 

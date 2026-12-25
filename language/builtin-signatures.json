@@ -6173,7 +6173,7 @@
       "name": "native_packed_text",
       "parameters": [
         "Int",
-        "Bytes",
+        "Array[u8]",
         "Array[i64]",
         "Array[i64]",
         "List[Text]",

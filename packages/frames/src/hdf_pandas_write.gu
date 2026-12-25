@@ -29,7 +29,7 @@ pub fn hw_text_heavy(c: Column) -> Bool:
     if column_kind(c) != "text" or column_len(c) == 0:
         return false
     if column_packed(c):
-        return len(c.data) > hw_lazy_bytes()
+        return array_size(c.text_bytes) > hw_lazy_bytes()
     var lens: List[Int] = []
     let coded_c = column_coded(c)
     for entry in column_dictionary(coded_c):
@@ -1304,7 +1304,7 @@ fn hf_text_make(c: Column, items: HfItems, a: Int, b: Int) -> fn() -> Result[Byt
 
 # The pickle fragments of the cells `a` to `b` of a column held as offsets and bytes.
 fn hf_packed_run(c: Column, a: Int, b: Int) -> Result[Bytes, StdError]:
-    return Ok(column_packed_op(c, 20, [], [a, b])?.data)
+    return Ok(array_to_bytes(column_packed_op(c, 20, [], [a, b])?.data))
 
 fn hf_packed_make(c: Column, a: Int, b: Int) -> fn() -> Result[Bytes, StdError]:
     fn made() -> Result[Bytes, StdError]:

@@ -28,12 +28,24 @@ fn i64_array(items: Vec<i64>) -> Value {
 fn packed(offsets: Vec<i64>, data: Vec<u8>, ints: Vec<i64>) -> Value {
     Value::ResultOk(Box::new(Value::Record(
         "PackedTexts".into(),
-        Shared::new(vec![
-            i64_array(offsets),
-            Value::Bytes(data.into()),
-            i64_array(ints),
-        ]),
+        Shared::new(vec![i64_array(offsets), u8_array(data), i64_array(ints)]),
     )))
+}
+
+/// Bytes as an array, which is held by the allocation limit and not by the limit on one
+/// `Bytes` value.
+fn u8_array(bytes: Vec<u8>) -> Value {
+    Value::Array(Shared::new(ArrayValue::vector(ArrayData::U8(bytes))))
+}
+
+fn u8_operand(value: &Value, span: Span) -> Result<&[u8], RuntimeError> {
+    let Value::Array(array) = value else {
+        return Err(invalid("expected Array[u8]", span));
+    };
+    let ArrayData::U8(items) = &array.data else {
+        return Err(invalid("expected Array[u8]", span));
+    };
+    Ok(items)
 }
 
 fn i64_operand(value: &Value, span: Span) -> Result<&[i64], RuntimeError> {
@@ -466,9 +478,7 @@ pub(crate) fn packed_text(
     span: Span,
 ) -> Result<Value, RuntimeError> {
     let op = int_of(&operands[0], span)?;
-    let Value::Bytes(data) = &operands[1] else {
-        return Err(invalid("expected Bytes", span));
-    };
+    let data = u8_operand(&operands[1], span)?;
     let offsets = i64_operand(&operands[2], span)?;
     let picks = i64_operand(&operands[3], span)?;
     let Value::List(texts) = &operands[4] else {

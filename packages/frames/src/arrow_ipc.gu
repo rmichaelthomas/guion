@@ -3234,8 +3234,8 @@ fn arw_text_buffers(column: Column) -> Result[List[Bytes], StdError]:
     # A column held as offsets and bytes has them as the file wants them (under 2 GiB, so 32 bits each).
     match column_packed_parts(column):
         Some(parts):
-            if len(parts.data) <= most:
-                return Ok([array_to_bytes(array_to_i32(parts.offsets)), parts.data])
+            if array_size(parts.data) <= most:
+                return Ok([array_to_bytes(array_to_i32(parts.offsets)), array_to_bytes(parts.data)])
         None:
             let dictionary_form = true
     # A dictionary over the limit is for the reading in Guion to judge (a batch keeps the whole of its column's), so

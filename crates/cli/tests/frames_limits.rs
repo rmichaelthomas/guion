@@ -240,3 +240,50 @@ fn a_test_refused_memory_by_an_err_value_runs_again_alone() {
         assert_eq!(held, runs, "{name}: {}", text(&tested));
     }
 }
+
+/// A column of distinct texts past the default limit on one value stays held as offsets and
+/// bytes through the readers that a run with higher limits may give a bigger file.
+#[test]
+fn a_json_lines_file_and_an_arrow_stream_of_packed_text_past_the_default_value_limit() {
+    let mut app = App::new("packed-big");
+    app.add_frames();
+    let source = r#"import "pkg:frames/src/lib.gu"
+import "pkg:frames/src/arrow_ipc.gu"
+
+fn word(i: Int) -> Text:
+    return "row-" + int_to_text(1000000 + i) + "-abcdefgh-xyz"
+
+fn check(back: Frame) -> Unit:
+    let column = unwrap(frame_column(back, "name"))
+    assert(column_packed(column))
+    assert(column_len(column) == 720000)
+    assert(column_cell_text(column, 0) == word(0))
+    assert(column_cell_text(column, 719999) == word(719999))
+    assert(array_sum(column_ints(unwrap(column_text_len(column)))) == 720000 * 24)
+    print("read " + int_to_text(column_len(column)))
+
+fn main() -> Unit:
+    var texts: List[Text] = []
+    for i in range(0, 720000):
+        set texts = list_push(texts, word(i))
+    let frame = unwrap(frame_new([unwrap(column_as_packed(column_text("name", texts)))]))
+    assert(unwrap(frame_write_jsonl(frame, "temp:big.jsonl")) == 720000)
+    check(unwrap(frame_read_jsonl("temp:big.jsonl")))
+    check(unwrap(frame_read_arrow_stream(unwrap(frame_write_arrow_stream(frame)))))
+"#;
+    std::fs::write(
+        app.dir.join("guion.toml"),
+        format!(
+            "{}\n[runtime]\nmax_file_bytes = 100000000\nallocation_limit_bytes = 4000000000\ninstruction_limit = 10000000000\n",
+            app.manifest
+        ),
+    )
+    .unwrap();
+    std::fs::write(app.dir.join("src/main.gu"), source).unwrap();
+    let ran = guion(&app.dir, &["run", "src/main.gu"]);
+    assert!(ran.status.success(), "{}", text(&ran));
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "read 720000\nread 720000\n"
+    );
+}
