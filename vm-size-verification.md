@@ -162,3 +162,21 @@ The shipped `guion_vm.wasm` is byte for byte the C5 build. `guion_compiler.wasm`
 `s` is used where a program's time is in these crates' own loops.
 
 The three readers share the VM's ZIP reader, `guion-deflate` and `guion-xml`; there is no second copy of any of them. With `s`, and with the later additions of the same work (the bidirectional tables, CID maps, arithmetic and 12-bit JPEG, fax TIFF, the WebP writer, `.doc` formatting and the longer `std:pst` and `std:calendar` sources), the module is 9,508,598 bytes: about 918 KB more than without the three readers on the earlier tree. No function of the new crates is over 38 KB (`jpeg::decode`).
+
+## Making the module smaller (2026-12-24)
+
+Measured with `site/tools/build-wasm.sh`. The released 0.16.0 module is 8,135,219 bytes.
+
+| Tree | `guion_vm.wasm` bytes |
+|---|---:|
+| Before (`e541850d`) | 9,590,132 |
+| Cold sorts share one sort (`guion-sort`) | 9,270,597 |
+| Large reader tables stored compressed (`cargo xtask packed-tables`) | 8,939,894 |
+| One kernel per element type and operator for array arithmetic and comparisons | 8,656,400 |
+| Array conversion through one run buffer; the small-array sort through the shared sort | 8,515,991 |
+| One zstd decoder (`guion-zstd`); short cargo and checkout paths | 8,443,619 |
+| Short standard library paths | 8,441,155 |
+
+Under Node, the time for one decode of a 1600 x 1200 image is the same before and after: baseline JPEG 44 ms, progressive JPEG 59 ms, PNG 11.3 ms.
+
+Lower optimisation levels for the reader crates were measured and not used. `z` for `guion-pdf` and `guion-office` saves 78,968 bytes, for `guion-image` 31,693 bytes, and for `guion-pdf`, `guion-office`, `guion-xml` and `guion-html` together 131,421 bytes. `s` or `z` for `guion-toml`, `guion-ical`, `guion-tz`, `guion-model`, `x509-cert` and `der` makes the module larger.
