@@ -2245,6 +2245,7 @@ mod tests {
             FramesFunction::RunningExtreme,
             FramesFunction::ArrowColumn,
             FramesFunction::XmlRows,
+            FramesFunction::HtmlTable,
         ] {
             assert_gated(Op::Frames(function), 118);
             assert_eq!(FramesFunction::from_code(function.code()), Some(function));
@@ -7526,6 +7527,12 @@ pub enum FramesFunction {
     /// them; nodes that are not elements are passed over. More cells than `max_cells` is an `Err`.
     /// Pure.
     XmlRows,
+    /// `(tag, text, parent, first, next, attr_start, attr_count, attr_name, attr_value: the lists
+    /// of HtmlNodes, table: Int, displayed_only: Bool, header: List[Int], skiprows: Int,
+    /// skip_rows: List[Int], want_links: Bool, max_cells: Int)` -> `Result[HtmlTableCells, StdError]`
+    /// (format 118): the cells of one table of a parsed page as the frames package's `read_html`
+    /// reads them, or for `table` below 0 the page's `table` elements. Pure.
+    HtmlTable,
 }
 
 impl FramesFunction {
@@ -7594,12 +7601,13 @@ impl FramesFunction {
             | FramesFunction::RunningExtreme
             | FramesFunction::RoundEven
             | FramesFunction::Moments
-            | FramesFunction::XmlRows => Self::XLSX_FIRST_FORMAT,
+            | FramesFunction::XmlRows
+            | FramesFunction::HtmlTable => Self::XLSX_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 63] = [
+    pub const ALL: [FramesFunction; 64] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7663,6 +7671,7 @@ impl FramesFunction {
         FramesFunction::RunningExtreme,
         FramesFunction::ArrowColumn,
         FramesFunction::XmlRows,
+        FramesFunction::HtmlTable,
     ];
 
     pub fn code(self) -> u8 {
@@ -7735,6 +7744,7 @@ impl FramesFunction {
             FramesFunction::XlsxSharedStrings => "XlsxSharedStrings",
             FramesFunction::ArrowColumn => "ArrowColumn",
             FramesFunction::XmlRows => "XmlRows",
+            FramesFunction::HtmlTable => "HtmlTable",
             FramesFunction::RunningExtreme => "RunningExtreme",
             FramesFunction::RoundEven => "RoundEven",
             FramesFunction::Moments => "Moments",
@@ -7805,6 +7815,7 @@ impl FramesFunction {
                 | FramesFunction::RoundEven
                 | FramesFunction::Moments
                 | FramesFunction::XmlRows
+                | FramesFunction::HtmlTable
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -7903,6 +7914,28 @@ impl FramesFunction {
                 Type::Int,
             ],
             FramesFunction::RuntimeLimit => vec![Type::Text],
+            FramesFunction::HtmlTable => {
+                let ints = || Type::List(Box::new(Type::Int));
+                let texts = || Type::List(Box::new(Type::Text));
+                vec![
+                    texts(),
+                    texts(),
+                    ints(),
+                    ints(),
+                    ints(),
+                    ints(),
+                    ints(),
+                    texts(),
+                    texts(),
+                    Type::Int,
+                    Type::Bool,
+                    ints(),
+                    Type::Int,
+                    ints(),
+                    Type::Bool,
+                    Type::Int,
+                ]
+            }
             FramesFunction::XmlRows => vec![
                 Type::NativeResource("XmlDocument".into()),
                 Type::List(Box::new(Type::Int)),
@@ -8080,6 +8113,10 @@ impl FramesFunction {
             FramesFunction::RoundEven => Type::Array(ElementType::F64),
             FramesFunction::RunningExtreme => Type::Array(ElementType::F64),
             FramesFunction::ArrowColumn => Type::Record("ColumnParts".into()),
+            FramesFunction::HtmlTable => Type::Result(
+                Box::new(Type::Record("HtmlTableCells".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
             FramesFunction::XmlRows => Type::Result(
                 Box::new(Type::Record("XmlRows".into())),
                 Box::new(Type::Record("StdError".into())),

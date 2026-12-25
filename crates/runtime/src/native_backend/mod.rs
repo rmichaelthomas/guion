@@ -552,6 +552,7 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
                 | guion_model::FramesFunction::RunningExtreme
                 | guion_model::FramesFunction::ArrowColumn
                 | guion_model::FramesFunction::XmlRows
+                | guion_model::FramesFunction::HtmlTable
         )
 }
 

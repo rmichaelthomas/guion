@@ -293,6 +293,9 @@ pub fn run_frames(
         | FramesFunction::FormatInstants => {
             crate::frames_text::run_text(function, &operands, budget, span)?
         }
+        FramesFunction::HtmlTable => {
+            crate::frames_html_table::html_table(&operands, limits, budget, span)?
+        }
         FramesFunction::HtmlParse => {
             let Value::Bytes(data) = &operands[0] else {
                 return Err(RuntimeError::new(

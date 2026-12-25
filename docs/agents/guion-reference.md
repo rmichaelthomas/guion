@@ -563,6 +563,7 @@ native_html_inner_text(Text, Text, Bool, Bool, Text, Text) -> Result[Text, Recor
 native_html_parse(Bytes) -> Result[Record[HtmlNodes], Record[StdError]]
 native_html_read(Bytes, Text, Bool, List[Int]) -> Result[Record[HtmlDocument], Record[StdError]]
 native_html_sanitize(Text, List[Text], List[Text], List[Text], Bool, Bool, Bool) -> Result[Record[HtmlSanitized], Record[StdError]]
+native_html_table(List[Text], List[Text], List[Int], List[Int], List[Int], List[Int], List[Int], List[Text], List[Text], Int, Bool, List[Int], Int, List[Int], Bool, Int) -> Result[Record[HtmlTableCells], Record[StdError]]
 native_image_encode(List[Record[ImageFrame]], Text, List[Int]) -> Result[Bytes, Record[StdError]]
 native_image_metadata(Bytes) -> Result[Record[ImageMetadata], Record[StdError]]
 native_image_probe(Bytes) -> Result[Record[ImageInfo], Record[StdError]]
@@ -2910,4 +2911,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:0c68dd839714cbcfc6a41e166bf1ec866b356c20b5e5bc9599bc6acfae40ef1e. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:f40b6919828eb494dceb1f4b1f90600f0a178b38cb6aa1511df5c8f307e5449c. Validated by `cargo xtask agent-reference --check`. -->

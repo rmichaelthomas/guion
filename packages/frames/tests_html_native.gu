@@ -1,0 +1,217 @@
+import "src/lib.gu"
+import "src/html.gu"
+import "std:text"
+
+# The native walk of a table's cells (`native_html_table`, which `frame_read_html` uses) against the reading in Guion
+# (`frames_read_html_reference`), over random pages: sections in any order and missing, rows and cells outside their
+# sections, `colspan` and `rowspan` (zero, negative, huge and not numbers), hidden parts, links, line breaks, nested
+# tables, white space of every kind and damaged markup, with every reading option.
+
+fn next(seed: Int) -> Int:
+    return (seed * 1103515245 + 12345) % 2147483648
+
+fn pick(seed: Int, pool: List[Text]) -> Text:
+    return pool[(seed // 65536) % len(pool)]
+
+record Gen:
+    seed: Int
+    text: Text
+
+fn words() -> List[Text]:
+    return ["", " ", "1", "2.5", "1,000", "NA", "abc", " x  y ", "\n", "a\r\n\r\nb", "  lead", "trail  ", "&nbsp;", "a&nbsp;&nbsp;b", "é 日本", "true", "2020-01-02", "\t", "&#x2003; z"]
+
+fn spans() -> List[Text]:
+    return ["2", "3", "1", "0", "-1", " 2 ", "x", "", "2.0", "99999999999999999999"]
+
+fn attributes(start: Int) -> Gen:
+    var seed = next(start)
+    var out = ""
+    if (seed // 65536) % 6 == 0:
+        set seed = next(seed)
+        set out = out + " colspan='" + pick(seed, spans()) + "'"
+    set seed = next(seed)
+    if (seed // 65536) % 6 == 0:
+        set seed = next(seed)
+        set out = out + " rowspan='" + pick(seed, spans()) + "'"
+    set seed = next(seed)
+    if (seed // 65536) % 8 == 0:
+        set seed = next(seed)
+        set out = out + " style='" + pick(seed, ["display:none", "display : none;", "color:red", ""]) + "'"
+    return Gen(seed, out)
+
+fn inline(start: Int, depth: Int) -> Gen:
+    var seed = next(start)
+    var out = ""
+    let count = (seed // 65536) % 4
+    var at = 0
+    while at < count:
+        set seed = next(seed)
+        let shape = (seed // 4096) % 9
+        set seed = next(seed)
+        if shape < 4:
+            set out = out + pick(seed, words())
+        else if shape == 4:
+            set out = out + "<br>"
+        else if shape == 5 and depth < 2:
+            let inside = inline(seed, depth + 1)
+            set seed = next(inside.seed)
+            set out = out + "<a" + pick(seed, ["", " href='u'", " href='/v?x=1'", " href=''"]) + ">" + inside.text + "</a>"
+        else if shape == 6 and depth < 2:
+            let held = attributes(seed)
+            let inside = inline(held.seed, depth + 1)
+            set seed = inside.seed
+            set out = out + "<span" + held.text + ">" + inside.text + "</span>"
+        else if shape == 7:
+            set out = out + "<style>.a{}</style>"
+        else:
+            set out = out + "<!-- c -->"
+        set at = at + 1
+    return Gen(seed, out)
+
+fn cells(start: Int) -> Gen:
+    var seed = next(start)
+    var out = ""
+    let count = (seed // 65536) % 5
+    var at = 0
+    while at < count:
+        set seed = next(seed)
+        var tag = "td"
+        if (seed // 65536) % 4 == 0:
+            set tag = "th"
+        let held = attributes(seed)
+        let inside = inline(held.seed, 0)
+        set seed = inside.seed
+        set out = out + "<" + tag + held.text + ">" + inside.text + "</" + tag + ">"
+        set at = at + 1
+    return Gen(seed, out)
+
+fn rows(start: Int) -> Gen:
+    var seed = next(start)
+    var out = ""
+    let count = (seed // 65536) % 5
+    var at = 0
+    while at < count:
+        let held = attributes(seed)
+        let inside = cells(held.seed)
+        set seed = inside.seed
+        set out = out + "<tr" + held.text + ">" + inside.text + "</tr>"
+        set at = at + 1
+    return Gen(seed, out)
+
+fn table(start: Int) -> Gen:
+    var seed = next(start)
+    var out = ""
+    let count = (seed // 65536) % 5
+    var at = 0
+    while at < count:
+        set seed = next(seed)
+        let shape = (seed // 65536) % 7
+        let inside = rows(seed)
+        set seed = inside.seed
+        if shape == 0:
+            set out = out + "<thead>" + inside.text + "</thead>"
+        else if shape == 1:
+            set out = out + "<tbody>" + inside.text + "</tbody>"
+        else if shape == 2:
+            set out = out + "<tfoot>" + inside.text + "</tfoot>"
+        else if shape == 3:
+            let direct = cells(seed)
+            set seed = direct.seed
+            set out = out + "<thead>" + direct.text + "</thead>"
+        else if shape == 4 and len(out) > 0:
+            set out = out + "<caption>c</caption>"
+        else:
+            set out = out + inside.text
+        set at = at + 1
+    let held = attributes(seed)
+    set seed = next(held.seed)
+    let mark = pick(seed, ["", " id='d'", " class='k'"])
+    return Gen(seed, "<table" + mark + held.text + ">" + out + "</table>")
+
+fn page(start: Int) -> Gen:
+    var seed = next(start)
+    var out = "<html><body>"
+    let count = 1 + (seed // 65536) % 2
+    var at = 0
+    while at < count:
+        let made = table(seed)
+        set seed = made.seed
+        set out = out + made.text
+        set at = at + 1
+    set seed = next(seed)
+    if (seed // 65536) % 10 == 0:
+        set out = text_slice(out, 0, len(out) - (seed // 4096) % 30)
+    return Gen(seed, out)
+
+fn options_for(seed: Int) -> HtmlReadOptions:
+    var options = html_read_options()
+    let shape = (seed // 65536) % 10
+    if shape == 1:
+        set options = html_read_with_header(options, [0])
+    else if shape == 2:
+        set options = html_read_with_header(options, [1, 0])
+    else if shape == 3:
+        set options = html_read_with_header(options, [7])
+    else if shape == 4:
+        set options = html_read_with_skiprows(options, 1, [2])
+    else if shape == 5:
+        set options = html_read_with_extract_links(options, "all")
+    else if shape == 6:
+        set options = html_read_with_extract_links(options, "header")
+    else if shape == 7:
+        set options = html_read_with_displayed_only(options, false)
+    else if shape == 8:
+        set options = html_read_with_attrs(options, {"id": "d"})
+    else if shape == 9:
+        set options = html_read_with_match(options, "abc")
+    return options
+
+fn shown(result: Result[List[Frame], StdError]) -> Result[Text, StdError]:
+    match result:
+        Ok(frames):
+            var out = int_to_text(len(frames))
+            for frame in frames:
+                set out = out + "\n=" + int_to_text(frame_rows(frame))
+                for column in frame_columns(frame):
+                    set out = out + "|" + column_name(column) + ":" + column_kind(column)
+                set out = out + "\n" + unwrap(frame_to_csv_text(frame_head(frame, 40), csv_write_options()))
+            return Ok(out)
+        Err(problem):
+            return Err(problem)
+
+fn outcome(result: Result[List[Frame], StdError]) -> Text:
+    match shown(result):
+        Ok(out):
+            return out
+        Err(problem):
+            return problem.code + " " + problem.message
+
+fn test_native_html_tables_match_the_guion_reading() -> Unit:
+    var seed = 20261224
+    var round = 0
+    var read = 0
+    var failed = 0
+    while round < 1500:
+        let made = page(seed)
+        set seed = next(made.seed)
+        let options = options_for(seed)
+        let native = outcome(frames_read_html_text(made.text, options))
+        let plain = outcome(frames_read_html_reference(made.text, options))
+        if native != plain:
+            print(made.text)
+            print(native)
+            print(plain)
+        assert(native == plain)
+        if text_starts_with(native, "E_"):
+            set failed = failed + 1
+        else if not text_starts_with(native, "0"):
+            set read = read + 1
+        set round = round + 1
+    assert(read > 500)
+    assert(failed > 50)
+
+fn test_native_html_tables_spans_and_empty_tables() -> Unit:
+    for text in ["<table><tr><td rowspan='5'>a</td><td>b</td></tr></table>", "<table><thead><tr><th rowspan='3'>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>", "<table><tr><td colspan='0'></td></tr><tr><td colspan='0'></td></tr></table>", "<table></table>", "<table><tr></tr></table>", "<table><tr><td></td></tr></table>", "<table><tr><td rowspan='1000' colspan='1000'>a</td></tr><tr><td rowspan='1000' colspan='1000'>b</td></tr><tr><td colspan='1000'>c</td></tr></table>", "<p>no table</p>"]:
+        let native = outcome(frames_read_html_text(text, html_read_options()))
+        let plain = outcome(frames_read_html_reference(text, html_read_options()))
+        assert(native == plain)

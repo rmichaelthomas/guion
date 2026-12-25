@@ -64,6 +64,7 @@ mod frames_arrow;
 mod frames_hdf;
 mod frames_hdf_pack;
 pub mod frames_host;
+mod frames_html_table;
 mod frames_json;
 mod frames_kernels;
 mod frames_orc;
