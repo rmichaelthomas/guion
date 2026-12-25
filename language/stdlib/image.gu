@@ -18,6 +18,7 @@
 # E_IMAGE_LIMIT.
 
 import "std:types"
+pub import "std:http_types"
 
 pub record Image:
     width: Int
