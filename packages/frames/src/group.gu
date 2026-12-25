@@ -89,8 +89,11 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
 
 # Dense group codes for one column, in first-seen order; missing values form one group.
 pub fn column_group_codes(column: Column) -> Array[i64]:
-    var codes = column_codes(column)
-    if column_stores_ints(column):
+    var codes = column_numbering(column)
+    if column_packed(column):
+        # numbered by first appearance already
+        let dense = true
+    else if column_stores_ints(column):
         set codes = array_factorize(column_ints(column))
     else:
         if column_kind(column) == "f64":

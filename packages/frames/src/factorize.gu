@@ -25,7 +25,7 @@ pub fn column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdErr
     else if kind == "bool":
         set found = array_factorize(array_filter(array_to_i64(column_flags(column)), valid))
     else if kind == "text" or kind == "json" or kind == "category":
-        set found = array_factorize(array_filter(column_codes(column), valid))
+        set found = array_factorize(array_filter(column_numbering(column), valid))
     else:
         set found = array_factorize(array_filter(column_int_view(column), valid))
     var first = array_i64_zeros([0])

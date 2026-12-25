@@ -237,6 +237,14 @@ pub fn column_text_cells(name: Text, data: Bytes, offsets: Array[i64], trim: Int
         Err(problem):
             return None
 
+# A code for each row of a `text`, `json` or `category` column such that equal texts have equal
+# codes, by first appearance. A column held as offsets and bytes is numbered from its bytes,
+# without making its texts; a missing row is code 0, as in the dictionary form.
+pub fn column_numbering(column: Column) -> Array[i64]:
+    if column_packed(column):
+        return unwrap(column_packed_op(column, 18, no_texts(), [])).ints
+    return column_codes(column)
+
 # The column in dictionary form, whichever form it is in.
 pub fn column_coded(column: Column) -> Column:
     if not column_packed(column):

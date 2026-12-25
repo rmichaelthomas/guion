@@ -4,7 +4,8 @@
 //! a 0 for a missing row and is empty when no row is missing, and a missing row is empty in
 //! every column a kernel makes. Each operation gives what the package's dictionary form gives.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use guion_model::{ArrayData, ArrayValue, RuntimeError, Shared, Span, Value};
@@ -164,20 +165,140 @@ fn make_ints(rows: usize, each: impl Fn(usize) -> i64 + Sync) -> Vec<i64> {
 
 /// The code of each row by first appearance, and the row each code first appears in. Missing rows
 /// take code 0 and name no row.
-fn factorize(rows: &Rows<'_>) -> (Vec<i64>, Vec<usize>) {
-    let mut dictionary = crate::frames_text::Dictionary::for_rows(rows.len());
-    let mut codes = Vec::with_capacity(rows.len());
-    let mut first = Vec::new();
+/// The first row that holds each present row's text (a missing row names itself). The rows are
+/// hashed on several threads and the hashes shared out among them by their top bits, so each
+/// thread numbers its own texts; nothing is made of a text.
+fn first_rows(rows: &Rows<'_>) -> Vec<u32> {
+    let count = rows.len();
+    let seed = std::collections::hash_map::RandomState::new();
+    let parts = in_ranges(count, |range| {
+        range
+            .map(|row| {
+                if rows.present(row) {
+                    seed.hash_one(rows.get(row))
+                } else {
+                    0
+                }
+            })
+            .collect::<Vec<u64>>()
+    });
+    let mut hashes = Vec::with_capacity(count);
+    for part in parts {
+        hashes.extend(part);
+    }
+    let shares = crate::parallel::threads_for_elements(count).clamp(1, 64) as u64;
+    let shared: Vec<AtomicU32> = (0..count).map(|row| AtomicU32::new(row as u32)).collect();
+    let next = AtomicUsize::new(0);
+    crate::parallel::run_on_pool(shares as usize, &|| loop {
+        let share = next.fetch_add(1, Ordering::Relaxed) as u64;
+        if share >= shares {
+            return;
+        }
+        let mine = |row: usize| rows.present(row) && (hashes[row] >> 40) % shares == share;
+        let own = (0..count).filter(|&row| mine(row)).count();
+        let mask = (own * 2).max(16).next_power_of_two() - 1;
+        let mut slots = vec![u32::MAX; mask + 1];
+        for row in (0..count).filter(|&row| mine(row)) {
+            let mut at = hashes[row] as usize & mask;
+            loop {
+                let held = slots[at];
+                if held == u32::MAX {
+                    slots[at] = row as u32;
+                    break;
+                }
+                let first = held as usize;
+                if hashes[first] == hashes[row] && rows.get(first) == rows.get(row) {
+                    shared[row].store(held, Ordering::Relaxed);
+                    break;
+                }
+                at = (at + 1) & mask;
+            }
+        }
+    });
+    shared.into_iter().map(AtomicU32::into_inner).collect()
+}
+
+/// Each row's code by the first appearance of its text (a missing row 0).
+fn numbering(rows: &Rows<'_>) -> Vec<i64> {
+    let first = first_rows(rows);
+    let mut codes = vec![0i64; rows.len()];
+    let mut next = 0i64;
     for row in 0..rows.len() {
         if !rows.present(row) {
-            codes.push(0);
             continue;
         }
-        let code = dictionary.code(rows.get(row));
-        if code as usize == first.len() {
+        let held = first[row] as usize;
+        if held == row {
+            codes[row] = next;
+            next += 1;
+        } else {
+            codes[row] = codes[held];
+        }
+    }
+    codes
+}
+
+/// What was last worked out about a column, so that grouping, joining or sorting it again does
+/// not work it out again. The column is kept as it was (its bytes, offsets and present rows) and
+/// matched by value, so an answer is only ever given for the column it was made from.
+struct Kept {
+    op: i64,
+    data: Vec<u8>,
+    offsets: Vec<i64>,
+    present: Vec<i64>,
+    answer: Vec<i64>,
+}
+
+impl Kept {
+    fn size(&self) -> usize {
+        self.data.len() + (self.offsets.len() + self.present.len() + self.answer.len()) * 8
+    }
+}
+
+/// The most bytes kept for reuse.
+const KEPT_BYTES: usize = 128 << 20;
+
+static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+fn reused(op: i64, rows: &Rows<'_>, make: impl FnOnce() -> Vec<i64>) -> Vec<i64> {
+    let data = rows.text.as_bytes();
+    {
+        let kept = KEPT.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some(found) = kept.iter().find(|kept| {
+            kept.op == op
+                && kept.offsets == rows.offsets
+                && kept.present == rows.present
+                && kept.data == data
+        }) {
+            return found.answer.clone();
+        }
+    }
+    let answer = make();
+    let size = data.len() + (rows.offsets.len() + rows.present.len() + answer.len()) * 8;
+    // A small column costs less to number again than to keep.
+    if rows.len() >= 4096 && size <= KEPT_BYTES {
+        let mut kept = KEPT.lock().unwrap_or_else(|held| held.into_inner());
+        kept.push(Kept {
+            op,
+            data: data.to_vec(),
+            offsets: rows.offsets.to_vec(),
+            present: rows.present.to_vec(),
+            answer: answer.clone(),
+        });
+        while kept.iter().map(Kept::size).sum::<usize>() > KEPT_BYTES {
+            kept.remove(0);
+        }
+    }
+    answer
+}
+
+fn factorize(rows: &Rows<'_>) -> (Vec<i64>, Vec<usize>) {
+    let codes = reused(18, rows, || numbering(rows));
+    let mut first = Vec::new();
+    for (row, &code) in codes.iter().enumerate() {
+        if rows.present(row) && code as usize == first.len() {
             first.push(row);
         }
-        codes.push(code);
     }
     (codes, first)
 }
@@ -254,6 +375,7 @@ fn ranks(rows: &Rows<'_>) -> Vec<i64> {
 /// - 11 the rows `picks` in that order; a pick of -1 gives an empty row
 /// - 12 the code of each row by first appearance in `ints`, the distinct texts as the column
 /// - 13 the rank of each row's text in code point order, in `ints`
+/// - 18 the code of each row by first appearance in `ints`, without the distinct texts
 /// - 14 the column of `texts`, then of its entries at `picks` when `ints` is `[1]` (-1 an empty row)
 /// - 16 whether at least half of the first 65,536 rows are distinct texts (0 or 1 in `ints`)
 /// - 15 split on `texts[0]` at most `ints[0]` times (negative: every time): the pieces as the
@@ -535,7 +657,8 @@ pub(crate) fn packed_text(
                 None => too_much(),
             }
         }
-        13 => ints_out(ranks(&rows)),
+        13 => ints_out(reused(13, &rows, || ranks(&rows))),
+        18 => ints_out(reused(18, &rows, || numbering(&rows))),
         15 => {
             let (separator, limit) = (argument(0)?, number(0)?);
             if separator.is_empty() {
@@ -573,4 +696,71 @@ pub(crate) fn packed_text(
         }
         _ => return Err(invalid("unknown text operation", span)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(texts: &[String]) -> (String, Vec<i64>) {
+        let mut data = String::new();
+        let mut offsets = vec![0i64];
+        for text in texts {
+            data.push_str(text);
+            offsets.push(data.len() as i64);
+        }
+        (data, offsets)
+    }
+
+    fn by_map(rows: &Rows<'_>) -> Vec<i64> {
+        let mut seen = std::collections::HashMap::new();
+        (0..rows.len())
+            .map(|row| {
+                if !rows.present(row) {
+                    return 0;
+                }
+                let next = seen.len() as i64;
+                *seen.entry(rows.get(row).to_owned()).or_insert(next)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbering_is_by_first_appearance_on_any_number_of_threads() {
+        for count in [0usize, 1, 7, 5000, 300_000] {
+            for distinct in [1usize, 3, 1000, 1_000_000] {
+                let texts: Vec<String> = (0..count)
+                    .map(|row| format!("é{}", (row * 7919 + row / 3) % distinct))
+                    .collect();
+                let (data, offsets) = column(&texts);
+                let present: Vec<i64> = (0..count).map(|row| i64::from(row % 11 != 3)).collect();
+                for present in [&[][..], &present[..]] {
+                    let rows = Rows {
+                        text: &data,
+                        offsets: &offsets,
+                        present,
+                    };
+                    assert_eq!(numbering(&rows), by_map(&rows), "{count} {distinct}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_answer_is_only_given_for_the_same_column() {
+        let mut texts: Vec<String> = (0..6000).map(|row| format!("t{}", row % 5000)).collect();
+        for round in 0..3 {
+            let (data, offsets) = column(&texts);
+            let rows = Rows {
+                text: &data,
+                offsets: &offsets,
+                present: &[],
+            };
+            let kept = reused(18, &rows, || numbering(&rows));
+            assert_eq!(kept, by_map(&rows), "round {round}");
+            assert_eq!(reused(13, &rows, || ranks(&rows)), ranks(&rows));
+            // The same length and offsets with other bytes.
+            texts[17] = format!("u{}", &texts[17][1..]);
+        }
+    }
 }
