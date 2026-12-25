@@ -5626,6 +5626,8 @@ const TEST_USAGE: &str =
 /// `guion test`: every file that `test_files` finds, each compiled and run on its own, in order.
 /// It fails if any of them does.
 fn test_command(arguments: &[String]) -> Result<ExitCode, String> {
+    // The tests run side by side in this process, each under its own limit.
+    guion_runtime::set_live_memory_shared(true);
     let mut options = TestOptions::default();
     let mut path = None;
     let mut remaining = arguments.iter();

@@ -3461,15 +3461,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     operands.push(pop!());
                 }
                 operands.reverse();
-                let value = apply_regex(function, operands).map_err(|(code, message)| {
-                    RuntimeError::new(code, message, instruction.span)
-                })?;
-                charge_allocation(
+                push_stack!(run_regex(
+                    function,
+                    operands,
                     budget.as_ref(),
-                    new_value_allocation(&value),
-                    instruction.span,
-                )?;
-                push_stack!(value);
+                    instruction.span
+                )?);
             }
             Op::IntToFloat => {
                 let Value::Int(value) = pop!() else {
@@ -3574,50 +3571,13 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 push_stack!(Value::Int(value));
             }
             Op::BytesFromInts => {
-                let values = match pop!() {
-                    Value::List(values) => values,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_from_ints requires List[Int]",
-                            instruction.span,
-                        ));
-                    }
-                };
-                if values.len() > limits.max_collection_items {
-                    return Err(RuntimeError::new(
-                        "R_COLLECTION_LIMIT",
-                        "bytes_from_ints exceeds the configured item limit",
-                        instruction.span,
-                    ));
-                }
-                if values.len() > 64 * 1024 * 1024 {
-                    return Err(RuntimeError::new(
-                        "R_ALLOCATION_LIMIT",
-                        "byte value exceeds the 64 MiB limit",
-                        instruction.span,
-                    ));
-                }
-                let mut bytes = Vec::with_capacity(values.len());
-                for value in values.iter() {
-                    let Value::Int(value) = value else {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_from_ints requires List[Int]",
-                            instruction.span,
-                        ));
-                    };
-                    let Some(byte) = value.to_usize().filter(|byte| *byte <= 255) else {
-                        return Err(RuntimeError::new(
-                            "R_BYTE_RANGE",
-                            "bytes_from_ints items must be between 0 and 255",
-                            instruction.span,
-                        ));
-                    };
-                    bytes.push(byte as u8);
-                }
-                charge_allocation(budget.as_ref(), bytes.capacity(), instruction.span)?;
-                push_stack!(Value::Bytes(Shared::new(bytes)));
+                let values = pop!();
+                push_stack!(run_bytes_from_ints(
+                    values,
+                    limits,
+                    budget.as_ref(),
+                    instruction.span
+                )?);
             }
             Op::BytesFromText => {
                 let text = pop!();
@@ -3628,55 +3588,13 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?);
             }
             Op::BytesJoin => {
-                let values = match pop!() {
-                    Value::List(values) => values,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_join requires List[Bytes]",
-                            instruction.span,
-                        ));
-                    }
-                };
-                if values.len() > limits.max_collection_items {
-                    return Err(RuntimeError::new(
-                        "R_COLLECTION_LIMIT",
-                        "bytes_join exceeds the configured item limit",
-                        instruction.span,
-                    ));
-                }
-                let mut total = 0usize;
-                for value in values.iter() {
-                    let Value::Bytes(bytes) = value else {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_join requires List[Bytes]",
-                            instruction.span,
-                        ));
-                    };
-                    total = total.checked_add(bytes.len()).ok_or_else(|| {
-                        RuntimeError::new(
-                            "R_ALLOCATION_LIMIT",
-                            "joined byte value length overflow",
-                            instruction.span,
-                        )
-                    })?;
-                    if total > 64 * 1024 * 1024 {
-                        return Err(RuntimeError::new(
-                            "R_ALLOCATION_LIMIT",
-                            "joined byte value exceeds the 64 MiB limit",
-                            instruction.span,
-                        ));
-                    }
-                }
-                charge_allocation(budget.as_ref(), total, instruction.span)?;
-                let mut bytes = Vec::with_capacity(total);
-                for value in values.iter() {
-                    if let Value::Bytes(part) = value {
-                        bytes.extend_from_slice(part);
-                    }
-                }
-                push_stack!(Value::Bytes(Shared::new(bytes)));
+                let values = pop!();
+                push_stack!(run_bytes_join(
+                    values,
+                    limits,
+                    budget.as_ref(),
+                    instruction.span
+                )?);
             }
             Op::Float64Bits => match pop!() {
                 Value::Float64(value) => {
@@ -6283,6 +6201,26 @@ pub fn live_memory() -> Option<usize> {
     LIVE_MEMORY_PROBE.get().map(|probe| probe())
 }
 
+static LIVE_MEMORY_SHARED: AtomicBool = AtomicBool::new(false);
+
+/// Says the process runs several programs at once, each under its own limit (`guion test`
+/// runs its tests side by side). The memory the process holds is then no measure of one of
+/// them, so growth is not held to it and machine code's charges are not compared with it;
+/// each program is held by its charges, refilled from the memory held as before.
+pub fn set_live_memory_shared(shared: bool) {
+    LIVE_MEMORY_SHARED.store(shared, Ordering::Relaxed);
+}
+
+/// The memory this run holds, where the process holds no other run's (`live_memory`, unless
+/// `set_live_memory_shared` said otherwise).
+pub fn run_live_memory() -> Option<usize> {
+    if LIVE_MEMORY_SHARED.load(Ordering::Relaxed) {
+        None
+    } else {
+        live_memory()
+    }
+}
+
 impl AllocationPool {
     pub fn new(limit: usize) -> Self {
         Self::with_remaining(limit, limit)
@@ -6431,7 +6369,7 @@ impl AllocationPool {
     /// out.
     #[cold]
     fn check_live_memory(&self) {
-        let Some(held) = live_memory() else {
+        let Some(held) = run_live_memory() else {
             self.unchecked.store(usize::MAX, Ordering::Relaxed);
             return;
         };
@@ -6754,7 +6692,7 @@ impl Budget {
     /// The bytes this run may still hold by the memory the process holds now, when a probe is
     /// registered: what a growth step is measured against before it is taken.
     pub fn live_room(&self) -> Option<usize> {
-        live_memory().map(|held| {
+        run_live_memory().map(|held| {
             self.allocation
                 .limit()
                 .saturating_sub(held)
@@ -9025,7 +8963,8 @@ fn net_signature(function: guion_model::NetFunction) -> (Vec<Type>, Type) {
 /// The type a regex function pushes: `Result[T, Text]` for the original functions (the error is the
 /// pattern's compile message) and `Result[T, StdError]` for the format 104 ones; `escape` cannot
 /// fail.
-pub(crate) fn regex_result_type(function: RegexFunction) -> Type {
+#[doc(hidden)]
+pub fn regex_result_type(function: RegexFunction) -> Type {
     let list = |t: Type| Type::List(Box::new(t));
     let (ok, error) = match function {
         RegexFunction::IsMatch => (Type::Bool, Type::Text),
@@ -10543,6 +10482,114 @@ pub fn run_codec(
     }
     charge_allocation(budget, new_value_allocation(&value), span)?;
     Ok(value)
+}
+
+/// A regex operation, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_regex(
+    function: RegexFunction,
+    operands: Vec<Value>,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let value = apply_regex(function, operands)
+        .map_err(|(code, message)| RuntimeError::new(code, message, span))?;
+    charge_allocation(budget, new_value_allocation(&value), span)?;
+    Ok(value)
+}
+
+/// `bytes_from_ints`, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_bytes_from_ints(
+    values: Value,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let invalid =
+        || RuntimeError::new("R_TYPE_INVALID", "bytes_from_ints requires List[Int]", span);
+    let Value::List(values) = values else {
+        return Err(invalid());
+    };
+    if values.len() > limits.max_collection_items {
+        return Err(RuntimeError::new(
+            "R_COLLECTION_LIMIT",
+            "bytes_from_ints exceeds the configured item limit",
+            span,
+        ));
+    }
+    if values.len() > 64 * 1024 * 1024 {
+        return Err(RuntimeError::new(
+            "R_ALLOCATION_LIMIT",
+            "byte value exceeds the 64 MiB limit",
+            span,
+        ));
+    }
+    let mut bytes = Vec::with_capacity(values.len());
+    for value in values.iter() {
+        let Value::Int(value) = value else {
+            return Err(invalid());
+        };
+        let Some(byte) = value.to_usize().filter(|byte| *byte <= 255) else {
+            return Err(RuntimeError::new(
+                "R_BYTE_RANGE",
+                "bytes_from_ints items must be between 0 and 255",
+                span,
+            ));
+        };
+        bytes.push(byte as u8);
+    }
+    charge_allocation(budget, bytes.capacity(), span)?;
+    Ok(Value::Bytes(Shared::new(bytes)))
+}
+
+/// `bytes_join`, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_bytes_join(
+    values: Value,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let invalid = || RuntimeError::new("R_TYPE_INVALID", "bytes_join requires List[Bytes]", span);
+    let Value::List(values) = values else {
+        return Err(invalid());
+    };
+    if values.len() > limits.max_collection_items {
+        return Err(RuntimeError::new(
+            "R_COLLECTION_LIMIT",
+            "bytes_join exceeds the configured item limit",
+            span,
+        ));
+    }
+    let mut total = 0usize;
+    for value in values.iter() {
+        let Value::Bytes(bytes) = value else {
+            return Err(invalid());
+        };
+        total = total.checked_add(bytes.len()).ok_or_else(|| {
+            RuntimeError::new(
+                "R_ALLOCATION_LIMIT",
+                "joined byte value length overflow",
+                span,
+            )
+        })?;
+        if total > 64 * 1024 * 1024 {
+            return Err(RuntimeError::new(
+                "R_ALLOCATION_LIMIT",
+                "joined byte value exceeds the 64 MiB limit",
+                span,
+            ));
+        }
+    }
+    charge_allocation(budget, total, span)?;
+    let mut bytes = Vec::with_capacity(total);
+    for value in values.iter() {
+        if let Value::Bytes(part) = value {
+            bytes.extend_from_slice(part);
+        }
+    }
+    Ok(Value::Bytes(Shared::new(bytes)))
 }
 
 /// `bytes_from_text`, with its errors and charges, for both tiers.

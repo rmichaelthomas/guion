@@ -3320,7 +3320,7 @@ impl NativeBackend {
                                         Some(Type::List(item))
                                             if matches!(
                                                 &**item,
-                                                Type::Record(_) | Type::Map(_)
+                                                Type::Record(_) | Type::Map(_) | Type::Bytes
                                             ) =>
                                         {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_RECORD_LIST_TAG;
@@ -3332,6 +3332,13 @@ impl NativeBackend {
                                         }
                                         Some(ty) if collections::is_rows(ty) => {
                                             tags[*slot] = rows_safepoint_tag(ty);
+                                        }
+                                        Some(ty) if scalar_record_index(ty, records).is_some() => {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_SCALAR_RECORD_TAG;
+                                        }
+                                        Some(ty) if layout_record_index(ty, records).is_some() => {
+                                            tags[*slot] = crate::NATIVE_SAFEPOINT_TYPED_BASE
+                                                + crate::intern_type(ty);
                                         }
                                         // An `Option` or `Result` that holds a list is stored
                                         // again from its value, by its type.
@@ -5669,8 +5676,12 @@ impl NativeBackend {
                         let Type::List(item_type) = &list_type else {
                             return Err("list update on a value that is not a list".to_owned());
                         };
-                        let kind = native_list_kind(item_type)
-                            .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        let kind = if !set && copied_handle_item(item_type, records) {
+                            NATIVE_LIST_COPIED_HANDLE_KIND
+                        } else {
+                            native_list_kind(item_type)
+                                .ok_or_else(|| "unsupported native list item".to_owned())?
+                        };
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let list_index = if set {
                             Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
@@ -6728,6 +6739,10 @@ impl NativeBackend {
                     | Op::Fs(_)
                     | Op::Codec(_)
                     | Op::BytesFromText
+                    | Op::BytesJoin
+                    | Op::BytesFromInts
+                    | Op::Regex(_)
+                    | Op::MapGetOption
                     | Op::JsonNull
                     | Op::FileErrorCode
                     | Op::FileErrorMessage

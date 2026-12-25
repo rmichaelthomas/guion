@@ -16,7 +16,9 @@ use guion_vm_core::{
     HostOpContext, OutputStream, RegisterPrograms, RuntimeProfileCounters, VmFrame, VmHost,
     VmLimits,
 };
-pub use guion_vm_core::{live_memory, set_live_memory_probe, set_thread_memory_release};
+pub use guion_vm_core::{
+    live_memory, set_live_memory_probe, set_live_memory_shared, set_thread_memory_release,
+};
 use std::{
     cmp::Ordering as CmpOrdering,
     collections::{BTreeMap, HashMap, HashSet},
@@ -9220,7 +9222,7 @@ impl Instance {
         if refused == 0
             || outcome.status != 1
             || native_arena.host_error.is_some()
-            || guion_vm_core::live_memory().is_none()
+            || guion_vm_core::run_live_memory().is_none()
         {
             return;
         }
@@ -11686,7 +11688,7 @@ fn handle_item(arena: &NativeListArena, value: i64) -> Option<bool> {
     let fits = match item {
         Value::Text(text) => text.len() <= limits.max_text_bytes,
         Value::Array(_) => true,
-        Value::Record(_, _) | Value::Map(_) => {
+        Value::Record(_, _) | Value::Map(_) | Value::Bytes(_) => {
             guion_vm_core::stored_limit_error(item, limits, Span::default()).is_none()
         }
         _ => false,
@@ -12129,6 +12131,9 @@ unsafe extern "C" fn native_list_push_value(
         return 0;
     }
     let arena = unsafe { &mut *arena };
+    if kind == native_backend::NATIVE_LIST_COPIED_HANDLE_KIND {
+        return arena.push_copied_handle_list(list, value).unwrap_or(0);
+    }
     if !native_list_item_fits(arena, kind, value) {
         return 0;
     }

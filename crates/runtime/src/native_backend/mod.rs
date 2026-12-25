@@ -388,6 +388,12 @@ pub(crate) fn native_host_signature(op: &Op) -> Option<(Vec<Type>, Type)> {
             Some(guion_vm_core::codec_signature(*function))
         }
         Op::BytesFromText => Some((vec![Type::Text], Type::Bytes)),
+        Op::BytesJoin => Some((vec![Type::List(Box::new(Type::Bytes))], Type::Bytes)),
+        Op::BytesFromInts => Some((vec![Type::List(Box::new(Type::Int))], Type::Bytes)),
+        Op::Regex(function) if native_regex_function(*function) => Some((
+            function.operand_types(),
+            guion_vm_core::regex_result_type(*function),
+        )),
         Op::Fs(function) => Some((
             vec![Type::Text; function.arity()],
             guion_vm_core::fs_result_type(*function),
@@ -404,6 +410,22 @@ pub(crate) fn native_host_signature(op: &Op) -> Option<(Vec<Type>, Type)> {
         }
         _ => None,
     }
+}
+
+/// The regex operations machine code runs through the runtime: those that answer with text or a
+/// `Bool` (a list inside a `Result` would have to be adopted).
+pub(crate) fn native_regex_function(function: guion_model::RegexFunction) -> bool {
+    use guion_model::RegexFunction as R;
+    matches!(
+        function,
+        R::IsMatch
+            | R::Replace
+            | R::ReplaceFirst
+            | R::Escape
+            | R::Compile
+            | R::Sub
+            | R::ReplaceCount
+    )
 }
 
 /// The result type of a host operation, without building its operands' types where the
@@ -429,8 +451,9 @@ pub(crate) fn native_host_arity(op: &Op) -> Option<usize> {
         Op::Fs(function) => Some(function.arity()),
         Op::JsonNull => Some(0),
         Op::Codec(function) if !function.is_integer_bit_operation() => Some(function.arity()),
-        Op::BytesFromText => Some(1),
-        Op::JsonTryGetText | Op::JsonTryGetInt => Some(2),
+        Op::BytesFromText | Op::BytesJoin | Op::BytesFromInts => Some(1),
+        Op::Regex(function) if native_regex_function(*function) => Some(function.arity()),
+        Op::JsonTryGetText | Op::JsonTryGetInt | Op::MapGetOption => Some(2),
         Op::Xml(function) => Some(function.arity()),
         Op::Charset(function) => Some(function.arity()),
         Op::Frames(function) if native_frames_function(*function) => Some(function.arity()),
@@ -2610,14 +2633,17 @@ impl<'a> ListFlow<'a> {
                 continue;
             }
             return match &instruction.op {
-                // `text_join` reads the items and keeps nothing of the list, and an array kernel
-                // (`array_f64`, a shape, the parts of `array_concat`) copies what it reads.
+                // `text_join` and `bytes_join` read the items and keep nothing of the list, and
+                // an array kernel (`array_f64`, a shape, the parts of `array_concat`) copies
+                // what it reads.
                 Op::Length
                 | Op::Index
                 | Op::List(_)
                 | Op::Equal
                 | Op::NotEqual
                 | Op::TextJoin
+                | Op::BytesJoin
+                | Op::BytesFromInts
                 | Op::AssertValues
                 | Op::Array(_, _) => Ok(()),
                 // `set_of(xs)` reads the items, and `let ys = list_insert(xs, i, v)` copies a
@@ -2708,6 +2734,7 @@ fn list_local_is_exclusive_unchecked(
                                     | Type::Float64
                                     | Type::Bool
                                     | Type::Text
+                                    | Type::Bytes
                                     | Type::Array(_)
                                     | Type::Map(_)
                                     | Type::Record(_)
@@ -2740,7 +2767,7 @@ fn list_local_is_exclusive_unchecked(
                         flow.function.code.get(ip + 1).map(|next| &next.op),
                         Some(Op::Return)
                     );
-                if !returned {
+                if !returned && !(allow_return && returned_inside_a_value(flow, ip)) {
                     if let Err(blocker) = flow.load_is_read_only(ip, &flow.alias_stores) {
                         if !captured_by_a_held_closure(flow, ip, local)
                             && !collections::row_joins_a_list(flow, ip, local)
@@ -2754,6 +2781,48 @@ fn list_local_is_exclusive_unchecked(
         }
     }
     Ok(())
+}
+
+/// Whether what the load at `ip` leaves is returned inside a record, `Option` or `Result` made
+/// of it right there (`return Found(items, true)`, `return Ok(Found(items, n))`): from the load
+/// to the `Return` there is nothing but loads, constants, arithmetic, comparisons, field reads
+/// and those constructors, no jump lands among them, and the `Return` hands back the one value they made. The function's names for
+/// the list end with the call, as they do for `return items`, so the value is its only holder.
+fn returned_inside_a_value(flow: &ListFlow<'_>, ip: usize) -> bool {
+    let code = &flow.function.code;
+    let mut at = ip + 1;
+    loop {
+        if flow.jump_targets.get(at).copied().unwrap_or(true) {
+            return false;
+        }
+        match code.get(at).map(|next| &next.op) {
+            Some(Op::Return) => return at > ip + 1 && flow.depths.get(at) == Some(&Some(1)),
+            Some(
+                Op::Load(_)
+                | Op::Const(_)
+                | Op::Constant(_)
+                | Op::MakeRecord(_, _)
+                | Op::MakeOk
+                | Op::MakeErr
+                | Op::MakeSome
+                // What works out the value's other fields keeps nothing.
+                | Op::Less
+                | Op::LessEqual
+                | Op::Greater
+                | Op::GreaterEqual
+                | Op::Equal
+                | Op::NotEqual
+                | Op::Add
+                | Op::Subtract
+                | Op::Multiply
+                | Op::Not
+                | Op::Negate
+                | Op::Length
+                | Op::GetField(_, _),
+            ) => at += 1,
+            _ => return false,
+        }
+    }
 }
 
 /// Whether the load at `ip` of the list local `local` is captured by a closure that a local then
@@ -3268,6 +3337,35 @@ fn list_parameter_keeps_nothing(
         PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() - 1));
         keeps_nothing
     })
+}
+
+/// The kind `native_list_push_value` is told for a list of records or `Bytes` it always copies
+/// (`copied_handle_push`).
+pub(crate) const NATIVE_LIST_COPIED_HANDLE_KIND: i64 = 64;
+
+/// Whether the `list_push(xs, v)` at `ip` always copies its list in the interpreter: `xs` is
+/// read from a local, which still holds it, and the update is not what the function returns
+/// (where the interpreter would let go of the local first).
+pub(crate) fn push_always_copies(function: &Function, functions: &[Function], ip: usize) -> bool {
+    matches!(function.code[ip].op, Op::ListPush)
+        && !matches!(
+            function.code.get(ip + 1).map(|next| &next.op),
+            Some(Op::Return)
+        )
+        && update_operand_is_loaded(function, functions, ip)
+}
+
+/// The items of a list `list_push` copies as handles where the push always copies
+/// (`push_always_copies`): `Bytes`, and records that are not blocks of words.
+pub(crate) fn copied_handle_item(item: &Type, records: &[guion_model::RecordDefinition]) -> bool {
+    match item {
+        Type::Bytes => true,
+        Type::Record(name) => records
+            .iter()
+            .find(|record| record.name == *name)
+            .is_some_and(|record| !native_record_has_native_layout(record, records)),
+        _ => false,
+    }
 }
 
 /// The item types `list_push` and `list_set` that hand back a list run with in machine code.
@@ -4222,7 +4320,8 @@ fn find_native_types(
                 if matches!(instruction.op, Op::ListSet) {
                     matches!(next, Some(Op::Return)) && !tracked
                 } else {
-                    !tracked
+                    // A push the interpreter always copies needs no holder told.
+                    !tracked && !push_always_copies(function, functions, ip)
                 }
             }
             Op::Call(target, _) => {
@@ -4550,6 +4649,8 @@ fn find_native_types(
                             | Op::GetError
                             | Op::Collection(_)
                             | Op::CollectionLocal(_, _)
+                            // The list a codec makes of bytes (`bytes_to_ints`).
+                            | Op::Codec(_)
                     )
                     && !owner_tracked_local(function, functions, *slot)
                 {
@@ -4930,6 +5031,20 @@ fn find_native_types(
                 }
                 state.stack.push(Type::Text);
             }
+            // `map_get(map, key)`: the value's type is the map's, so no fixed signature says it.
+            Op::MapGetOption => {
+                if state.stack.pop()? != Type::Text {
+                    return None;
+                }
+                let Type::Map(value) = state.stack.pop()? else {
+                    return None;
+                };
+                // A list read out of a map has to be adopted, which an `Option` does not do.
+                if !is_native_parameter(&value) || matches!(*value, Type::List(_)) {
+                    return None;
+                }
+                state.stack.push(Type::Option(value));
+            }
             op if native_host_arity(op).is_some() => {
                 let (operands, result) = native_host_signature(op)?;
                 for expected in operands.iter().rev() {
@@ -5004,12 +5119,22 @@ fn find_native_types(
                             _ => return None,
                         }
                     }
+                    // Two lists of records are joined by their words (`concat_record_lists`).
                     L::Concat => {
-                        let right = pop_list(&mut state.stack)?;
-                        if pop_list(&mut state.stack)? != right {
+                        let Type::List(right) = state.stack.pop()? else {
+                            return None;
+                        };
+                        if !native_item(&right)
+                            && !records.iter().any(
+                                |record| matches!(&*right, Type::Record(name) if record.name == *name),
+                            )
+                        {
                             return None;
                         }
-                        Type::List(Box::new(right))
+                        if state.stack.pop()? != Type::List(right.clone()) {
+                            return None;
+                        }
+                        Type::List(right)
                     }
                     L::Reverse => Type::List(Box::new(pop_list(&mut state.stack)?)),
                     L::Contains | L::IndexOf | L::Count => {
@@ -5224,7 +5349,11 @@ fn find_native_types(
                 let Type::List(item_type) = state.stack.pop()? else {
                     return None;
                 };
-                if *item_type != value_type || !owner_tracked_item(&item_type, false) {
+                if *item_type != value_type
+                    || !(owner_tracked_item(&item_type, false)
+                        || (copied_handle_item(&item_type, records)
+                            && push_always_copies(function, functions, ip)))
+                {
                     return None;
                 }
                 state.stack.push(Type::List(item_type));
@@ -5601,6 +5730,7 @@ fn find_native_types(
                             | Type::Float64
                             | Type::Bool
                             | Type::Text
+                            | Type::Bytes
                             | Type::Array(_)
                             | Type::Map(_)
                     ) || collections::is_row_or_rows(&value)
@@ -5997,6 +6127,10 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::Codec(_)
         | Op::JsonNull
         | Op::BytesFromText
+        | Op::BytesJoin
+        | Op::BytesFromInts
+        | Op::Regex(_)
+        | Op::MapGetOption
         | Op::FileErrorCode
         | Op::FileErrorMessage
         | Op::FileErrorLine
@@ -6396,7 +6530,8 @@ fn loop_safepoint_roots(
             // A list of records that are not blocks of words is held as values and stored again
             // from them; so is a list of maps. A list of records of scalars keeps its records as one block, copied in
             // one piece and registered once for the whole list.
-            Type::List(item) if matches!(&**item, Type::Record(_) | Type::Map(_)) => {
+            // A list of `Bytes` is held and stored again the same way.
+            Type::List(item) if matches!(&**item, Type::Record(_) | Type::Map(_) | Type::Bytes) => {
                 roots.push(*slot)
             }
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
@@ -6405,6 +6540,10 @@ fn loop_safepoint_roots(
             // A list of rows, or of lists of rows: a handle list of descriptors, which stay where
             // they are.
             ty if collections::is_rows(ty) => roots.push(*slot),
+            // A record of scalars is a block of words, copied over as one.
+            ty if scalar_record_index(ty, records).is_some() => roots.push(*slot),
+            // A record that holds lists of scalars too is carried over as its value.
+            ty if layout_record_index(ty, records).is_some() => roots.push(*slot),
             ty if safepoint_type_ok(ty)
                 && continuation_tag(ty, records) == NATIVE_BRIDGE_TAG_HANDLE =>
             {
@@ -6527,7 +6666,16 @@ fn find_loop_safepoint_status(artifact: &Artifact) -> Vec<LoopSafepoints> {
                 return LoopSafepoints::Blocked(reason);
             };
             let live = live_local_slots_at_ip(function);
+            let depths = stack_depths(function);
             for ip in 0..function.code.len() {
+                // A jump nothing reaches (the end of a loop body that always returns or
+                // continues) is never run, and machine code has none for it.
+                if depths
+                    .as_ref()
+                    .is_some_and(|depths| depths.get(ip).is_some_and(Option::is_none))
+                {
+                    continue;
+                }
                 if !loop_backedge_allocates_arena_values(
                     function,
                     &artifact.functions,
@@ -6626,6 +6774,10 @@ fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
             | Op::TextParseFloat
             | Op::Fs(_)
             | Op::BytesFromText
+            | Op::BytesJoin
+            | Op::BytesFromInts
+            | Op::Regex(_)
+            | Op::MapGetOption
             | Op::FileErrorCode
             | Op::FileErrorMessage
             | Op::JsonTryGet
