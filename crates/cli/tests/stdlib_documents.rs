@@ -102,6 +102,9 @@ fn std_document_reads_each_office_format() {
         "marks.docx",
         "marks.odt",
         "poi-61586.doc",
+        "poi-word6.doc",
+        "poi-word95.doc",
+        "styles.doc",
     ];
     for file in files {
         std::fs::copy(

@@ -1,22 +1,23 @@
-//! Word 97-2003 (`.doc`): the text of the piece table ([MS-DOC]) out of its compound file
-//! ([MS-CFB]). Character formatting is not read. Cells and rows are told apart by their marks
-//! alone: a mark with nothing since the mark before it ends the row.
+//! Word 97-2003 (`.doc`, [MS-DOC]) and Word 6 and 95: the text of the piece table out of its
+//! compound file ([MS-CFB]), with the formatting `docformat` reads. Cells and rows are told apart
+//! by their marks alone: a mark with nothing since the mark before it ends the row.
 
 use std::collections::{HashMap, HashSet};
 
 use guion_encodings::{decode, Encoding};
 
+use crate::docformat::{Format, Sheet};
 use crate::docx::field_link;
 use crate::{push_run, Block, Budget, Cell, Comment, Document, Error, Note, Run};
 
 const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
 
-fn u16_at(data: &[u8], at: usize) -> u16 {
+pub(crate) fn u16_at(data: &[u8], at: usize) -> u16 {
     data.get(at..at + 2)
         .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
 }
 
-fn u32_at(data: &[u8], at: usize) -> u32 {
+pub(crate) fn u32_at(data: &[u8], at: usize) -> u32 {
     data.get(at..at + 4)
         .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
@@ -180,112 +181,128 @@ impl<'a> Compound<'a> {
     }
 }
 
-/// A span of file positions whose characters are not what the pieces hold: deleted by a tracked
-/// change, or standing for a character of a symbol font.
-struct Marked {
-    from: u32,
-    to: u32,
-    symbol: Option<char>,
+/// The characters of a document in order, and for each its format and place in the file.
+struct Text {
+    characters: Vec<char>,
+    formats: Vec<u32>,
+    places: Vec<u32>,
 }
 
-/// The marked spans, out of the pages of character properties.
-fn marked(word: &[u8], bins: &[u8], fonts: &[String]) -> Vec<Marked> {
-    let mut out = Vec::new();
-    let count = bins.len().saturating_sub(4) / 8;
-    let mut pages = HashSet::new();
-    for i in 0..count {
-        let page = u32_at(bins, (count + 1) * 4 + i * 4) & 0x3F_FFFF;
-        if !pages.insert(page) {
-            continue;
-        }
-        let at = page as usize * 512;
-        let Some(page) = word.get(at..at + 512) else {
-            continue;
-        };
-        let runs = usize::from(page[511]).min(101);
-        for run in 0..runs {
-            let offset = usize::from(page[(runs + 1) * 4 + run]) * 2;
-            if offset == 0 || offset >= 511 {
-                continue;
-            }
-            let end = (offset + 1 + usize::from(page[offset])).min(511);
-            let mut properties = &page[offset + 1..end];
-            let (mut deleted, mut symbol) = (false, None);
-            while properties.len() >= 2 {
-                let code = u16_at(properties, 0);
-                let size = match code >> 13 {
-                    0 | 1 => 1,
-                    2 | 4 | 5 => 2,
-                    3 => 4,
-                    7 => 3,
-                    _ => 1 + usize::from(properties.get(2).copied().unwrap_or(0)),
-                };
-                if code == 0x0800 {
-                    // 129 is "the opposite of the style", and no style deletes.
-                    deleted = matches!(properties.get(2), Some(1 | 129));
-                }
-                if code == 0x6A09 {
-                    let in_symbol_font = fonts
-                        .get(usize::from(u16_at(properties, 2)))
-                        .is_some_and(|name| name == "Symbol");
-                    symbol = char::from_u32(u32::from(u16_at(properties, 4))).map(|c| {
-                        if in_symbol_font {
-                            crate::symbol(c)
-                        } else {
-                            c
+/// UTF-16 units as they come, before pairs are joined.
+#[derive(Default)]
+struct Units {
+    units: Vec<u16>,
+    formats: Vec<u32>,
+    places: Vec<u32>,
+}
+
+impl Units {
+    fn push(&mut self, unit: u16, format: u32, place: u32) {
+        self.units.push(unit);
+        self.formats.push(format);
+        self.places.push(place);
+    }
+
+    /// The bytes of the file from `start` to `end`, as UTF-16 units or 8-bit characters.
+    fn take(
+        &mut self,
+        word: &[u8],
+        (start, end): (usize, usize),
+        wide: bool,
+        sheet: &mut Sheet,
+        language: u16,
+    ) {
+        let mut at = start;
+        while at < end {
+            // One run of one format at a time.
+            let stop = (sheet.run_end(at as u32) as usize).clamp(at + 1, end);
+            let (format, special) = sheet.at(at as u32);
+            let encoding = if wide {
+                None
+            } else if sheet.old {
+                Some(sheet.encoding(at as u32, language))
+            } else {
+                Some(Encoding::for_label("windows-1252").expect("a known label"))
+            };
+            while at < stop {
+                let mut size = if wide { 2 } else { 1 };
+                let mut units = [0u16; 2];
+                let count = match encoding {
+                    None => {
+                        units[0] = u16_at(word, at);
+                        1
+                    }
+                    Some(encoding) => {
+                        let lead = word[at];
+                        let double = ["Shift_JIS", "GBK", "EUC-KR", "Big5"]
+                            .contains(&encoding.name())
+                            && lead >= 0x81
+                            && !(encoding.name() == "Shift_JIS" && (0xA0..0xE0).contains(&lead));
+                        if double && at + 1 < end {
+                            size = 2;
                         }
-                    });
+                        let decoded = decode(&word[at..at + size], encoding);
+                        let mut count = 0;
+                        for unit in decoded.encode_utf16().take(2) {
+                            units[count] = unit;
+                            count += 1;
+                        }
+                        count
+                    }
+                };
+                if let Some(symbol) = special.symbol {
+                    self.push(symbol.encode_utf16(&mut [0; 2])[0], format, at as u32);
+                } else {
+                    for &unit in &units[..count] {
+                        // A deleted character keeps its place in the counting.
+                        let unit = if special.deleted { 0 } else { unit };
+                        self.push(unit, format, at as u32);
+                    }
                 }
-                properties = properties.get(2 + size..).unwrap_or(&[]);
-            }
-            if deleted || symbol.is_some() {
-                out.push(Marked {
-                    from: u32_at(page, run * 4),
-                    to: u32_at(page, run * 4 + 4),
-                    symbol: if deleted { None } else { symbol },
-                });
+                at += size;
             }
         }
     }
-    out.sort_by_key(|m| m.from);
-    out
-}
 
-/// The names of the fonts, by their number.
-fn font_names(table: &[u8]) -> Vec<String> {
-    let count = usize::from(u16_at(table, 0)).min(2000);
-    let mut at = 4;
-    let mut out = Vec::new();
-    while out.len() < count {
-        let Some(&length) = table.get(at) else {
-            break;
-        };
-        let entry = table
-            .get(at + 1..at + 1 + usize::from(length))
-            .unwrap_or(&[]);
-        let name = entry.get(39..).unwrap_or(&[]);
-        out.push(
-            char::decode_utf16((0..name.len() / 2).map(|i| u16_at(name, i * 2)))
-                .map(|c| c.unwrap_or('\u{fffd}'))
-                .take_while(|&c| c != '\0')
-                .collect(),
-        );
-        at += 1 + usize::from(length);
-    }
-    out
-}
-
-/// The characters of a document in order, out of its pieces.
-fn characters(word: &[u8], clx: &[u8], marks: &[Marked], limit: usize) -> Result<Vec<char>, Error> {
-    let changed = |unit: u16, fc: usize| -> u16 {
-        let at = marks.partition_point(|m| m.from as usize <= fc);
-        match at.checked_sub(1).map(|i| &marks[i]) {
-            Some(mark) if fc < mark.to as usize => {
-                mark.symbol.map_or(0, |c| c.encode_utf16(&mut [0; 2])[0])
+    fn finish(self) -> Text {
+        // Positions count UTF-16 units, so a character outside the basic plane keeps two places.
+        let units = self.units;
+        let mut characters = Vec::with_capacity(units.len());
+        let mut i = 0;
+        while i < units.len() {
+            let unit = units[i];
+            if (0xD800..0xDC00).contains(&unit)
+                && units
+                    .get(i + 1)
+                    .is_some_and(|l| (0xDC00..0xE000).contains(l))
+            {
+                let scalar = 0x10000
+                    + ((u32::from(unit) - 0xD800) << 10)
+                    + (u32::from(units[i + 1]) - 0xDC00);
+                characters.push('\0');
+                characters.push(char::from_u32(scalar).unwrap_or('\u{fffd}'));
+                i += 2;
+            } else {
+                characters.push(char::from_u32(u32::from(unit)).unwrap_or('\u{fffd}'));
+                i += 1;
             }
-            _ => unit,
         }
-    };
+        Text {
+            characters,
+            formats: self.formats,
+            places: self.places,
+        }
+    }
+}
+
+/// The text out of its pieces.
+fn pieces(
+    word: &[u8],
+    clx: &[u8],
+    sheet: &mut Sheet,
+    language: u16,
+    limit: usize,
+) -> Result<Text, Error> {
     let mut at = 0;
     while clx.get(at) == Some(&1) {
         at += 3 + u16_at(clx, at + 1) as usize;
@@ -296,65 +313,48 @@ fn characters(word: &[u8], clx: &[u8], marks: &[Marked], limit: usize) -> Result
     let length = (u32_at(clx, at + 1) as usize).min(clx.len().saturating_sub(at + 5));
     let table = &clx[at + 5..at + 5 + length];
     let count = length.saturating_sub(4) / 12;
-    let windows_1252 = Encoding::for_label("windows-1252").expect("a known label");
-    let mut units: Vec<u16> = Vec::new();
+    let mut out = Units::default();
     for i in 0..count {
         let (from, to) = (u32_at(table, i * 4), u32_at(table, i * 4 + 4));
         let size = to.saturating_sub(from) as usize;
-        if units.len().saturating_add(size) > limit {
+        if out.units.len().saturating_add(size) > limit {
             return Err(Error::limit("text"));
         }
         let place = u32_at(table, (count + 1) * 4 + i * 8 + 2);
-        let compressed = place & 0x4000_0000 != 0;
-        let place = (place & 0x3FFF_FFFF) as usize;
-        if compressed {
-            let start = (place / 2).min(word.len());
-            let bytes = &word[start..(start + size).min(word.len())];
-            let text = decode(bytes, windows_1252);
-            units.extend(
-                text.encode_utf16()
-                    .enumerate()
-                    .map(|(i, unit)| changed(unit, start + i)),
-            );
-            units.resize(units.len() + size - bytes.len(), 0x20);
+        // Word 6 gives the place as it is, to 8-bit text.
+        let (place, wide) = if sheet.old {
+            (place as usize, false)
+        } else if place & 0x4000_0000 != 0 {
+            ((place & 0x3FFF_FFFF) as usize / 2, false)
         } else {
-            let start = place.min(word.len());
-            let bytes = &word[start..(start + size * 2).min(word.len())];
-            let mut piece: Vec<u16> = (0..bytes.len() / 2)
-                .map(|i| changed(u16_at(bytes, i * 2), start + i * 2))
-                .collect();
-            piece.resize(size, 0x20);
-            units.extend(piece);
+            ((place & 0x3FFF_FFFF) as usize, true)
+        };
+        let start = place.min(word.len());
+        let mut end = (start + size * if wide { 2 } else { 1 }).min(word.len());
+        if wide {
+            end -= (end - start) % 2;
+        }
+        let before = out.units.len();
+        out.take(word, (start, end), wide, sheet, language);
+        while out.units.len() < before + size {
+            out.push(0x20, 0, 0);
         }
     }
-    // Positions count UTF-16 units, so a character outside the basic plane keeps two places.
-    let mut out = Vec::with_capacity(units.len());
-    let mut i = 0;
-    while i < units.len() {
-        let unit = units[i];
-        if (0xD800..0xDC00).contains(&unit)
-            && units
-                .get(i + 1)
-                .is_some_and(|l| (0xDC00..0xE000).contains(l))
-        {
-            let scalar =
-                0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(units[i + 1]) - 0xDC00);
-            out.push('\0');
-            out.push(char::from_u32(scalar).unwrap_or('\u{fffd}'));
-            i += 2;
-        } else {
-            out.push(char::from_u32(u32::from(unit)).unwrap_or('\u{fffd}'));
-            i += 1;
-        }
-    }
-    Ok(out)
+    Ok(out.finish())
 }
 
-/// The blocks of a run of characters.
-fn blocks(text: &[char], budget: &mut Budget) -> Result<Vec<Block>, Error> {
+/// The blocks of a run of characters, which begin at `start` in the text.
+fn blocks(
+    text: &Text,
+    start: usize,
+    length: usize,
+    sheet: &Sheet,
+    budget: &mut Budget,
+) -> Result<Vec<Block>, Error> {
     let mut out = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     let mut said = String::new();
+    let mut format = 0u32;
     let mut row: Vec<Cell> = Vec::new();
     let mut rows: Vec<Vec<Cell>> = Vec::new();
     // Each open field: its code, and whether its result is being read.
@@ -365,6 +365,7 @@ fn blocks(text: &[char], budget: &mut Budget) -> Result<Vec<Block>, Error> {
     fn flush(
         said: &mut String,
         link: &str,
+        format: &Format,
         runs: &mut Vec<Run>,
         budget: &mut Budget,
     ) -> Result<(), Error> {
@@ -372,11 +373,45 @@ fn blocks(text: &[char], budget: &mut Budget) -> Result<Vec<Block>, Error> {
             budget.item(said.len() + link.len())?;
             let mut run = Run::plain(std::mem::take(said));
             run.link = link.to_owned();
+            run.bold = format.bold;
+            run.italic = format.italic;
+            run.underline = format.underline;
+            run.strike = format.strike;
+            run.size = f64::from(format.half_points) / 2.0;
+            run.font.clone_from(&format.font);
+            run.color.clone_from(&format.color);
             push_run(runs, run);
         }
         Ok(())
     }
-    for &c in text {
+    // A paragraph with the style of the mark that ends it.
+    let paragraph = |runs: Vec<Run>, at: usize| {
+        let mut block = Block::paragraph(runs);
+        let place = text.places.get(at).copied().unwrap_or(0);
+        let (name, level) = sheet.style(sheet.paragraph_style(place));
+        if level > 0 {
+            block.kind = "heading";
+            block.level = level;
+        }
+        if name != "Normal" {
+            block.style = name.to_owned();
+        }
+        block
+    };
+    macro_rules! flush {
+        () => {
+            flush(
+                &mut said,
+                &link,
+                &sheet.formats[format as usize],
+                &mut runs,
+                budget,
+            )?
+        };
+    }
+    let end = start.saturating_add(length).min(text.characters.len());
+    for at in start.min(end)..end {
+        let c = text.characters[at];
         match c {
             '\u{13}' => {
                 if fields.len() < 32 {
@@ -388,14 +423,14 @@ fn blocks(text: &[char], budget: &mut Budget) -> Result<Vec<Block>, Error> {
                     field.1 = true;
                     let target = field_link(&field.0);
                     if !target.is_empty() {
-                        flush(&mut said, &link, &mut runs, budget)?;
+                        flush!();
                         link = target;
                     }
                 }
             }
             '\u{15}' => {
                 if fields.pop().is_some_and(|f| !field_link(&f.0).is_empty()) {
-                    flush(&mut said, &link, &mut runs, budget)?;
+                    flush!();
                     link.clear();
                 }
             }
@@ -411,12 +446,12 @@ fn blocks(text: &[char], budget: &mut Budget) -> Result<Vec<Block>, Error> {
                 if c == '\u{c}' && said.is_empty() && runs.is_empty() {
                     continue;
                 }
-                flush(&mut said, &link, &mut runs, budget)?;
+                flush!();
                 budget.item(0)?;
                 if !rows.is_empty() && row.is_empty() {
                     out.push(Block::table(std::mem::take(&mut rows)));
                 }
-                out.push(Block::paragraph(std::mem::take(&mut runs)));
+                out.push(paragraph(std::mem::take(&mut runs), at));
                 just_ended_cell = false;
             }
             '\u{7}' => {
@@ -425,25 +460,35 @@ fn blocks(text: &[char], budget: &mut Budget) -> Result<Vec<Block>, Error> {
                     rows.push(std::mem::take(&mut row));
                     just_ended_cell = false;
                 } else {
-                    flush(&mut said, &link, &mut runs, budget)?;
+                    flush!();
                     row.push(Cell {
-                        blocks: vec![Block::paragraph(std::mem::take(&mut runs))],
+                        blocks: vec![paragraph(std::mem::take(&mut runs), at)],
                         column_span: 1,
                         row_span: 1,
                     });
                     just_ended_cell = true;
                 }
             }
-            '\u{b}' => said.push('\n'),
-            '\t' => said.push('\t'),
-            '\u{1e}' => said.push('\u{2011}'),
-            '\u{1f}' => said.push('\u{ad}'),
             // Picture, note and comment marks, and the halves already joined.
-            '\0'..='\u{1f}' => {}
-            _ => said.push(c),
+            '\0'..='\u{8}' | '\u{e}'..='\u{1d}' => {}
+            _ => {
+                let c = match c {
+                    '\u{b}' => '\n',
+                    '\u{1e}' => '\u{2011}',
+                    '\u{1f}' => '\u{ad}',
+                    c if c < ' ' && c != '\t' => continue,
+                    c => c,
+                };
+                let next = text.formats[at];
+                if next != format {
+                    flush!();
+                    format = next;
+                }
+                said.push(c);
+            }
         }
     }
-    flush(&mut said, &link, &mut runs, budget)?;
+    flush!();
     if !row.is_empty() {
         rows.push(row);
     }
@@ -451,7 +496,7 @@ fn blocks(text: &[char], budget: &mut Budget) -> Result<Vec<Block>, Error> {
         out.push(Block::table(rows));
     }
     if !runs.is_empty() {
-        out.push(Block::paragraph(runs));
+        out.push(paragraph(runs, end.saturating_sub(1)));
     }
     Ok(out)
 }
@@ -509,11 +554,15 @@ pub(crate) fn read(data: &[u8], budget: &mut Budget) -> Result<Document, Error> 
     let word = compound
         .stream("WordDocument")?
         .ok_or_else(|| Error::unsupported("the compound file is not a Word document"))?;
-    if u16_at(&word, 0) != 0xA5EC || u16_at(&word, 2) < 101 {
-        return Err(Error::unsupported(
-            "only Word 97 and later .doc files are read",
-        ));
-    }
+    let old = match (u16_at(&word, 0), u16_at(&word, 2)) {
+        (0xA5EC, 106..) => false,
+        (0xA5DC | 0xA5EC, 101..=105) => true,
+        _ => {
+            return Err(Error::unsupported(
+                "only Word 6 and later .doc files are read",
+            ));
+        }
+    };
     let flags = u16_at(&word, 10);
     if flags & 0x0100 != 0 {
         return Err(Error::encrypted());
@@ -523,30 +572,66 @@ pub(crate) fn read(data: &[u8], budget: &mut Budget) -> Result<Document, Error> 
     } else {
         "0Table"
     };
-    let table = compound
-        .stream(table_name)?
-        .ok_or_else(|| Error::format("the document has no table stream"))?;
+    // Word 6 keeps its tables in the document's own stream.
+    let own;
+    let table: &[u8] = if old {
+        &word
+    } else {
+        own = compound
+            .stream(table_name)?
+            .ok_or_else(|| Error::format("the document has no table stream"))?;
+        &own
+    };
+    // Where each table is: by number in Word 97, at its own place before.
     let part = |index: usize| -> &[u8] {
-        let at = u32_at(&word, 0x9A + index * 8) as usize;
-        let length = u32_at(&word, 0x9E + index * 8) as usize;
+        let field = if old {
+            match index {
+                1 => 0x60,
+                3 => 0x70,
+                5 => 0x80,
+                11 => 0xB0,
+                12 => 0xB8,
+                13 => 0xC0,
+                15 => 0xD0,
+                33 => 0x160,
+                47 => 0x1DA,
+                _ => return &[],
+            }
+        } else {
+            0x9A + index * 8
+        };
+        let at = u32_at(&word, field) as usize;
+        let length = u32_at(&word, field + 4) as usize;
         table
             .get(at.min(table.len())..at.saturating_add(length).min(table.len()))
             .unwrap_or(&[])
     };
-    let marks = marked(&word, part(12), &font_names(part(15)));
-    let text = characters(&word, part(33), &marks, budget.limits.max_text_bytes)?;
+    let mut sheet = Sheet::read(&word, part(1), part(15), part(12), part(13), old);
+    let language = u16_at(&word, 6);
+    let limit = budget.limits.max_text_bytes;
+    let text = if old && (flags & 0x0004 == 0 || part(33).is_empty()) {
+        // Not saved in pieces: the text is in one run of the file.
+        let start = (u32_at(&word, 0x18) as usize).min(word.len());
+        let end = (u32_at(&word, 0x1C) as usize).clamp(start, word.len());
+        if end - start > limit {
+            return Err(Error::limit("text"));
+        }
+        let mut units = Units::default();
+        units.take(&word, (start, end), false, &mut sheet, language);
+        units.finish()
+    } else {
+        pieces(&word, part(33), &mut sheet, language, limit)?
+    };
     // The stories follow one another: body, footnotes, headers, a macro story, comments,
     // endnotes, the body's text boxes, the headers' text boxes.
-    let lengths: Vec<usize> = (0..8)
-        .map(|i| u32_at(&word, 0x4C + i * 4) as usize)
-        .collect();
+    let counts = if old { 0x34 } else { 0x4C };
     let mut start = 0usize;
-    let stories: Vec<&[char]> = lengths
-        .iter()
-        .map(|&length| {
-            let from = start.min(text.len());
+    let stories: Vec<(usize, usize)> = (0..8)
+        .map(|i| {
+            let length = u32_at(&word, counts + i * 4) as usize;
+            let from = start.min(text.characters.len());
             start = start.saturating_add(length);
-            &text[from..start.min(text.len())]
+            (from, start.min(text.characters.len()) - from)
         })
         .collect();
     let positions = |plc: &[u8], with: usize| -> Vec<usize> {
@@ -560,14 +645,16 @@ pub(crate) fn read(data: &[u8], budget: &mut Budget) -> Result<Document, Error> 
             .map(|i| u32_at(plc, i * 4) as usize)
             .collect()
     };
-    let slices = |story: &'_ [char], at: &[usize]| -> Vec<(usize, usize)> {
+    // The parts of a story, as places in the whole text.
+    let slices = |(from, length): (usize, usize), at: &[usize]| -> Vec<(usize, usize)> {
         at.windows(2)
-            .map(|w| (w[0].min(story.len()), w[1].min(story.len())))
-            .filter(|(from, to)| from <= to)
+            .map(|w| (w[0].min(length), w[1].min(length)))
+            .filter(|(a, b)| a <= b)
+            .map(|(a, b)| (from + a, b - a))
             .collect()
     };
     let mut document = Document {
-        blocks: blocks(stories[0], budget)?,
+        blocks: blocks(&text, stories[0].0, stories[0].1, &sheet, budget)?,
         ..Document::default()
     };
     for (story, plc, kind) in [(1, 3, "footnote"), (5, 47, "endnote")] {
@@ -577,46 +664,46 @@ pub(crate) fn read(data: &[u8], budget: &mut Budget) -> Result<Document, Error> 
         if spans.len() > 1 {
             spans.pop();
         }
-        for (number, (from, to)) in spans.into_iter().enumerate() {
+        for (number, (from, length)) in spans.into_iter().enumerate() {
             document.notes.push(Note {
                 id: format!("{kind}-{}", number + 1),
                 kind,
-                blocks: blocks(&story[from..to], budget)?,
+                blocks: blocks(&text, from, length, &sheet, budget)?,
             });
         }
     }
     // Six stories of separators, then six for each section: two headers, two footers, and the
     // first page's header and footer.
-    let headers = stories[2];
-    for (i, (from, to)) in slices(headers, &positions(part(11), 0))
+    // Word 6 gives only the stories a document has, so which is a footer is not told there.
+    let separators = if old { 0 } else { 6 };
+    for (i, (from, length)) in slices(stories[2], &positions(part(11), 0))
         .into_iter()
         .enumerate()
-        .skip(6)
+        .skip(separators)
     {
-        let mut found = blocks(&headers[from..to], budget)?;
+        let mut found = blocks(&text, from, length, &sheet, budget)?;
         found.retain(|b| b.kind == "table" || !b.runs.is_empty());
-        if matches!(i % 6, 2 | 3 | 5) {
+        if !old && matches!(i % 6, 2 | 3 | 5) {
             document.footers.extend(found);
         } else {
             document.headers.extend(found);
         }
     }
-    let comments = stories[4];
-    let mut spans = slices(comments, &positions(part(5), 0));
+    let mut spans = slices(stories[4], &positions(part(5), 0));
     if spans.len() > 1 {
         spans.pop();
     }
-    for (number, (from, to)) in spans.into_iter().enumerate() {
+    for (number, (from, length)) in spans.into_iter().enumerate() {
         document.comments.push(Comment {
             id: (number + 1).to_string(),
             author: String::new(),
             date: String::new(),
-            blocks: blocks(&comments[from..to], budget)?,
+            blocks: blocks(&text, from, length, &sheet, budget)?,
         });
     }
     // Text boxes come after the text they float over.
     for (story, header) in [(6, false), (7, true)] {
-        let mut found = blocks(stories[story], budget)?;
+        let mut found = blocks(&text, stories[story].0, stories[story].1, &sheet, budget)?;
         found.retain(|b| b.kind == "table" || !b.runs.is_empty());
         if header {
             document.headers.extend(found);

@@ -138,6 +138,73 @@ Greek muμ
 (
 
 no title
+==== office/poi-word6.doc
+doc images 0 notes 0 comments 0
+The quick brown fox jumps over the lazy dog
+title: The quick brown fox jumps over the lazy dog
+==== office/poi-word95.doc
+doc images 0 notes 0 comments 0
+The quick brown fox jumps over the lazy dog
+
+Paragraph 2
+
+Paragraph 3. Has some RED text and some BLUE BOLD text in it.
+
+Last (4th) paragraph.
+title: The quick brown fox jumps over the lazy dog
+==== office/styles.doc
+doc images 0 notes 0 comments 0
+Main heading
+Plain bold italic under struck red big mono done.
+Second — Привет
+all bold and italic
+a	b
+
+title: T
+heading 1 [heading 1]
+  true false false false 24 Liberation Sans  |Main heading|
+paragraph 0 [Body Text]
+  false false false false 12 Liberation Serif  |Plain |
+  true false false false 12 Liberation Serif  |bold|
+  false false false false 12 Liberation Serif  | |
+  false true false false 12 Liberation Serif  |italic|
+  false false false false 12 Liberation Serif  | |
+  false false true false 12 Liberation Serif  |under|
+  false false false false 12 Liberation Serif  | |
+  false false false true 12 Liberation Serif  |struck|
+  false false false false 12 Liberation Serif  | |
+  false false false false 12 Liberation Serif #ff0000 |red|
+  false false false false 12 Liberation Serif  | |
+  false false false false 18 Liberation Serif  |big|
+  false false false false 12 Liberation Serif  | |
+  false false false false 12 Courier New  |mono|
+  false false false false 12 Liberation Serif  | done.|
+heading 2 [heading 2]
+  true false false false 18 Liberation Serif  |Second — Привет|
+paragraph 0 [Body Text]
+  true false false false 12 Liberation Serif  |all bold |
+  true true false false 12 Liberation Serif  |and italic|
+table 0 []
+    paragraph 0 [Table Contents]
+      false false false false 12 Liberation Serif  |a|
+    paragraph 0 [Table Contents]
+      true false false false 12 Liberation Serif  |b|
+paragraph 0 [Body Text]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |The quick brown fox jumps over the lazy dog|
+paragraph 0 [Default]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |Paragraph 2|
+paragraph 0 [Default]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |Paragraph 3. Has some |
+  false false false false 12 Times New Roman #ff0000 |RED|
+  false false false false 12 Times New Roman  | text and some |
+  true false false false 12 Times New Roman #0000ff |BLUE BOLD|
+  false false false false 12 Times New Roman  | text in it.|
+paragraph 0 [Default]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |Last (4th) paragraph.|
 <h2>Marks</h2>
 <p>kept added <a href="https://example.org/">site</a> and note<sup><a href="#footnote-1">footnote-1</a></sup></p>
 <p><a href="https://example.org/field">field link</a></p>

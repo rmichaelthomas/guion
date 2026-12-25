@@ -5,6 +5,7 @@
 //! is an error or a result bounded by [`Limits`].
 
 mod doc;
+mod docformat;
 mod docx;
 mod odf;
 mod pptx;
