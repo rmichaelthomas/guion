@@ -1,5 +1,6 @@
 //! Generates the decoder tables from the vendored WHATWG index files in `data/`. The tables are
-//! never typed by hand: every build reads the standard's own files, so they cannot drift.
+//! never typed by hand: every build reads the standard's own files, so they cannot drift. The CJK
+//! indexes are not here: `cargo xtask packed-tables` stores them compressed in `src/generated`.
 
 use std::env;
 use std::fmt::Write as _;
@@ -85,18 +86,6 @@ fn emit_u16(out: &mut String, name: &str, table: &[u32]) {
     out.push_str("];\n");
 }
 
-fn emit_u32(out: &mut String, name: &str, table: &[u32]) {
-    writeln!(out, "pub static {name}: [u32; {}] = [", table.len()).unwrap();
-    for chunk in table.chunks(16) {
-        out.push_str("    ");
-        for value in chunk {
-            write!(out, "{value},").unwrap();
-        }
-        out.push('\n');
-    }
-    out.push_str("];\n");
-}
-
 /// Reads `encodings.json` without a JSON library: it is the standard's own small file of
 /// `"name"` and `"labels"` entries.
 fn read_labels(dir: &Path) -> Vec<(String, Vec<String>)> {
@@ -157,11 +146,6 @@ fn main() {
         table.resize(128, 0);
         emit_u16(&mut out, &format!("SB_{}", const_name(name)), &table);
     }
-    emit_u16(&mut out, "JIS0208", &dense(&read_index(&dir, "jis0208")));
-    emit_u16(&mut out, "JIS0212", &dense(&read_index(&dir, "jis0212")));
-    emit_u16(&mut out, "EUC_KR", &dense(&read_index(&dir, "euc-kr")));
-    emit_u16(&mut out, "GB18030", &dense(&read_index(&dir, "gb18030")));
-    emit_u32(&mut out, "BIG5", &dense(&read_index(&dir, "big5")));
     emit_u16(
         &mut out,
         "ISO2022JP_KATAKANA",

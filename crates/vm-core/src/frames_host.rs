@@ -10,6 +10,7 @@ use crate::{
 use guion_model::{
     ArrayData, ArrayValue, BigInt, FramesFunction, RuntimeError, Shared, Span, Value,
 };
+use guion_sort::ColdSort as _;
 
 fn text_of(value: &Value, span: Span) -> Result<String, RuntimeError> {
     match value {
@@ -170,7 +171,7 @@ pub fn csv_options(
         pairs.push((key.to_string(), value.to_string()));
     }
     // Options that depend on each other are applied in a fixed order.
-    pairs.sort();
+    pairs.cold_sort();
     Ok(csv_table::Options::from_pairs(
         pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
     ))

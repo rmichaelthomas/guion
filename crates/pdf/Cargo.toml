@@ -6,6 +6,8 @@ license.workspace = true
 description = "Guion's own PDF reader: objects and cross-reference tables with repair, filters, the standard security handler, fonts, and text with positions in reading order."
 
 [dependencies]
+guion-sort.workspace = true
+guion-zstd.workspace = true
 guion-deflate.workspace = true
 guion-encodings.workspace = true
 guion-unicode.workspace = true

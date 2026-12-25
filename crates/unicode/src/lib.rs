@@ -17,7 +17,6 @@ pub mod bidi;
 mod blob;
 pub mod case;
 pub mod collation;
-mod compress;
 pub mod idna;
 pub mod linebreak;
 pub mod names;

@@ -178,6 +178,7 @@ impl<T> IntoIterator for Table<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guion_sort::ColdSort as _;
     use std::collections::HashMap;
 
     fn hash_of(key: u32) -> u64 {
@@ -227,9 +228,9 @@ mod tests {
             assert_eq!(table.len(), model.len());
         }
         let mut left: Vec<(u32, u64)> = table.into_iter().collect();
-        left.sort();
+        left.cold_sort();
         let mut right: Vec<(u32, u64)> = model.into_iter().collect();
-        right.sort();
+        right.cold_sort();
         assert_eq!(left, right);
     }
 

@@ -1,5 +1,6 @@
 //! WordprocessingML (`.docx`).
 
+use guion_sort::ColdSort as _;
 use std::collections::{HashMap, HashSet};
 
 use crate::theme::ThemeFonts;
@@ -1004,7 +1005,7 @@ pub fn read(
             .values()
             .filter(|(k, _, external)| k == kind && !external)
             .collect();
-        found.sort_by(|a, b| a.1.cmp(&b.1));
+        found.cold_sort_by(|a, b| a.1.cmp(&b.1));
         found.into_iter().map(|r| r.1.clone()).collect()
     };
 

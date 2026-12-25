@@ -1,6 +1,7 @@
 //! Fonts as text extraction sees them (ISO 32000 9.5 to 9.10): how a string splits into codes,
 //! what text each code stands for, and how far it moves the pen.
 
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -15,10 +16,14 @@ fn glyph_list() -> &'static HashMap<&'static str, String> {
     LIST.get_or_init(|| {
         let mut map = HashMap::new();
         // ZapfDingbats first, so the Adobe Glyph List's meaning stands where both name a glyph.
-        for data in [
-            include_str!("../data/zapfdingbats.txt"),
-            include_str!("../data/glyphlist.txt"),
-        ] {
+        static ADOBE: OnceLock<String> = OnceLock::new();
+        let adobe = ADOBE.get_or_init(|| {
+            String::from_utf8(guion_zstd::unpack(include_bytes!(
+                "../data/glyphlist.txt.zst"
+            )))
+            .expect("the glyph list is text")
+        });
+        for data in [include_str!("../data/zapfdingbats.txt"), adobe.as_str()] {
             for line in data.lines().filter(|l| !l.starts_with('#')) {
                 if let Some((name, codes)) = line.split_once(';') {
                     let text: String = codes
@@ -532,7 +537,7 @@ impl Font {
                 }
             }
         }
-        widths.sort_by_key(|w| w.0);
+        widths.cold_sort_by_key(|w| w.0);
         let mut program_text = HashMap::new();
         let mut gids = None;
         if !has_unicode && charset.is_none() {

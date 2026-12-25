@@ -2,6 +2,7 @@
 
 use crate::tables::{COMPOSE, NORM, NORM_POOL};
 use crate::trie::{word, Trie};
+use guion_sort::ColdSort as _;
 
 const T_NORM: Trie<&'static [u8]> = Trie::new(NORM);
 
@@ -163,7 +164,7 @@ fn reorder(buffer: &mut [(u32, u8)]) {
             end += 1;
         }
         if end - start > 1 {
-            buffer[start..end].sort_by_key(|entry| entry.1);
+            buffer[start..end].cold_sort_by_key(|entry| entry.1);
         }
         start = end;
     }

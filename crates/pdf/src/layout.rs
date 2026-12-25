@@ -2,6 +2,7 @@
 //! them, and each column reads from top to bottom. Text set at a quarter turn is read in its own
 //! direction after the upright text.
 
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 
 use crate::content::Placed;
@@ -109,7 +110,7 @@ fn structured(glyphs: &[Placed], blocks: &HashMap<i64, u32>) -> Option<Vec<Vec<P
             (rank, glyph)
         })
         .collect();
-    ranked.sort_by_key(|entry| entry.0);
+    ranked.cold_sort_by_key(|entry| entry.0);
     let mut groups: Vec<Vec<Placed>> = Vec::new();
     for group in ranked.chunk_by(|a, b| a.0 == b.0) {
         let glyphs = group.iter().map(|entry| entry.1.clone());
@@ -268,7 +269,7 @@ fn rejoined(text: &str) -> String {
 fn pieces(items: &[Item]) -> Vec<Piece> {
     // Lines: glyphs whose baselines lie within half a size of the line's largest glyph.
     let mut down: Vec<usize> = (0..items.len()).collect();
-    down.sort_by(|&a, &b| {
+    down.cold_sort_by(|&a, &b| {
         items[b]
             .y
             .total_cmp(&items[a].y)
@@ -293,7 +294,7 @@ fn pieces(items: &[Item]) -> Vec<Piece> {
     }
     let mut out: Vec<Piece> = Vec::new();
     for (number, mut line) in lines.into_iter().enumerate() {
-        line.sort_by(|&a, &b| items[a].x.total_cmp(&items[b].x).then(a.cmp(&b)));
+        line.cold_sort_by(|&a, &b| items[a].x.total_cmp(&items[b].x).then(a.cmp(&b)));
         // Glyphs that share a line but not a baseline and lie over one another (a mark beside a
         // label, one row set half over the next) go into pieces of their own.
         let mut open: Vec<Piece> = Vec::new();
@@ -364,7 +365,7 @@ fn pieces(items: &[Item]) -> Vec<Piece> {
         }
         out.extend(open);
     }
-    out.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
+    out.cold_sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
     out
 }
 
@@ -394,7 +395,7 @@ fn gutter(pieces: &[Piece], items: &[Item], group: &[usize]) -> Option<f64> {
         return None;
     }
     let mut sizes: Vec<f64> = group.iter().map(|&i| pieces[i].size).collect();
-    sizes.sort_by(f64::total_cmp);
+    sizes.cold_sort_by(f64::total_cmp);
     let size = sizes[sizes.len() / 2];
     let mut line_numbers: Vec<usize> = group.iter().map(|&i| pieces[i].line).collect();
     line_numbers.dedup();
@@ -429,7 +430,7 @@ fn gutter(pieces: &[Piece], items: &[Item], group: &[usize]) -> Option<f64> {
             }
         }
     }
-    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    candidates.cold_sort_by(|a, b| b.0.total_cmp(&a.0));
     for (_, at) in candidates {
         let side = |want_left: bool| {
             let mut lengths: Vec<usize> = group
@@ -443,7 +444,7 @@ fn gutter(pieces: &[Piece], items: &[Item], group: &[usize]) -> Option<f64> {
                 })
                 .map(|&i| characters(&pieces[i], items))
                 .collect();
-            lengths.sort_unstable();
+            lengths.cold_sort_unstable();
             lengths
         };
         let (a, b) = (side(true), side(false));
@@ -556,7 +557,7 @@ fn write_line(
     runs: &mut Vec<Run>,
 ) {
     let mut order: Vec<usize> = line.to_vec();
-    order.sort_by(|&a, &b| pieces[a].x.total_cmp(&pieces[b].x));
+    order.cold_sort_by(|&a, &b| pieces[a].x.total_cmp(&pieces[b].x));
     // The line's glyphs, with a space wherever the pen jumped.
     let mut units: Vec<(String, usize)> = Vec::new();
     let mut end = f64::NEG_INFINITY;

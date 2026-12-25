@@ -1,12 +1,6 @@
 //! The generated tables are stored compressed with Guion's own zstd and decoded the first time one is used.
-//! The decoder is the one in `guion-vm-core` (`crates/vm-core/src/zstd`), included here by path because
-//! `guion-vm-core` depends on this crate; nothing in it is copied or changed.
 
 use std::sync::OnceLock;
-
-#[path = "zstd_decoder.rs"]
-#[allow(dead_code, clippy::all)]
-mod zstd;
 
 /// A table stored as a zstd frame, decoded once on first use.
 pub struct Blob {
@@ -30,12 +24,6 @@ impl Blob {
 
     #[cold]
     fn decode(&self) -> Vec<u8> {
-        zstd::decode::decompress(
-            self.compressed,
-            1 << 30,
-            None,
-            zstd::decode::DEFAULT_MAX_WINDOW_LOG,
-        )
-        .expect("the compressed Unicode tables are valid zstd (the generator wrote them)")
+        guion_zstd::unpack(self.compressed)
     }
 }

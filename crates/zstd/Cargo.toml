@@ -1,0 +1,9 @@
+[package]
+name = "guion-zstd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own zstd (RFC 8878) decoder and the parts of the format its encoder shares. The browser holds one copy of it for compressed data and for the readers' own tables."
+
+[dependencies]
+guion-deflate.workspace = true

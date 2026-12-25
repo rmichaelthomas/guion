@@ -2,6 +2,7 @@
 
 use crate::hash::FxMap;
 use crate::parse::{Look, Node};
+use guion_sort::ColdSort as _;
 
 pub type StateId = u32;
 
@@ -285,7 +286,7 @@ impl Compiler {
 
     fn trie(&mut self, seqs: &[&[(u8, u8)]], next: StateId) -> Res<StateId> {
         let mut sorted: Vec<&[(u8, u8)]> = seqs.to_vec();
-        sorted.sort_unstable();
+        sorted.cold_sort_unstable();
         self.trie_sorted(&sorted, 0, next)
     }
 
@@ -332,7 +333,7 @@ impl Compiler {
             cuts.push(seq[0].0 as u16);
             cuts.push(seq[0].1 as u16 + 1);
         }
-        cuts.sort_unstable();
+        cuts.cold_sort_unstable();
         cuts.dedup();
         let mut edges: Vec<(u8, u8, StateId)> = Vec::new();
         for pair in cuts.windows(2) {

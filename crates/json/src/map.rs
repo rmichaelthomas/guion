@@ -8,6 +8,7 @@
 //! Equality ignores the insertion order, and whether the object is kept as an array or a tree.
 
 use crate::value::Value;
+use guion_sort::ColdSort as _;
 use std::borrow::Borrow;
 use std::collections::btree_map::{self, BTreeMap};
 use std::fmt::{self, Debug};
@@ -279,7 +280,7 @@ impl<K, V> Members<K, V> {
             .raw_iter()
             .map(|(key, slot)| (slot.order, key, &slot.value))
             .collect();
-        members.sort_unstable_by_key(|member| member.0);
+        members.cold_sort_unstable_by_key(|member| member.0);
         members
             .into_iter()
             .map(|(_, key, value)| (key, value))
@@ -300,7 +301,7 @@ impl<K, V> Members<K, V> {
             .raw_into_iter()
             .map(|(key, slot)| (slot.order, key, slot.value))
             .collect();
-        members.sort_unstable_by_key(|member| member.0);
+        members.cold_sort_unstable_by_key(|member| member.0);
         members.into_iter().map(|(_, key, value)| (key, value))
     }
 }
@@ -473,7 +474,7 @@ impl<K: Ord, V> Members<K, V> {
             Repr::Large(members) => members.retain(|key, slot| keep(key, &mut slot.value)),
         }
         let mut orders: Vec<u32> = self.raw_iter().map(|(_, slot)| slot.order).collect();
-        orders.sort_unstable();
+        orders.cold_sort_unstable();
         for (_, slot) in self.raw_iter_mut() {
             slot.order = orders.partition_point(|&order| order < slot.order) as u32;
         }

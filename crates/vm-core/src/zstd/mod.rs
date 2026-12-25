@@ -2,13 +2,8 @@
 //! dictionaries and their training, parallel and long-distance modes, and file streaming.
 //! Everything here is safe Rust.
 
-pub mod bits;
-pub mod decode;
 pub mod encode;
-pub mod entropy;
-pub mod fse;
-pub mod huffman;
-pub mod xxhash;
+pub use guion_zstd::{bits, decode, entropy, fse, huffman, xxhash};
 
 pub use decode::{content_size, Dictionary, DEFAULT_MAX_WINDOW_LOG};
 

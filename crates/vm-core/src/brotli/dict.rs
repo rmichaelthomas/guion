@@ -1,11 +1,17 @@
 //! The static dictionary of RFC 7932 (122,784 bytes, appendix A) and its 121 transforms.
 
+use std::sync::OnceLock;
+
 use super::tables_gen::{
     DICT_OFFSETS, DICT_SIZE_BITS, PREFIX_SUFFIX, PREFIX_SUFFIX_MAP, TRANSFORMS_DATA,
 };
 
-/// The dictionary words, grouped by length from 4 to 24.
-pub static DICTIONARY: &[u8; 122_784] = include_bytes!("dictionary.bin");
+/// The dictionary words, grouped by length from 4 to 24. The bytes are stored compressed (see
+/// `cargo xtask packed-tables`) and read on first use.
+pub fn dictionary() -> &'static [u8] {
+    static WORDS: OnceLock<Vec<u8>> = OnceLock::new();
+    WORDS.get_or_init(|| guion_zstd::unpack(include_bytes!("dictionary.bin.zst")))
+}
 
 pub const NUM_TRANSFORMS: usize = 121;
 
@@ -30,7 +36,7 @@ pub fn offset(length: usize) -> usize {
 #[inline(always)]
 pub fn word(length: usize, index: usize) -> &'static [u8] {
     let start = offset(length) + index * length;
-    &DICTIONARY[start..start + length]
+    &dictionary()[start..start + length]
 }
 
 /// The prefix, type and suffix of a transform.
@@ -105,13 +111,14 @@ mod tests {
 
     #[test]
     fn dictionary_is_the_one_in_google_brotli_v1_2_1() {
-        let digest = Sha256::digest(DICTIONARY.as_slice());
+        let digest = Sha256::digest(dictionary());
         let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
             hex,
             "20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70"
         );
-        assert_eq!(offset(25), DICTIONARY.len());
+        assert_eq!(offset(25), dictionary().len());
+        assert_eq!(dictionary(), include_bytes!("dictionary.bin"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use crate::props::T_BIDI;
 use crate::tables::*;
+use guion_sort::ColdSort as _;
 
 /// The paragraph direction a caller asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -399,7 +400,7 @@ fn brackets(
             None => {}
         }
     }
-    pairs.sort_unstable();
+    pairs.cold_sort_unstable();
     let embedding = of_level(level);
     for (open, close) in pairs {
         let mut opposite = false;

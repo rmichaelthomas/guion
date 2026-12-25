@@ -24,6 +24,8 @@
     allow(dead_code, unused_variables)
 )]
 
+use guion_sort::ColdSort as _;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Isa {
     #[cfg(target_arch = "aarch64")]
@@ -162,7 +164,7 @@ impl Teddy {
                 (accepted, k)
             })
             .collect();
-        scored.sort_unstable();
+        scored.cold_sort_unstable();
         // The number of offsets that costs least per text byte: each one is a lookup in every
         // block (about 0.01 ns a byte), each candidate a check of the literals (about 10 ns).
         let mut m = 1;
@@ -182,13 +184,13 @@ impl Teddy {
             return None;
         }
         let mut chosen: Vec<usize> = scored[..m].iter().map(|&(_, k)| k).collect();
-        chosen.sort_unstable();
+        chosen.cold_sort_unstable();
         let mut offs = [0usize; 3];
         offs[..m].copy_from_slice(&chosen);
         // Literals whose byte at the first chosen offset is the same share a bucket, which keeps
         // that offset's tables from admitting combinations that no literal has.
         let mut firsts: Vec<u8> = lits.iter().map(|l| l[offs[0]]).collect();
-        firsts.sort_unstable();
+        firsts.cold_sort_unstable();
         firsts.dedup();
         let mut lo = [[0u8; 16]; 3];
         let mut hi = [[0u8; 16]; 3];
@@ -209,7 +211,7 @@ impl Teddy {
             hi[j] = [0xFF; 16];
         }
         let mut firsts_all: Vec<u8> = lits.iter().map(|l| l[0]).collect();
-        firsts_all.sort_unstable();
+        firsts_all.cold_sort_unstable();
         firsts_all.dedup();
         let scan = (firsts_all.len() <= 3
             && sample.iter().filter(|b| firsts_all.contains(b)).count() * 150 < sample.len())
@@ -770,7 +772,7 @@ impl PackedPair {
         }
         let rank = |k: usize| guion_bytes_search::byte_rank(needle[k]);
         let mut order: Vec<usize> = (0..needle.len()).collect();
-        order.sort_by_key(|&k| (rank(k), k));
+        order.cold_sort_by_key(|&k| (rank(k), k));
         // Two different offsets; two different bytes when the needle has them.
         let i = order[0];
         let j = order

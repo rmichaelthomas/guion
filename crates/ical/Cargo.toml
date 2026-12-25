@@ -6,4 +6,5 @@ license.workspace = true
 description = "Guion's own iCalendar reader (RFC 5545): content lines, VCALENDAR, VEVENT and VTIMEZONE, with time zones from guion-tz. No other dependencies."
 
 [dependencies]
+guion-sort.workspace = true
 guion-tz.workspace = true

@@ -11,6 +11,7 @@
 
 use crate::CryptoError;
 use guion_json::Value;
+use guion_sort::ColdSort as _;
 
 /// Nesting deeper than this is refused rather than risking the stack.
 pub(crate) const MAX_DEPTH: usize = 128;
@@ -82,7 +83,7 @@ fn encode(value: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(), CryptoEr
                 encoded.extend_from_slice(key.as_bytes());
                 entries.push((encoded, item));
             }
-            entries.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+            entries.cold_sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
             head(out, 5, entries.len() as u64);
             for (key, item) in entries {
                 out.extend_from_slice(&key);

@@ -958,7 +958,7 @@ fn print_json(value: &Value) -> Result<(), String> {
 
 pub fn run(root: &Path, args: &[String]) -> i32 {
     if args.is_empty() {
-        eprintln!("usage: cargo xtask <conformance|stdlib|runtime|product|release|package-binary|performance|builders|closeout|agent-reference|browser-docs|artifact-format-audit|surface-diff|outside-check|unicode-data|tz-data|currency-data> [options]");
+        eprintln!("usage: cargo xtask <conformance|stdlib|runtime|product|release|package-binary|performance|builders|closeout|agent-reference|browser-docs|artifact-format-audit|surface-diff|outside-check|unicode-data|packed-tables|tz-data|currency-data> [options]");
         return 2;
     }
     let command = args[0].as_str();
@@ -973,6 +973,9 @@ pub fn run(root: &Path, args: &[String]) -> i32 {
     }
     if command == "tz-data" {
         return crate::tz_data::run(root, &args[1..]);
+    }
+    if command == "packed-tables" {
+        return crate::packed_tables::run(root, &args[1..]);
     }
     if command == "unicode-data" {
         return crate::unicode_data::run(root, &args[1..]);

@@ -6,4 +6,5 @@ license.workspace = true
 description = "Guion's own JSON engine: a strict RFC 8259 parser, a serializer and a value type. No dependencies."
 
 [dependencies]
+guion-sort.workspace = true
 

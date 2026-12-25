@@ -12,6 +12,7 @@ use crate::normalize::{
 };
 use crate::tables::*;
 use crate::trie::Trie;
+use guion_sort::ColdSort as _;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -285,7 +286,7 @@ fn groups() -> &'static Groups {
         starts.push((0x81A5_3401, "Hani".to_owned()));
         starts.push((0xE400_0000, "Zzzz".to_owned()));
         starts.push((0xEF00_0000, "trailing".to_owned()));
-        starts.sort();
+        starts.cold_sort();
         Groups { starts }
     })
 }

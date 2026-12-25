@@ -4,6 +4,7 @@
 
 use crate::parse::Node;
 use guion_bytes_search::{byte_rank, Finder};
+use guion_sort::ColdSort as _;
 
 const MAX_LITERALS: usize = 64;
 const MAX_LEN: usize = 100;
@@ -260,7 +261,7 @@ impl Prefilter {
             Kind::Single(Finder::new(&lits[0]), pair.map(Box::new))
         } else {
             let mut firsts: Vec<u8> = lits.iter().map(|l| l[0]).collect();
-            firsts.sort_unstable();
+            firsts.cold_sort_unstable();
             firsts.dedup();
             let shortest = lits.iter().map(|l| l.len()).min().unwrap_or(0);
             // A few rare first bytes: scanning for them alone is the fastest search, and the
@@ -588,13 +589,13 @@ fn best_pairs(lits: &[Vec<u8>]) -> Option<Pairs> {
             (k, worst)
         })
         .collect();
-    scored.sort_by_key(|&(k, score)| (score, k));
+    scored.cold_sort_by_key(|&(k, score)| (score, k));
     let mut best: Option<(u32, Pairs)> = None;
     for a in 0..scored.len().min(4) {
         for b in a + 1..scored.len().min(4) {
             let (x, y) = (scored[a].0.min(scored[b].0), scored[a].0.max(scored[b].0));
             let mut pairs: Vec<(u8, u8)> = lits.iter().map(|l| (l[x], l[y])).collect();
-            pairs.sort_unstable();
+            pairs.cold_sort_unstable();
             pairs.dedup();
             if pairs.len() > MAX_COMPARED {
                 continue;
@@ -613,7 +614,7 @@ fn best_pairs(lits: &[Vec<u8>]) -> Option<Pairs> {
 fn masks(pairs: &[(u8, u8)]) -> Option<(u8, u8, u8, u8)> {
     let side = |values: Vec<u8>| -> Option<(u8, u8)> {
         let mut values = values;
-        values.sort_unstable();
+        values.cold_sort_unstable();
         values.dedup();
         match values.as_slice() {
             [v] => Some((0xff, *v)),
@@ -626,7 +627,7 @@ fn masks(pairs: &[(u8, u8)]) -> Option<(u8, u8, u8, u8)> {
     let count_a = 1usize << (!ma).count_ones().min(1);
     let count_b = 1usize << (!mb).count_ones().min(1);
     let mut distinct = pairs.to_vec();
-    distinct.sort_unstable();
+    distinct.cold_sort_unstable();
     distinct.dedup();
     (distinct.len() == count_a * count_b).then_some((ma, va, mb, vb))
 }

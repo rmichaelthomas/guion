@@ -4,6 +4,7 @@
 //! literal replacement, step slices, regex search, SipHash of the bytes, a dictionary of the
 //! distinct texts, and `strftime` of a whole column of instants.
 
+use guion_sort::ColdSort as _;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -1335,7 +1336,7 @@ pub(crate) fn pickle_texts(
 /// The dictionaries of consecutive chunks of rows (first row, row past the last, dictionary) as
 /// one, in the order of the rows; `codes` is rewritten to its codes. A negative code stays.
 fn merge_dictionaries(mut parts: Vec<(usize, usize, Dictionary)>, codes: &mut [i64]) -> Dictionary {
-    parts.sort_by_key(|(first, _, _)| *first);
+    parts.cold_sort_by_key(|(first, _, _)| *first);
     let mut parts = parts.into_iter();
     let (_, _, mut dictionary) = parts.next().unwrap_or((0, 0, Dictionary::for_rows(0)));
     for (first, last, part) in parts {

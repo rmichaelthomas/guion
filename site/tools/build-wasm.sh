@@ -27,14 +27,19 @@ WASM_OPT_FEATURES="--enable-bulk-memory --enable-bulk-memory-opt --enable-call-i
 
 mkdir -p "$OUT_DIR"
 
+# Panic locations carry source paths into the modules. Shortening them keeps this machine's
+# directories out of the published bytes and makes the bytes the same wherever they are built.
+US=$(printf '\037')
+WASM_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/=${US}--remap-path-prefix=$REPO_DIR/=${US}--remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust/="
+
 # The VM uses [profile.wasm-release] (release, with strip) from the workspace Cargo.toml.
-cargo build --manifest-path "$REPO_DIR/Cargo.toml" --package guion-vm-wasm \
+CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo build --manifest-path "$REPO_DIR/Cargo.toml" --package guion-vm-wasm \
   --target wasm32-unknown-unknown --profile wasm-release --locked --offline --target-dir "$TARGET_DIR"
 # shellcheck disable=SC2086
 wasm-opt $WASM_OPT_FEATURES -Oz "$TARGET_DIR/wasm32-unknown-unknown/wasm-release/guion_vm_wasm.wasm" -o "$OUT_DIR/guion_vm.wasm"
 
 # The compiler adapter is its own workspace and has no such profile, so it gets the same two steps.
-CARGO_PROFILE_RELEASE_STRIP=true cargo build --manifest-path "$SITE_DIR/tools/wasm-compiler/Cargo.toml" \
+CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" CARGO_PROFILE_RELEASE_STRIP=true cargo build --manifest-path "$SITE_DIR/tools/wasm-compiler/Cargo.toml" \
   --target wasm32-unknown-unknown --release --locked --offline --target-dir "$TARGET_DIR"
 # shellcheck disable=SC2086
 wasm-opt $WASM_OPT_FEATURES -Oz "$TARGET_DIR/wasm32-unknown-unknown/release/guion_site_compiler_wasm.wasm" -o "$OUT_DIR/guion_compiler.wasm"

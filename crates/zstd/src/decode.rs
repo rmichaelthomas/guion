@@ -42,12 +42,12 @@ fn bad(message: &'static str) -> CompressFailure {
 pub struct Dictionary {
     pub id: u32,
     pub content: Vec<u8>,
-    pub(crate) entropy: Option<DictEntropy>,
-    pub(crate) reps: [u32; 3],
+    pub entropy: Option<DictEntropy>,
+    pub reps: [u32; 3],
 }
 
 #[allow(dead_code)]
-pub(crate) struct DictEntropy {
+pub struct DictEntropy {
     pub huf: HufTable,
     pub ll: SeqTable,
     pub of: SeqTable,
