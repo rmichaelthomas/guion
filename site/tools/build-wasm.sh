@@ -30,7 +30,7 @@ mkdir -p "$OUT_DIR"
 # Panic locations carry source paths into the modules. Shortening them keeps this machine's
 # directories out of the published bytes and makes the bytes the same wherever they are built.
 US=$(printf '\037')
-WASM_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/=${US}--remap-path-prefix=$REPO_DIR/="
+WASM_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/=${US}--remap-path-prefix=$REPO_DIR/=${US}--remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust/="
 
 # The VM uses [profile.wasm-release] (release, with strip) from the workspace Cargo.toml.
 CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo build --manifest-path "$REPO_DIR/Cargo.toml" --package guion-vm-wasm \
