@@ -75,26 +75,6 @@ fn power_sums(items: &[f64], mean: f64) -> [f64; 3] {
     total
 }
 
-/// `power_sums` with the halves of the first `levels` splits on threads of their own: the same
-/// tree of additions, so the same bits.
-fn power_sums_forked(items: &[f64], mean: f64, levels: u32) -> [f64; 3] {
-    if levels == 0 || items.len() <= 128 {
-        return power_sums(items, mean);
-    }
-    let (first, second) = items.split_at(items.len() / 2);
-    let (left, right) = std::thread::scope(|scope| {
-        let other = std::thread::Builder::new()
-            .spawn_scoped(scope, || power_sums_forked(second, mean, levels - 1));
-        let left = power_sums_forked(first, mean, levels - 1);
-        let right = match other {
-            Ok(handle) => handle.join().expect("a sum thread"),
-            Err(_) => power_sums_forked(second, mean, 0),
-        };
-        (left, right)
-    });
-    [left[0] + right[0], left[1] + right[1], left[2] + right[2]]
-}
-
 /// `Moments`: mean, the sums of the second to fourth powers of the deviations, minimum, maximum.
 pub(crate) fn moments(
     operands: &[Value],
@@ -106,11 +86,7 @@ pub(crate) fn moments(
     if let Some(first) = items.first() {
         let mean = crate::array_compute::pairwise_sum(items) / items.len() as f64;
         out[0] = mean;
-        // Two levels of splits are four threads; one thread where there is only one.
-        let levels = crate::parallel::threads_for_elements(items.len())
-            .min(4)
-            .ilog2();
-        out[1..4].copy_from_slice(&power_sums_forked(items, mean, levels));
+        out[1..4].copy_from_slice(&power_sums(items, mean));
         let (low, high) = items.iter().fold((*first, *first), |(low, high), &x| {
             (
                 if x < low { x } else { low },
@@ -207,20 +183,4 @@ pub(crate) fn running_extreme(
         })
         .collect();
     f64_array(out, budget, span)
-}
-
-#[cfg(test)]
-mod forked_sum_tests {
-    use super::{power_sums, power_sums_forked};
-
-    #[test]
-    fn forked_power_sums_have_the_bits_of_one_thread() {
-        let items: Vec<f64> = (0..200_003)
-            .map(|i| (f64::from(i) * 0.731).sin() * 1e3 + f64::from(i % 17) * 1e-7)
-            .collect();
-        for levels in 1..4 {
-            let forked = power_sums_forked(&items, 0.125, levels).map(f64::to_bits);
-            assert_eq!(forked, power_sums(&items, 0.125).map(f64::to_bits));
-        }
-    }
 }
