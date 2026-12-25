@@ -6,6 +6,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 Artifact format 118; older artifacts still load.
 
+- Frames: Arrow and Feather files are read and written faster, ORC and HDF5 readers give a text column of mostly distinct texts as offsets and bytes, and `column_parse_timestamp` reads such a column where it lies (it had become about five times slower on one).
 - Frames: a text column held as offsets and bytes has no size limit of its own (it was 16 MiB); its bytes are an array, and the run's allocation limit is the one limit. CSV reads pass over plain text a word at a time, Arrow reads and writes copy less, and the zlib and Zstandard blocks of an ORC stream are compressed on several threads, with the same file.
 - Fixed: with four workers or more, `parallel_map` refused every item that allocated a lot against its share of the allocation limit and ran the items again one at a time.
 - Frames: a text column of mostly distinct texts (at least 65,536 rows, at least half distinct) is held as offsets and bytes, with no dictionary, and the string methods, comparisons, sorting, takes, filters and row stacking work on the bytes (`native_packed_text`, Frames function code 65). Arrow, SAS and HDF5 files read such a column without building a dictionary. `column_codes` and `column_dictionary` give the dictionary form on demand, so results are unchanged; the dictionary made that way holds only texts in use.
