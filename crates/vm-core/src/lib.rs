@@ -8,9 +8,8 @@
 
 use guion_model::{
     Artifact, BigInt, CodecFunction, CryptoFunction, ExternalFunction, FileErrorValue, Float64,
-    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, NativeResourceValue, Op,
-    RegexFunction, RuntimeError, ShareAcrossThreads, Shared, SharedJson, SharedText, Span,
-    TaskErrorValue, TextMap, Type, Value,
+    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, Op, RegexFunction, RuntimeError,
+    ShareAcrossThreads, Shared, SharedJson, SharedText, Span, TaskErrorValue, TextMap, Type, Value,
 };
 use std::{
     cell::Cell,
@@ -110,7 +109,9 @@ pub mod zstd;
 pub use persist::{SharedSlots, SharedStack};
 pub use verify::{stack_shapes, verify, FlowState, StackShape};
 
-pub use register::{build_register_programs, RegisterProgram, RegisterPrograms};
+pub use register::{
+    build_register_programs, inlined_call_counts, RegisterProgram, RegisterPrograms,
+};
 
 /// Byte offsets of every `TEXT_INDEX_STRIDE`th scalar of the text most recently searched,
 /// so repeated `text_find` calls over one long text seek in constant time instead of
@@ -579,6 +580,48 @@ fn host_call_result_error(
         ));
     }
     value_limit_error_at_boundary(value, limits, span)
+}
+
+/// What `Return` refuses about the value a function returns, if anything.
+///
+/// Checking every item of a returned list or map on every return makes each call cost as much as
+/// the collection is large. The items were checked when they went in (the verifier types every
+/// operation, and each collection update and host result is limit-checked), so a collection is
+/// checked here by its own kind and size only. A record is checked the same way: its name and
+/// field count, its scalar fields' limits and its collections' sizes, not what they hold.
+#[inline]
+fn returned_value_error(
+    result: &Value,
+    f: &guion_model::Function,
+    records: &[guion_model::RecordDefinition],
+    limits: &VmLimits,
+    span: Span,
+) -> Option<RuntimeError> {
+    let shallow = matches!(
+        (result, &f.result),
+        (Value::List(_), Type::List(_)) | (Value::Map(_), Type::Map(_) | Type::IntMap(_))
+    );
+    if shallow {
+        return collection_size_error(result, limits, span);
+    }
+    if holds_record(result) {
+        if !value_matches_shallow(result, &f.result, records) {
+            return Some(RuntimeError::new(
+                "R_RETURN_INVALID",
+                "function returned a value with an invalid type",
+                span,
+            ));
+        }
+        return stored_value_limit_error(result, limits, span);
+    }
+    if !value_matches(result, &f.result, records) {
+        return Some(RuntimeError::new(
+            "R_RETURN_INVALID",
+            "function returned a value with an invalid type",
+            span,
+        ));
+    }
+    value_limit_error(result, limits, span)
 }
 
 /// Build the interpreter frame for a call after the caller has checked depth limits.
@@ -1261,7 +1304,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     let registers = shared
         .registers
         .filter(|_| !H::VALUES_ONLY && instruction_fuel.reserve_locally)
-        .and_then(|programs| programs.get(function_index, f))
+        .and_then(|programs| programs.get(function_index, &artifact.functions))
         .filter(|program| program.usable_under(limits));
     // The stack interpreter takes at least one instruction after this form hands back.
     let mut stay_on_stack = false;
@@ -1296,10 +1339,25 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             budget,
                             limits,
                             depth,
+                            shared,
+                            pool: &mut *pool,
+                            nest,
                         },
                     )?;
                     ip = exit.ip;
                     poll_cancellation = exit.poll_cancellation;
+                    if let Some(step) = exit.step {
+                        // As for a callee run in place below that stops at a call.
+                        pool.spilled.push(VmFrame {
+                            function_index,
+                            depth,
+                            call_site,
+                            locals,
+                            stack,
+                            ip,
+                        });
+                        return Ok(*step);
+                    }
                     stay_on_stack = true;
                     continue;
                 }
@@ -4647,44 +4705,14 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
             }
             Op::Return => {
                 let result = pop!();
-                // Checking every item of a returned list or map on every return makes each call
-                // cost as much as the collection is large. The items were checked when they went
-                // in (the verifier types every operation, and each collection update and host
-                // result is limit-checked), so a collection is checked here by its own kind and
-                // size only. A record is checked the same way: its name and field count, its
-                // scalar fields' limits and its collections' sizes, not what they hold.
-                let shallow = matches!(
-                    (&result, &f.result),
-                    (Value::List(_), Type::List(_))
-                        | (Value::Map(_), Type::Map(_) | Type::IntMap(_))
-                );
-                if shallow {
-                    if let Some(error) = collection_size_error(&result, limits, instruction.span) {
-                        return Err(error);
-                    }
-                } else if holds_record(&result) {
-                    if !value_matches_shallow(&result, &f.result, &host.artifact().records) {
-                        return Err(RuntimeError::new(
-                            "R_RETURN_INVALID",
-                            "function returned a value with an invalid type",
-                            instruction.span,
-                        ));
-                    }
-                    if let Some(error) = stored_value_limit_error(&result, limits, instruction.span)
-                    {
-                        return Err(error);
-                    }
-                } else {
-                    if !value_matches(&result, &f.result, &host.artifact().records) {
-                        return Err(RuntimeError::new(
-                            "R_RETURN_INVALID",
-                            "function returned a value with an invalid type",
-                            instruction.span,
-                        ));
-                    }
-                    if let Some(error) = value_limit_error(&result, limits, instruction.span) {
-                        return Err(error);
-                    }
+                if let Some(error) = returned_value_error(
+                    &result,
+                    f,
+                    &host.artifact().records,
+                    limits,
+                    instruction.span,
+                ) {
+                    return Err(error);
                 }
                 pool.give(locals);
                 pool.give(stack);
@@ -6827,6 +6855,11 @@ pub fn cloned_value_allocation(value: &Value) -> usize {
         .saturating_add(cloned_payload_allocation(value))
 }
 
+/// What a copy of a resource handle is charged beside its kind's name. The charge is part of
+/// what a program can observe at an allocation limit, so it is a number of its own and not the
+/// size of the handle's layout.
+const NATIVE_RESOURCE_BYTES: usize = 40;
+
 #[inline]
 fn cloned_payload_allocation(value: &Value) -> usize {
     match value {
@@ -6853,7 +6886,7 @@ fn cloned_payload_allocation(value: &Value) -> usize {
             .saturating_add(error.message.len())
             .saturating_add(error.trace.len().saturating_mul(size_of::<Span>())),
         Value::NativeResource(resource) => {
-            size_of::<NativeResourceValue>().saturating_add(resource.kind().len())
+            NATIVE_RESOURCE_BYTES.saturating_add(resource.kind().len())
         }
         // Lists, maps, and JSON trees use shared immutable storage.
         Value::List(_) | Value::Float64List(_) | Value::Map(_) | Value::Json(_) => 0,
@@ -7112,8 +7145,12 @@ pub(crate) fn json_array_bytes(capacity: usize) -> usize {
 /// What a shared JSON object is charged beyond its node, without its members.
 #[inline]
 pub(crate) fn json_object_bytes() -> usize {
-    size_of::<guion_json::Members<String, Shared<SharedJson>>>()
+    JSON_OBJECT_BYTES
 }
+
+/// What an object is charged for itself. The charge is part of what a program can observe at an
+/// allocation limit, so it is a number of its own and not the size of the object's layout.
+const JSON_OBJECT_BYTES: usize = 24;
 
 /// What one member of a shared JSON object is charged beyond its value.
 #[inline]
@@ -7227,8 +7264,7 @@ pub fn shared_json_set_local_allocation(value: &Shared<SharedJson>, key: &str) -
         0
     };
     if outer_shared || Shared::strong_count(fields) > 1 {
-        allocation =
-            allocation.saturating_add(size_of::<guion_json::Members<String, Shared<SharedJson>>>());
+        allocation = allocation.saturating_add(JSON_OBJECT_BYTES);
         for existing_key in fields.keys() {
             allocation = allocation
                 .saturating_add(size_of::<String>() + existing_key.len())
@@ -11085,7 +11121,7 @@ mod tests {
         let tables = Arc::new(build_register_programs(&artifact));
         assert!(
             tables
-                .get(0, &artifact.functions[0])
+                .get(0, &artifact.functions)
                 .unwrap()
                 .covers_instruction_ranges(),
             "the test program must contain register instructions"
@@ -11206,10 +11242,7 @@ mod tests {
         let tables = Arc::new(build_register_programs(&artifact));
         for kind in ["Index", "MapHas", "CallSome", "CallNone"] {
             assert!(
-                tables
-                    .get(0, &artifact.functions[0])
-                    .unwrap()
-                    .has_kind(kind),
+                tables.get(0, &artifact.functions).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11387,10 +11420,7 @@ mod tests {
             "ListPush",
         ] {
             assert!(
-                tables
-                    .get(0, &artifact.functions[0])
-                    .unwrap()
-                    .has_kind(kind),
+                tables.get(0, &artifact.functions).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11631,7 +11661,7 @@ mod tests {
             records: vec![],
         });
         let tables = Arc::new(build_register_programs(&artifact));
-        let program = tables.get(0, &artifact.functions[0]).unwrap();
+        let program = tables.get(0, &artifact.functions).unwrap();
         for kind in [
             "MapAddLocal { unwrap: false }",
             "MapAddLocal { unwrap: true }",
@@ -12071,7 +12101,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     tables
-                        .get(work, &host.artifact().functions[work])
+                        .get(work, &host.artifact().functions)
                         .is_some_and(|program| program.covers_instruction_ranges()),
                     "the loop in `work` has a register program"
                 );

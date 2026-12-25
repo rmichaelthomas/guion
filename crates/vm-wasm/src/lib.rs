@@ -2394,7 +2394,7 @@ mod typed_abi_tests {
     fn runtime_resource_values_are_not_transferable() {
         let mut nodes = 0;
         let error = encode_wire_value(
-            &Value::NativeResource(Box::new(guion_model::NativeResourceValue::new(
+            &Value::NativeResource(Shared::new(guion_model::NativeResourceValue::new(
                 "test", 1, 1,
             ))),
             &[],

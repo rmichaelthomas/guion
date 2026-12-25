@@ -81,7 +81,7 @@ impl XmlRegistry {
     }
 
     fn handle(&self, kind: &'static str, id: u64) -> Value {
-        Value::NativeResource(Box::new(NativeResourceValue::new(kind, self.owner, id)))
+        Value::NativeResource(Shared::new(NativeResourceValue::new(kind, self.owner, id)))
     }
 }
 

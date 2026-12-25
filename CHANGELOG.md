@@ -39,6 +39,10 @@ Artifact format 118; older artifacts still load.
 - Fixed: an error raised by a runtime operation inside a compiled function left the calls above that function out of its trace.
 - Fixed: in machine code, `return a + b` with `Text` could be charged more against `allocation_limit_bytes` than the interpreter charges, also through a function value. A function made into a value that returns an extension of a text now stays in the interpreter.
 - `json_parse` measures a value while building it instead of walking it again, holds a number of up to 22 bytes without an allocation of its own, and a text used as a map key is hashed once. The charges against the limits are unchanged.
+- The interpreter runs calls to small functions in the caller's frame. Field tests, unwrapping a field, `int_to_text` and reading a JSON field as `Int` or `Text` are single steps. Results, charges against the limits, errors and traces are unchanged, and so are artifacts.
+- A JSON object of up to 16 members is held as one sorted array, and short keys are shared between the objects of a program. A line that is whole in a reader's buffer is read in place, and a copy of a resource handle allocates nothing.
+- A program that reads lines, parses JSON and counts in a map runs about 23 percent faster (`evaluation/outside/jsonl-summary` at 200,000 rows on one Apple M1 Pro: about 415 ms to about 320 in a plain release build, about 325 to about 247 in a profile-guided build).
+- XML, charset, regex, Parquet, HTML, document and frames instructions no longer rebuild their operand list each time they run: a 300,000-row XML stream read is about 6 percent faster.
 
 ## 0.16.0 — 2026-12-23
 

@@ -264,7 +264,10 @@ pub fn run_json_instruction(
                     span,
                 ));
             };
-            fields.insert(key.to_string(), Shared::new(child));
+            fields.insert(
+                guion_model::SharedText::from(key.as_ref() as &str),
+                Shared::new(child),
+            );
             stack.push(finish_shared_json(object, &limits, budget, span)?);
         }
         Op::JsonPushLocal(slot) => {
@@ -351,7 +354,7 @@ pub fn run_json_instruction(
                 .ok_or_else(|| {
                     RuntimeError::new("R_JSON_TYPE", "json_set requires an object", span)
                 })?
-                .insert(key.to_string(), value);
+                .insert(guion_model::SharedText::from(key.as_ref() as &str), value);
             if let Some(error) = value_limit_error(local, &limits, span) {
                 return Err(error);
             }
@@ -556,7 +559,7 @@ pub fn run_json_instruction(
                     span,
                 ));
             }
-            let key_bytes: usize = object.keys().map(String::len).sum();
+            let key_bytes: usize = object.keys().map(|key| key.len()).sum();
             charge_allocation(
                 budget,
                 crate::text_list_allocation(object.len(), key_bytes),
@@ -598,7 +601,7 @@ pub fn run_json_instruction(
                     span,
                 ));
             }
-            let key_bytes: usize = object.keys().map(String::len).sum();
+            let key_bytes: usize = object.keys().map(|key| key.len()).sum();
             charge_allocation(
                 budget,
                 crate::text_list_allocation(object.len(), key_bytes),

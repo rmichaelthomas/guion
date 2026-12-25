@@ -4050,9 +4050,9 @@ impl Instance {
                     Ok(handle) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
                         let (owner, id) = handle.parts();
-                        push_stack!(Value::ResultOk(Box::new(Value::NativeResource(Box::new(
-                            NativeResourceValue::new("FileReader", owner, id),
-                        )))));
+                        push_stack!(Value::ResultOk(Box::new(Value::NativeResource(
+                            Shared::new(NativeResourceValue::new("FileReader", owner, id),)
+                        ))));
                     }
                     Err(error) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -5194,7 +5194,7 @@ impl Instance {
                     match host_file_path(&self.policy, &path, true, instruction.span) {
                         Ok(path) => self.databases.open(path).map(|handle| {
                             let (owner, id) = handle.parts();
-                            Value::NativeResource(Box::new(NativeResourceValue::new(
+                            Value::NativeResource(Shared::new(NativeResourceValue::new(
                                 "Db", owner, id,
                             )))
                         }),
@@ -5282,11 +5282,9 @@ impl Instance {
                     let cancellation = budget.cancellation.cancelled.clone();
                     self.databases.set_cancelled(handle, cancellation)?;
                     let (owner, id) = handle.parts();
-                    Ok(Value::NativeResource(Box::new(NativeResourceValue::new(
-                        "Transaction",
-                        owner,
-                        id,
-                    ))))
+                    Ok(Value::NativeResource(Shared::new(
+                        NativeResourceValue::new("Transaction", owner, id),
+                    )))
                 });
                 push_stack!(service_result_value(result));
             }
@@ -5471,9 +5469,9 @@ impl Instance {
                     Ok(handle) => {
                         self.finish_effect(effect, EffectOutcome::Returned);
                         let (owner, id) = handle.parts();
-                        push_stack!(Value::ResultOk(Box::new(Value::NativeResource(Box::new(
-                            NativeResourceValue::new("FileWriter", owner, id),
-                        )))));
+                        push_stack!(Value::ResultOk(Box::new(Value::NativeResource(
+                            Shared::new(NativeResourceValue::new("FileWriter", owner, id),)
+                        ))));
                     }
                     Err(error) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);

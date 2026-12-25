@@ -2,7 +2,7 @@
 //! parse `json_parse` input identically.
 
 use guion_json::{Code, Duplicates, Parser, ValueBuilder};
-use guion_model::{SharedJson, SharedJsonBuilder};
+use guion_model::{SharedJson, SharedJsonBuilder, SharedText};
 
 use crate::{encoded_json_string_len, JsonMetrics};
 
@@ -80,6 +80,45 @@ pub fn parse_unique_measured_json(
     Ok((value, builder.metrics))
 }
 
+/// The longest key [`repeated_key`] remembers.
+const REPEATED_KEY_BYTES: usize = 32;
+
+/// How many keys a thread remembers.
+const REPEATED_KEYS: usize = 64;
+
+thread_local! {
+    /// The keys this thread parsed last, one per slot.
+    static RECENT_KEYS: std::cell::RefCell<[Option<SharedText>; REPEATED_KEYS]> =
+        const { std::cell::RefCell::new([const { None }; REPEATED_KEYS]) };
+}
+
+/// The text for a member's key. The lines of a stream repeat their keys, so a short key that
+/// this thread parsed recently is that same text again and no new text is made for it. The
+/// texts are the parsing thread's own values, as the texts of its locals are.
+fn repeated_key(text: &str) -> SharedText {
+    if text.len() > REPEATED_KEY_BYTES {
+        return SharedText::from(text);
+    }
+    let mut slot = text.len();
+    for byte in text.bytes() {
+        slot = slot.wrapping_mul(31).wrapping_add(usize::from(byte));
+    }
+    RECENT_KEYS.with(|keys| {
+        let Ok(mut keys) = keys.try_borrow_mut() else {
+            return SharedText::from(text);
+        };
+        let known = &mut keys[slot % REPEATED_KEYS];
+        match known {
+            Some(key) if key.as_ref() as &str == text => SharedText::clone(key),
+            _ => {
+                let key = SharedText::from(text);
+                *known = Some(SharedText::clone(&key));
+                key
+            }
+        }
+    })
+}
+
 /// [`SharedJsonBuilder`] with running totals. The items and encoded bytes are sums over the nodes
 /// of the value and the depth is the most containers open at once. The allocation charge is that of
 /// the outermost node alone, which is the node finished last. A repeated key fails the parse, so no
@@ -118,6 +157,7 @@ impl guion_json::Builder for MeasuringBuilder {
     type Array = <SharedJsonBuilder as guion_json::Builder>::Array;
     /// The object and what its members are charged.
     type Object = (<SharedJsonBuilder as guion_json::Builder>::Object, usize);
+    type Key = SharedText;
 
     fn null(&mut self) -> SharedJson {
         self.node(0, 4);
@@ -171,7 +211,11 @@ impl guion_json::Builder for MeasuringBuilder {
         self.inner.contains(&object.0, key)
     }
 
-    fn insert(&mut self, object: &mut Self::Object, key: String, value: SharedJson) {
+    fn key(&mut self, text: &str) -> SharedText {
+        repeated_key(text)
+    }
+
+    fn insert(&mut self, object: &mut Self::Object, key: SharedText, value: SharedJson) {
         object.1 = object.1.saturating_add(crate::json_member_bytes(&key));
         self.metrics.encoded_len = self
             .metrics
@@ -194,6 +238,58 @@ impl guion_json::Builder for MeasuringBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A short key parsed twice is one text, a long key is a text of its own each time, and the
+    /// value is the one a parse that remembers nothing gives, for small and large objects.
+    #[test]
+    fn repeated_keys_are_one_text_and_the_value_is_unchanged() {
+        let first = repeated_key("status");
+        let again = repeated_key("status");
+        assert!(SharedText::ptr_eq(&first, &again));
+        assert_eq!(&*again, "status");
+        let long = "k".repeat(REPEATED_KEY_BYTES + 1);
+        assert!(!SharedText::ptr_eq(
+            &repeated_key(&long),
+            &repeated_key(&long)
+        ));
+        // Keys that land in one slot replace each other and stay right.
+        for round in 0..3 {
+            for n in 0..(REPEATED_KEYS * 4) {
+                let key = format!("key{n}");
+                assert_eq!(&*repeated_key(&key), key.as_str(), "round {round}");
+            }
+        }
+        let wide = format!(
+            "{{{}}}",
+            (0..40)
+                .map(|n| format!("\"k{}\":{n}", (n * 7) % 40))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        for source in [
+            "{\"status\":200,\"path\":\"/a\",\"status2\":{\"status\":1}}",
+            "{\"\":1,\"é\":2,\"a\\nb\":3}",
+            wide.as_str(),
+        ] {
+            for _ in 0..2 {
+                let (measured, _) = parse_unique_measured_json(source, 100).unwrap();
+                let plain = parse_unique_shared_json(source).unwrap();
+                assert!(measured == plain, "{source}");
+                assert_eq!(
+                    guion_json::to_string(&measured).unwrap(),
+                    guion_json::to_string(&plain).unwrap()
+                );
+                assert_eq!(
+                    guion_json::to_string(&guion_model::SharedJsonInOrder(&measured)).unwrap(),
+                    guion_json::to_string(&guion_model::SharedJsonInOrder(&plain)).unwrap()
+                );
+            }
+        }
+        assert!(matches!(
+            parse_unique_measured_json("{\"status\":1,\"status\":2}", 100),
+            Err(JsonDecodeError::DuplicateKey { .. })
+        ));
+    }
 
     /// The totals kept while parsing are the ones a walk of the finished value gives.
     #[test]
