@@ -15,6 +15,7 @@ mod tables;
 
 pub mod bidi;
 mod blob;
+pub use blob::unpack;
 pub mod case;
 pub mod collation;
 mod compress;

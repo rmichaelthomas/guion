@@ -1,6 +1,6 @@
 //! The HTML Standard's tokenizer (section 13.2.5), over text whose line ends are already LF.
 
-use crate::entities::ENTITIES;
+use crate::entities::entities;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
@@ -88,10 +88,11 @@ fn numeric_value(code: u32) -> char {
 }
 
 fn named(name: &str) -> Option<&'static str> {
-    ENTITIES
+    let entities = entities();
+    entities
         .binary_search_by(|(known, _)| (*known).cmp(name))
         .ok()
-        .map(|at| ENTITIES[at].1)
+        .map(|at| entities[at].1)
 }
 
 /// Reads the character reference at `text[at..]`, where `text[at]` is `&`: appends what it stands for to

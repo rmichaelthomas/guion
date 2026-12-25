@@ -6,6 +6,7 @@ pub mod completion;
 pub mod currency_data;
 pub mod inventory;
 pub mod outside_check;
+pub mod packed_tables;
 pub mod performance;
 pub mod release;
 pub mod runner;

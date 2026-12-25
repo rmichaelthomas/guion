@@ -606,12 +606,16 @@ version = "0.16.0"
 [[package]]
 name = "guion-encodings"
 version = "0.16.0"
+dependencies = [
+ "guion-unicode",
+]
 
 [[package]]
 name = "guion-html"
 version = "0.16.0"
 dependencies = [
  "guion-encodings",
+ "guion-unicode",
 ]
 
 [[package]]

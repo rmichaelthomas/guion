@@ -3,7 +3,8 @@ name = "guion-encodings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Guion's own text decoders: every encoding of the WHATWG Encoding Standard, from its index files, and quoted-printable. No dependencies."
+description = "Guion's own text decoders: every encoding of the WHATWG Encoding Standard, from its index files, and quoted-printable. The large indexes are stored compressed."
 build = "build.rs"
 
 [dependencies]
+guion-unicode.workspace = true

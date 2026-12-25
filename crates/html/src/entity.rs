@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::entities::ENTITIES;
+use crate::entities::entities;
 use crate::tokenizer::character_reference;
 
 /// The text with its character references replaced, as the HTML Standard reads them in element content
@@ -24,7 +24,7 @@ fn names() -> &'static HashMap<char, &'static str> {
     static NAMES: OnceLock<HashMap<char, &'static str>> = OnceLock::new();
     NAMES.get_or_init(|| {
         let mut out: HashMap<char, &'static str> = HashMap::new();
-        for &(name, value) in ENTITIES {
+        for &(name, value) in entities() {
             let mut chars = value.chars();
             let (Some(c), None) = (chars.next(), chars.next()) else {
                 continue;

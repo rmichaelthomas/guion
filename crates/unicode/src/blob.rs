@@ -30,12 +30,15 @@ impl Blob {
 
     #[cold]
     fn decode(&self) -> Vec<u8> {
-        zstd::decode::decompress(
-            self.compressed,
-            1 << 30,
-            None,
-            zstd::decode::DEFAULT_MAX_WINDOW_LOG,
-        )
-        .expect("the compressed Unicode tables are valid zstd (the generator wrote them)")
+        unpack(self.compressed)
     }
+}
+
+/// The bytes of a table that a generator stored as a zstd frame. Other crates of Guion use this for
+/// their own tables, so the browser holds one decoder for all of them.
+#[doc(hidden)]
+#[inline(never)]
+pub fn unpack(frame: &[u8]) -> Vec<u8> {
+    zstd::decode::decompress(frame, 1 << 30, None, zstd::decode::DEFAULT_MAX_WINDOW_LOG)
+        .expect("a compressed table is valid zstd (the generator wrote it)")
 }

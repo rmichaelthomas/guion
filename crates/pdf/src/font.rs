@@ -16,10 +16,14 @@ fn glyph_list() -> &'static HashMap<&'static str, String> {
     LIST.get_or_init(|| {
         let mut map = HashMap::new();
         // ZapfDingbats first, so the Adobe Glyph List's meaning stands where both name a glyph.
-        for data in [
-            include_str!("../data/zapfdingbats.txt"),
-            include_str!("../data/glyphlist.txt"),
-        ] {
+        static ADOBE: OnceLock<String> = OnceLock::new();
+        let adobe = ADOBE.get_or_init(|| {
+            String::from_utf8(guion_unicode::unpack(include_bytes!(
+                "../data/glyphlist.txt.zst"
+            )))
+            .expect("the glyph list is text")
+        });
+        for data in [include_str!("../data/zapfdingbats.txt"), adobe.as_str()] {
             for line in data.lines().filter(|l| !l.starts_with('#')) {
                 if let Some((name, codes)) = line.split_once(';') {
                     let text: String = codes
