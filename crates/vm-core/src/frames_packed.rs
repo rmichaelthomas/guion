@@ -719,6 +719,65 @@ pub(crate) fn packed_text(
         }
         13 => ints_out(reused(13, &rows, budget, || ranks(&rows))),
         18 => ints_out(reused(18, &rows, budget, || numbering(&rows))),
+        // The pickle of each of the rows from one bound up to the other, a missing row as NaN:
+        // what a column of Python objects holds in an HDF5 file.
+        20 => {
+            let (from, to) = (number(0)?, number(1)?);
+            if from < 0 || to < from || to as u64 > count as u64 {
+                return Ok(range());
+            }
+            let from = from as usize;
+            texts_out(make_texts(to as usize - from, max, |at, out, _| {
+                let row = from + at;
+                if rows.present(row) {
+                    let text = rows.get(row).as_bytes();
+                    out.push(b'X');
+                    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+                    out.extend_from_slice(text);
+                } else {
+                    // BINFLOAT, big-endian, of the quiet NaN
+                    out.extend_from_slice(&[b'G', 0x7f, 0xf8, 0, 0, 0, 0, 0, 0]);
+                }
+            }))
+        }
+        // For each run of rows between one bound and the next: the rows of its least and its
+        // greatest present text in byte order, or -1 and -1.
+        19 => {
+            if ints.windows(2).any(|pair| pair[1] < pair[0])
+                || ints.first().is_some_and(|&at| at < 0)
+                || ints.last().is_some_and(|&at| at as u64 > count as u64)
+            {
+                return Ok(range());
+            }
+            let extremes = |from: usize, to: usize| {
+                let mut found: Option<(usize, usize)> = None;
+                for row in (from..to).filter(|&row| rows.present(row)) {
+                    let text = rows.get(row);
+                    found = Some(match found {
+                        None => (row, row),
+                        Some((low, high)) => (
+                            if text < rows.get(low) { row } else { low },
+                            if text > rows.get(high) { row } else { high },
+                        ),
+                    });
+                }
+                found.map_or([-1, -1], |(low, high)| [low as i64, high as i64])
+            };
+            let runs = ints.len().saturating_sub(1);
+            // Shared out by rows: a few long runs are as much work as many short ones.
+            let found = in_ranges(count, |range| {
+                (0..runs)
+                    .filter(|&run| {
+                        (ints[run] as usize) >= range.start && (ints[run] as usize) < range.end
+                    })
+                    .flat_map(|run| extremes(ints[run] as usize, ints[run + 1] as usize))
+                    .collect::<Vec<i64>>()
+            });
+            let mut out: Vec<i64> = found.into_iter().flatten().collect();
+            // A run that starts where the rows end is empty and in no range.
+            out.resize(runs * 2, -1);
+            ints_out(out)
+        }
         15 => {
             let (separator, limit) = (argument(0)?, number(0)?);
             if separator.is_empty() {
