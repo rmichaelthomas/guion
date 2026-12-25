@@ -1284,7 +1284,9 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
                     });
                     match cell {
                         Some(cell) => out.push_str(cell),
-                        None => return Err(invalid("a text's bytes are outside the text given", span)),
+                        None => {
+                            return Err(invalid("a text's bytes are outside the text given", span))
+                        }
                     }
                 }
                 1 => match usize::try_from(source.codes[row])
@@ -1387,8 +1389,11 @@ pub fn columns_value(columns: Vec<JsonColumn>) -> Value {
         columns
             .into_iter()
             .map(|(mut column, raw)| {
-                let kind = hand_over_packed(&mut column)
-                    .unwrap_or(if raw { "json" } else { column.kind.name() });
+                let kind = hand_over_packed(&mut column).unwrap_or(if raw {
+                    "json"
+                } else {
+                    column.kind.name()
+                });
                 Value::Record(
                     "CsvColumn".into(),
                     Shared::new(vec![
@@ -1745,6 +1750,7 @@ mod tests {
             b"{\"a\":1}\n{\"a\":2}\nnot json\n",
             true,
             Some(2),
+            None,
             &mut meter,
         )
         .unwrap();

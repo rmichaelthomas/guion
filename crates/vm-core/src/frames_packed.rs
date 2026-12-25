@@ -739,7 +739,9 @@ mod tests {
 
     #[test]
     fn a_kept_answer_is_only_given_for_the_same_column() {
-        let mut texts: Vec<String> = (0..70_000).map(|row| format!("t{}", row % 50_000)).collect();
+        let mut texts: Vec<String> = (0..70_000)
+            .map(|row| format!("t{}", row % 50_000))
+            .collect();
         for round in 0..3 {
             let (data, offsets) = column(&texts);
             let rows = Rows {

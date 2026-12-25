@@ -1613,11 +1613,7 @@ fn join_column(
         offsets: Vec::new(),
         data: Vec::new(),
     };
-    let packed = kind == Kind::Text
-        && chosen
-            .iter()
-            .flatten()
-            .any(|part| !part.offsets.is_empty());
+    let packed = kind == Kind::Text && chosen.iter().flatten().any(|part| !part.offsets.is_empty());
     if packed {
         column.offsets.reserve(total + 1);
         column.offsets.push(0);
@@ -1630,7 +1626,9 @@ fn join_column(
                 None => {
                     column.valid.resize(column.valid.len() + piece.rows, false);
                     let end = column.data.len() as i64;
-                    column.offsets.resize(column.offsets.len() + piece.rows, end);
+                    column
+                        .offsets
+                        .resize(column.offsets.len() + piece.rows, end);
                 }
             }
         }

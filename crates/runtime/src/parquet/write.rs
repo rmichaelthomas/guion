@@ -215,9 +215,7 @@ fn validate_column(column: &Column<'_>, path: &str) -> Result<(), Failure> {
         Kind::F64 => column.floats.len(),
         Kind::Bool => column.flags.len(),
         Kind::Text if !packed_text(column) => column.codes.len(),
-        Kind::Text | Kind::Bytes | Kind::List | Kind::Map => {
-            column.offsets.len().saturating_sub(1)
-        }
+        Kind::Text | Kind::Bytes | Kind::List | Kind::Map => column.offsets.len().saturating_sub(1),
         Kind::Struct => rows,
     };
     if held != rows {
