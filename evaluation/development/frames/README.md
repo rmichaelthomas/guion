@@ -75,7 +75,7 @@ Snappy and LZ4 are within 2 times of the libraries on both sides (Snappy 1.7 tim
 
 ## Round 2 operations
 
-Measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19).
+Measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19); the `abs`, `fillna`, `between` and `skew` rows at commit e6cb5b0e (load average 6 to 19). The `between` lane counts the true rows of the mask, as pandas' `between(...).sum()` does; it no longer builds an all-true mask and combines it.
 
 The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 speed kernels (format 114), on the same seeded 1,000,000-row CSV, same machine and pandas as above. `programs_round2/round2.gu` and `round2_pd.py` time one call in process after one warm-up (median of 7 calls, 3 for the slow regex and text lanes); `LANE=name` times one lane. Every checksum matches pandas to a relative 1e-9 or better (sums of floats add in a different order). `holes` is `y` with every fifth row missing; `stamps` is a `timestamp` column of 1,000,000 distinct values and `stamp_text` its text (1,000,000 distinct strings: the worst case for a text column, since Guion keeps text as a dictionary).
 
@@ -83,10 +83,10 @@ The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 
 |---|---:|---:|---:|---|
 | `add` | 2 | 1.5 | 1.33 |  |
 | `floordiv` | 4 | 16.7 | 0.24 |  |
-| `abs` | 2 | 1.2 | 1.67 | Guion's clock counts whole milliseconds, so this is 1 to 2 ms against 1.2. |
+| `abs` | 1 | 1.2 | 0.83 |  |
 | `round` | 2 | 1.5 | 1.33 |  |
 | `ffill` | 4 | 2.1 | 1.90 | 3 to 4 ms against 2.1: the fill and the column built around it. |
-| `fillna` | 3 | 1.7 | 1.76 | 2 to 3 ms against 1.7. |
+| `fillna` | 1 | 1.7 | 0.59 |  |
 | `interpolate` | 18 | 22.6 | 0.80 |  |
 | `rank` | 55 | 129.4 | 0.43 |  |
 | `sort` | 35 | 93.9 | 0.37 |  |
@@ -99,8 +99,8 @@ The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 
 | `nunique` | 20 | 24.0 | 0.83 |  |
 | `duplicated` | 23 | 19.0 | 1.21 |  |
 | `corr_pearson` | 4 | 4.6 | 0.87 |  |
-| `skew` | 3 | 0.8 | 3.75 | One pairwise pass over the powers of the deviations, on one thread. |
-| `between` | 5 | 1.1 | 4.55 | The lane also makes an all-true mask, combines it, converts to integers and sums, each an array of its own. |
+| `skew` | 2 | 0.8 | 2.50 | One pairwise pass over the powers of the deviations, on one thread, after one pass for the extremes. |
+| `between` | 1 | 1.2 | 0.83 |  |
 | `hash` | 8 | 4.9 | 1.63 | The lane is the hash, an integer division and a sum; the hash is one thread. |
 | `text_len` | 10 | 5.1 | 1.96 | A length per dictionary entry, then a take over a million codes and a sum. |
 | `text_replace` | 121 | 36.9 | 3.28 | Text is a dictionary of distinct values: a million results are a million new texts, numbered and built one dictionary entry each. |
