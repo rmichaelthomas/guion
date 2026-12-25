@@ -29,11 +29,12 @@ pub fn hw_text_heavy(c: Column) -> Bool:
     if column_kind(c) != "text" or column_len(c) == 0:
         return false
     var lens: List[Int] = []
-    for entry in column_dictionary(c):
+    let coded_c = column_coded(c)
+    for entry in column_dictionary(coded_c):
         set lens = list_push(lens, len(entry))
     if len(lens) == 0:
         return false
-    let codes = array_clip(column_codes(c), 0, len(lens) - 1)
+    let codes = array_clip(column_codes(coded_c), 0, len(lens) - 1)
     let sizes = array_take(array_i64(lens), codes)
     let present = column_valid(c)
     return array_sum(array_where(present, sizes, array_i64_full([column_len(c)], 0))) > hw_lazy_bytes()

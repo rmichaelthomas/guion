@@ -1807,7 +1807,12 @@ fn main() -> Int:
 fn browser_packed_text_matches_native() {
     agree(
         "frames-packed-text",
-        r##"fn transcript() -> Text:
+        r##"record PackedTexts:
+    offsets: Array[i64]
+    data: Bytes
+    ints: Array[i64]
+
+fn transcript() -> Text:
     let none = array_i64_zeros([0])
     let made = unwrap(native_packed_text(14, bytes_from_text(""), array_i64([0]), none, ["b-b", "é", "a-a"], [0], 1000))
     let replaced = unwrap(native_packed_text(0, made.data, made.offsets, none, ["-", "/"], [-1], 1000))

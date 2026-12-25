@@ -293,7 +293,8 @@ fn hp_full_mask(column: Column) -> Array[bool]:
 fn hp_text_blank(column: Column, rep: Text) -> Result[Column, StdError]:
     if column_kind(column) != "text":
         return Ok(column)
-    let names = column_dictionary(column)
+    let coded_column = column_coded(column)
+    let names = column_dictionary(coded_column)
     var hit = 0 - 1
     var k = 0
     while k < len(names):
@@ -303,8 +304,8 @@ fn hp_text_blank(column: Column, rep: Text) -> Result[Column, StdError]:
     if hit < 0:
         return Ok(column)
     let mask = hp_full_mask(column)
-    let keep = array_and(mask, array_not(array_eq_scalar(column_codes(column), hit)))
-    return column_from_codes(column_name(column), column_codes(column), names, keep)
+    let keep = array_and(mask, array_not(array_eq_scalar(column_codes(coded_column), hit)))
+    return column_from_codes(column_name(column), column_codes(coded_column), names, keep)
 
 fn hp_unit_of(kind: Text, fallback: Text) -> Text:
     # "datetime64[us]" -> "us"; "datetime64" -> the fallback

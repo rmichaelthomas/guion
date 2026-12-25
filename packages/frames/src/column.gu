@@ -118,6 +118,21 @@ pub fn column_packed_op(column: Column, op: Int, texts: List[Text], ints: List[I
         set picks = array_to_i64(column.valid)
     return native_packed_text(op, column.data, column.offsets, picks, texts, ints, packed_limit())
 
+# The offsets and bytes of a column held that way, a missing row empty (the offsets in `offsets`
+# and the bytes in `data`); `None` for a column in dictionary form.
+pub fn column_packed_parts(column: Column) -> Option[PackedTexts]:
+    if not column_packed(column):
+        return None
+    if column_missing(column) > 0:
+        let rows = array_size(column.offsets) - 1
+        let present = array_where(column.valid, array_i64_range(0, rows, 1), array_i64_full([rows], -1))
+        match native_packed_text(11, column.data, column.offsets, present, no_texts(), [], packed_limit()):
+            Ok(made):
+                return Some(made)
+            Err(problem):
+                return None
+    return Some(PackedTexts(column.offsets, column.data, array_i64_zeros([0])))
+
 # A column held as offsets and bytes from its parts, which the caller knows to be valid.
 pub fn column_packed_from(name: Text, offsets: Array[i64], data: Bytes, valid: Array[bool]) -> Column:
     let first = array_get(offsets, 0)

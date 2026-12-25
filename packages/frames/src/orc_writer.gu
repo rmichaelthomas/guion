@@ -724,8 +724,9 @@ fn ow_expand(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Byte
             return Err(ow_value(problem.message))
 
 fn ow_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows, ctx: OwCtx) -> Result[List[OwNode], StdError]:
-    let dictionary = column_dictionary(column)
-    let all_codes = array_slice(column_codes(column), lo, hi)
+    let coded_column = column_coded(column)
+    let dictionary = column_dictionary(coded_column)
+    let all_codes = array_slice(column_codes(coded_column), lo, hi)
     var present = all_codes
     if r.nulls > 0:
         set present = array_filter(all_codes, r.valid)
@@ -1095,8 +1096,9 @@ fn ow_bloom_stream(column: Column, lo: Int, hi: Int, bounds: List[Int], shape: O
         var pieces: List[Bytes] = []
         var lengths: List[Int] = []
         if kind == "text":
-            let dictionary = column_dictionary(plain)
-            var codes = array_slice(column_codes(plain), lo, hi)
+            let coded_plain = column_coded(plain)
+            let dictionary = column_dictionary(coded_plain)
+            var codes = array_slice(column_codes(coded_plain), lo, hi)
             if r.nulls > 0:
                 set codes = array_filter(codes, r.valid)
             var entry_lengths: List[Int] = []
@@ -1155,11 +1157,12 @@ fn ow_estimate(column: Column) -> Float64:
         return 4.0
     if kind == "text":
         var total = 0
-        for entry in column_dictionary(plain):
+        let coded_plain = column_coded(plain)
+        for entry in column_dictionary(coded_plain):
             set total = total + len(bytes_from_text(entry))
-        if len(column_dictionary(plain)) == 0:
+        if len(column_dictionary(coded_plain)) == 0:
             return 1.0
-        return int_to_float(total) / int_to_float(len(column_dictionary(plain))) + 2.0
+        return int_to_float(total) / int_to_float(len(column_dictionary(coded_plain))) + 2.0
     if kind == "bytes":
         if rows == 0:
             return 1.0

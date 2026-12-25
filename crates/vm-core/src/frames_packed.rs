@@ -329,7 +329,11 @@ pub(crate) fn packed_text(
     if op == 14 {
         let gather = number(0).unwrap_or(0) != 0;
         let count = if gather { picks.len() } else { texts.len() };
-        if gather && picks.iter().any(|&at| at >= 0 && at as u64 >= texts.len() as u64) {
+        if gather
+            && picks
+                .iter()
+                .any(|&at| at >= 0 && at as u64 >= texts.len() as u64)
+        {
             // A column without a present row may name entries of an empty list.
             if !texts.is_empty() {
                 return Ok(range());
@@ -370,10 +374,17 @@ pub(crate) fn packed_text(
         if !always {
             let sampled = count.min(SAMPLED_ROWS);
             let mut seen = std::collections::HashSet::with_capacity(sampled);
+            let mut repeats = 0;
             for row in 0..sampled {
-                seen.insert(cell(row));
+                // Once more than half are repeats, the column cannot be half distinct.
+                if !seen.insert(cell(row)) {
+                    repeats += 1;
+                    if repeats > sampled / 2 {
+                        break;
+                    }
+                }
             }
-            if seen.len() * 2 < sampled {
+            if repeats > sampled / 2 {
                 return Ok(refuse(
                     "E_DICTIONARY",
                     "the column repeats enough for a dictionary",
@@ -401,7 +412,10 @@ pub(crate) fn packed_text(
     }
 
     let Ok(text) = std::str::from_utf8(data) else {
-        return Ok(refuse("E_ENCODING_INVALID", "the bytes are not valid UTF-8"));
+        return Ok(refuse(
+            "E_ENCODING_INVALID",
+            "the bytes are not valid UTF-8",
+        ));
     };
     if offsets.is_empty()
         || offsets[0] < 0
@@ -463,7 +477,9 @@ pub(crate) fn packed_text(
             out.extend_from_slice(guion_unicode::case::to_upper(entry, "").as_bytes());
         }),
         4 => rewrite(&|entry, out, _| out.extend_from_slice(entry.trim().as_bytes())),
-        5 => ints_out(make_ints(rows.len(), |row| rows.get(row).chars().count() as i64)),
+        5 => ints_out(make_ints(rows.len(), |row| {
+            rows.get(row).chars().count() as i64
+        })),
         6 => {
             let needle = argument(0)?;
             flags(&|entry| entry.contains(needle))

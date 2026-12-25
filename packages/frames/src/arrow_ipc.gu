@@ -2347,7 +2347,8 @@ fn ar_merge_texts(chunks: List[Column]) -> Result[Column, StdError]:
     var missing = false
     for chunk in chunks:
         var moved: List[Int] = []
-        for entry in column_dictionary(chunk):
+        let coded_chunk = column_coded(chunk)
+        for entry in column_dictionary(coded_chunk):
             match map_get(index, entry):
                 Some(at):
                     set moved = list_push(moved, at)
@@ -2355,7 +2356,7 @@ fn ar_merge_texts(chunks: List[Column]) -> Result[Column, StdError]:
                     set index = map_set(index, entry, len(uniques))
                     set moved = list_push(moved, len(uniques))
                     set uniques = list_push(uniques, entry)
-        let codes = column_codes(chunk)
+        let codes = column_codes(coded_chunk)
         let rows = array_size(codes)
         if column_missing(chunk) > 0:
             set missing = true
@@ -3180,8 +3181,9 @@ fn arw_offset_bytes(offsets: Array[i64]) -> Result[Bytes, StdError]:
 
 # The offsets and bytes of the text of every row of a text column (a missing row is empty).
 fn arw_text_parts(column: Column) -> Result[List[Bytes], StdError]:
-    let dictionary = column_dictionary(column)
-    let codes = column_codes(column)
+    let coded_column = column_coded(column)
+    let dictionary = column_dictionary(coded_column)
+    let codes = column_codes(coded_column)
     let rows = array_size(codes)
     if rows == 0:
         return Ok([array_to_bytes(array_to_i64(array_i64_zeros([1]))), arw_empty()])
@@ -3229,9 +3231,17 @@ fn arw_text_buffers(column: Column) -> Result[List[Bytes], StdError]:
     var most = docio_limit("allocation_bytes") // 4
     if docio_limit("file_bytes") < most:
         set most = docio_limit("file_bytes")
+    # A column held as offsets and bytes has them as the file wants them (under 2 GiB, so 32 bits each).
+    match column_packed_parts(column):
+        Some(parts):
+            if len(parts.data) <= most:
+                return Ok([array_to_bytes(array_to_i32(parts.offsets)), parts.data])
+        None:
+            let dictionary_form = true
     # A dictionary over the limit is for the reading in Guion to judge (a batch keeps the whole of its column's), so
     # the entries are laid out once by themselves first: the native function refuses them when they are too much.
-    let dictionary = column_dictionary(column)
+    let coded_column = column_coded(column)
+    let dictionary = column_dictionary(coded_column)
     let entries = len(dictionary)
     if entries > 0:
         match native_arrow_text(dictionary, array_i64_range(0, entries, 1), array_bool_full([entries], true), most):
@@ -3239,7 +3249,7 @@ fn arw_text_buffers(column: Column) -> Result[List[Bytes], StdError]:
                 let fits = true
             Err(problem):
                 return arw_text_buffers_in_guion(column)
-    match native_arrow_text(dictionary, column_codes(column), column_valid(column), most):
+    match native_arrow_text(dictionary, column_codes(coded_column), column_valid(column), most):
         Ok(parts):
             return Ok(parts)
         Err(problem):
@@ -3435,7 +3445,8 @@ fn text_to_int_or(text: Text, fallback: Int) -> Int:
 
 fn arw_category(column: Column) -> Result[ArPiece, StdError]:
     let name = column_name(column)
-    var values = column_text("categories", column_dictionary(column))
+    let coded_column = column_coded(column)
+    var values = column_text("categories", column_dictionary(coded_column))
     let parts = column_children(column)
     if len(parts) > 0:
         set values = parts[0]
@@ -3446,7 +3457,7 @@ fn arw_category(column: Column) -> Result[ArPiece, StdError]:
         set bits = 16
     if count > 32767:
         set bits = 32
-    let codes = column_codes(column)
+    let codes = column_codes(coded_column)
     var data = array_to_bytes(array_to_i8(codes))
     if bits == 16:
         set data = array_to_bytes(array_to_i16(codes))
@@ -3736,7 +3747,11 @@ fn arw_estimate(column: Column) -> Int:
     else if kind == "decimal":
         set width = 16
     var text_bytes = 0
-    if kind == "text" and column_len(column) > 0 and len(column_dictionary(column)) > 0:
+    if column_packed(column):
+        if column_len(column) > 0:
+            let lengths = unwrap(column_packed_op(column, 5, [], [])).ints
+            set text_bytes = array_sum(array_where(column_valid(column), lengths, array_i64_full([column_len(column)], 0)))
+    else if kind == "text" and column_len(column) > 0 and len(column_dictionary(column)) > 0:
         # the bytes of the texts themselves (the distinct texts, each as often as it is used): a batch of wide text is cut by them
         var lengths: List[Int] = []
         for entry in column_dictionary(column):

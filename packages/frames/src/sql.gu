@@ -619,7 +619,8 @@ fn sql_typed_columns(columns: List[Column], rows: Int) -> SqlTyped:
         else if kind == "bool":
             set parts = list_push(parts, SqlColumn(column_name(column), "bool", none_ints, none_floats, column_flags(column), none_ints, none_text, valid))
         else if kind == "text":
-            set parts = list_push(parts, SqlColumn(column_name(column), "text", none_ints, none_floats, none_flags, column_codes(column), column_dictionary(column), valid))
+            let coded_column = column_coded(column)
+            set parts = list_push(parts, SqlColumn(column_name(column), "text", none_ints, none_floats, none_flags, column_codes(coded_column), column_dictionary(coded_column), valid))
         else:
             return SqlTyped(false, [])
     return SqlTyped(true, parts)

@@ -1,4 +1,5 @@
 import "src/lib.gu"
+import "src/arrow_ipc.gu"
 
 # A text column held as offsets and bytes against the same column held as a dictionary and codes: every operation gives
 # the same result, over random columns with missing rows, empty and repeated texts, characters of one to four bytes and
@@ -172,3 +173,42 @@ fn test_the_form_is_chosen_when_a_column_is_built() -> Unit:
         assert(column_get_text(many, 69999) == Some("row 69999"))
         assert(len(column_dictionary(many)) == 70000)
         assert(array_get(column_codes(many), 69999) == 69999)
+
+# A column of more distinct texts than a piece of a CSV file holds is written row by row, with the same text.
+fn test_csv_of_many_distinct_texts_is_written_as_a_few_are() -> Unit:
+    var values: List[Option[Text]] = []
+    var expected: List[Text] = [",t,n"]
+    var row = 0
+    while row < 45000:
+        var text = "row " + int_to_text(row)
+        var written = text
+        if row % 997 == 0:
+            set text = "a,\"b\" " + int_to_text(row)
+            set written = "\"a,\"\"b\"\" " + int_to_text(row) + "\""
+        if row % 1001 == 5:
+            set values = list_push(values, None)
+            set written = ""
+        else:
+            set values = list_push(values, Some(text))
+        set expected = list_push(expected, int_to_text(row) + "," + written + "," + int_to_text(row))
+        set row = row + 1
+    let column = column_text_opt("t", values)
+    let numbers = column_from_i64("n", array_i64_range(0, 45000, 1), array_bool_zeros([0]))
+    for one in [column_coded(column), unwrap(column_as_packed(column))]:
+        let made = unwrap(frame_to_csv_text(unwrap(frame_new([one, numbers])), csv_write_options()))
+        assert(made == text_join_native(expected, "\n") + "\n")
+
+fn check_arrow(coded: Column, packed: Column, seed: Int) -> Unit:
+    let a = unwrap(arrow_text_buffers(coded, true))
+    let b = unwrap(arrow_text_buffers(packed, true))
+    assert(a[0] == b[0])
+    assert(a[1] == b[1])
+    let filtered = column_with_valid(packed, array_bool_zeros([column_len(packed)]))
+    let none = column_with_valid(coded, array_bool_zeros([column_len(coded)]))
+    let c = unwrap(arrow_text_buffers(none, true))
+    let d = unwrap(arrow_text_buffers(filtered, true))
+    assert(c[0] == d[0])
+    assert(c[1] == d[1])
+
+fn test_packed_text_is_written_to_arrow_as_the_dictionary_form() -> Unit:
+    each(check_arrow)

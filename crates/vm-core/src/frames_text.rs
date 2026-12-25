@@ -341,7 +341,13 @@ fn clamp_index(value: i64, size: i64) -> i64 {
 }
 
 /// `str.slice(start, stop, step)` over the scalars of `entry`, written to `out`.
-pub(crate) fn step_slice(entry: &str, start: Option<i64>, stop: Option<i64>, step: i64, out: &mut String) {
+pub(crate) fn step_slice(
+    entry: &str,
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: i64,
+    out: &mut String,
+) {
     if step == 1 && entry.is_ascii() {
         // One byte a scalar: the slice is a range of bytes.
         let size = entry.len() as i64;

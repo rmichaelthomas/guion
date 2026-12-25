@@ -49,7 +49,8 @@ fn dictionary_mask(column: Column, how: Text, needle: Text) -> Result[Array[bool
             set op = 7
         return packed_mask(column, op, [needle], [])
     var hits: List[Bool] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         if how == "contains":
             set hits = list_push(hits, text_find(entry, needle, 0) >= 0)
         else if how == "starts":
@@ -58,7 +59,7 @@ fn dictionary_mask(column: Column, how: Text, needle: Text) -> Result[Array[bool
             set hits = list_push(hits, text_ends_with(entry, needle))
     if len(hits) == 0:
         return Ok(array_bool_zeros([column_len(column)]))
-    let found = array_take(array_bool(hits), column_codes(column))
+    let found = array_take(array_bool(hits), column_codes(coded_column))
     if column_missing(column) == 0:
         return Ok(found)
     return Ok(array_and(found, column_valid(column)))
@@ -93,7 +94,8 @@ fn rewrite(column: Column, how: Text) -> Result[Column, StdError]:
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
     var mapping: List[Int] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         var next = entry
         if how == "lower":
             set next = text_lower(entry)
@@ -110,7 +112,7 @@ fn rewrite(column: Column, how: Text) -> Result[Column, StdError]:
                 set dictionary = list_push(dictionary, next)
     if len(mapping) == 0:
         return Ok(column)
-    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(column)), dictionary, column_valid(column))
+    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(coded_column)), dictionary, column_valid(column))
 
 # Lowercase, uppercase and whitespace-stripped text, as pandas' `str.lower`, `str.upper` and
 # `str.strip`. Missing rows stay missing.
@@ -147,7 +149,8 @@ fn map_entries(column: Column, f: fn(Text) -> Result[Text, StdError]) -> Result[
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
     var mapping: List[Int] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         let next = f(entry)?
         match map_get(seen, next):
             Some(code):
@@ -158,7 +161,7 @@ fn map_entries(column: Column, f: fn(Text) -> Result[Text, StdError]) -> Result[
                 set dictionary = list_push(dictionary, next)
     if len(mapping) == 0:
         return Ok(no_text_rows(column))
-    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(column)), dictionary, column_valid(column))
+    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(coded_column)), dictionary, column_valid(column))
 
 fn map_entries_plain(column: Column, f: fn(Text) -> Text) -> Result[Column, StdError]:
     return map_entries(column, fn(entry: Text) -> Result[Text, StdError]: Ok(f(entry)))
@@ -200,12 +203,13 @@ fn column_of_entry_ints(column: Column, table: Array[i64]) -> Column:
 fn ints_entries(column: Column, f: fn(Text) -> Result[Option[Int], StdError]) -> Result[Column, StdError]:
     let checked = require_text_like(column)?
     var table: List[Option[Int]] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         set table = list_push(table, f(entry)?)
     var out: List[Option[Int]] = []
     var row = 0
     let valid = column_valid(column)
-    let codes = column_codes(column)
+    let codes = column_codes(coded_column)
     while row < column_len(column):
         if array_get(valid, row):
             set out = list_push(out, table[array_get(codes, row)])
@@ -218,13 +222,14 @@ fn ints_entries(column: Column, f: fn(Text) -> Result[Option[Int], StdError]) ->
 fn lists_entries(column: Column, f: fn(Text) -> Result[List[Text], StdError]) -> Result[Column, StdError]:
     let checked = require_text_like(column)?
     var table: List[List[Text]] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         set table = list_push(table, f(entry)?)
     var offsets: List[Int] = [0]
     var items: List[Text] = []
     var row = 0
     let valid = column_valid(column)
-    let codes = column_codes(column)
+    let codes = column_codes(coded_column)
     while row < column_len(column):
         if array_get(valid, row):
             for item in table[array_get(codes, row)]:

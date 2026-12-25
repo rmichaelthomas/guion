@@ -712,7 +712,8 @@ fn to_numeric_plain(column: Column, errors: Text, downcast: Text) -> Result[Colu
     var ints: List[Int] = []
     var floats: List[Float64] = []
     var status: List[Int] = []
-    for entry in column_dictionary(text):
+    let coded_text = column_coded(text)
+    for entry in column_dictionary(coded_text):
         let trimmed = text_trim_native(entry)
         var done = false
         if is_nan_text(trimmed):
@@ -745,7 +746,7 @@ fn to_numeric_plain(column: Column, errors: Text, downcast: Text) -> Result[Colu
     var mask = valid
     if len(status) == 0:
         return Ok(column_from_f64(column_name(column), array_f64_zeros([rows]), valid))
-    let per_row = array_take(array_i64(status), column_codes(text))
+    let per_row = array_take(array_i64(status), column_codes(coded_text))
     let unreadable = array_and(valid, array_eq_scalar(per_row, 3))
     if array_any(unreadable):
         if errors == "raise":
@@ -754,8 +755,8 @@ fn to_numeric_plain(column: Column, errors: Text, downcast: Text) -> Result[Colu
         set mask = array_and(mask, array_not(unreadable))
     set mask = array_and(mask, array_ne_scalar(per_row, 2))
     if array_any(array_and(mask, array_eq_scalar(per_row, 1))):
-        return Ok(column_from_f64(column_name(column), array_take(array_f64(floats), column_codes(text)), mask))
-    return Ok(column_from_i64(column_name(column), array_take(array_i64(ints), column_codes(text)), mask))
+        return Ok(column_from_f64(column_name(column), array_take(array_f64(floats), column_codes(coded_text)), mask))
+    return Ok(column_from_i64(column_name(column), array_take(array_i64(ints), column_codes(coded_text)), mask))
 
 # Narrows a text or json column to the narrowest kind every value reads as, as pandas'
 # `infer_objects` and `convert_dtypes` do: `i64`, then `f64`, then `bool` (`true` and `false` in

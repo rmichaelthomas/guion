@@ -51,7 +51,8 @@ fn sort_key_i64(column: Column, ascending: Bool) -> Array[i64]:
     if column_packed(column):
         set values = unwrap(column_packed_op(column, 13, [], [])).ints
     else if column_kind(column) == "text":
-        set values = array_take(text_ranks(column_dictionary(column)), column_codes(column))
+        let coded_column = column_coded(column)
+        set values = array_take(text_ranks(column_dictionary(coded_column)), column_codes(coded_column))
     if ascending:
         return values
     return array_sub(array_i64_full([array_size(values)], -1), values)

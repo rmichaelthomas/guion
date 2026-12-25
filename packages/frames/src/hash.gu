@@ -154,10 +154,11 @@ fn float_hashes(column: Column) -> Array[i64]:
 
 fn dictionary_hashes(column: Column) -> Array[i64]:
     let rows = column_len(column)
-    if len(column_dictionary(column)) == 0:
+    let coded_column = column_coded(column)
+    if len(column_dictionary(coded_column)) == 0:
         return array_i64_full([rows], -1)
-    let table = native_text_entry_ints(column_dictionary(column), 1)
-    return array_where(column_valid(column), array_take(table, column_codes(column)), array_i64_full([rows], -1))
+    let table = native_text_entry_ints(column_dictionary(coded_column), 1)
+    return array_where(column_valid(column), array_take(table, column_codes(coded_column)), array_i64_full([rows], -1))
 
 # `pd.util.hash_array` of the column as signed `i64` (see the file comment). A `list`, `struct`, `map`, `bytes` or
 # `sparse` column is `E_FRAME_KIND`.
