@@ -1,0 +1,499 @@
+//! `native_packed_text` (Frames function code 65): kernels over a text column held as offsets
+//! and bytes, one value after another, with no dictionary. The frames package keeps a column of
+//! mostly distinct texts this way. Row `i` is `data[offsets[i]..offsets[i + 1]]`; `present` holds
+//! a 0 for a missing row and is empty when no row is missing, and a missing row is empty in
+//! every column a kernel makes. Each operation gives what the package's dictionary form gives.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use guion_model::{ArrayData, ArrayValue, RuntimeError, Shared, Span, Value};
+
+use crate::frames_text::{replace_literal, step_slice};
+use crate::Budget;
+
+fn invalid(what: &str, span: Span) -> RuntimeError {
+    RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span)
+}
+
+fn refuse(code: &str, message: impl Into<String>) -> Value {
+    Value::ResultErr(Box::new(crate::entropy_error_value(code, message.into())))
+}
+
+fn i64_array(items: Vec<i64>) -> Value {
+    Value::Array(Shared::new(ArrayValue::vector(ArrayData::I64(items))))
+}
+
+fn packed(offsets: Vec<i64>, data: Vec<u8>, ints: Vec<i64>) -> Value {
+    Value::ResultOk(Box::new(Value::Record(
+        "PackedTexts".into(),
+        Shared::new(vec![
+            i64_array(offsets),
+            Value::Bytes(data.into()),
+            i64_array(ints),
+        ]),
+    )))
+}
+
+fn i64_operand(value: &Value, span: Span) -> Result<&[i64], RuntimeError> {
+    let Value::Array(array) = value else {
+        return Err(invalid("expected Array[i64]", span));
+    };
+    let ArrayData::I64(items) = &array.data else {
+        return Err(invalid("expected Array[i64]", span));
+    };
+    Ok(items)
+}
+
+fn int_of(value: &Value, span: Span) -> Result<i64, RuntimeError> {
+    match value {
+        Value::Int(n) => n
+            .to_i64()
+            .ok_or_else(|| invalid("the integer is out of range", span)),
+        _ => Err(invalid("expected Int", span)),
+    }
+}
+
+/// How many leading rows decide whether a column is mostly distinct.
+const SAMPLED_ROWS: usize = 65_536;
+
+/// The rows of a packed column, checked.
+struct Rows<'a> {
+    text: &'a str,
+    offsets: &'a [i64],
+    present: &'a [i64],
+}
+
+impl<'a> Rows<'a> {
+    fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    fn get(&self, row: usize) -> &'a str {
+        &self.text[self.offsets[row] as usize..self.offsets[row + 1] as usize]
+    }
+
+    fn present(&self, row: usize) -> bool {
+        self.present.is_empty() || self.present[row] != 0
+    }
+}
+
+/// Runs `work` on consecutive ranges covering `0..rows`, one a thread, and gives the results in
+/// the order of the ranges.
+fn in_ranges<T: Send>(rows: usize, work: impl Fn(std::ops::Range<usize>) -> T + Sync) -> Vec<T> {
+    let threads = crate::parallel::threads_for_elements(rows).max(1);
+    if threads == 1 {
+        return vec![work(0..rows)];
+    }
+    let size = rows.div_ceil(threads).max(1);
+    let parts = rows.div_ceil(size);
+    let next = AtomicUsize::new(0);
+    let done: Vec<Mutex<Option<T>>> = (0..parts).map(|_| Mutex::new(None)).collect();
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let part = next.fetch_add(1, Ordering::Relaxed);
+        if part >= parts {
+            return;
+        }
+        let made = work(part * size..((part + 1) * size).min(rows));
+        *done[part].lock().unwrap_or_else(|held| held.into_inner()) = Some(made);
+    });
+    done.into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|held| held.into_inner())
+                .expect("every range is worked")
+        })
+        .collect()
+}
+
+/// The texts a run of rows becomes: the bytes end to end and where each ends.
+struct Made {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+/// Puts the runs end to end as offsets and bytes, or `None` when the bytes pass `max`.
+fn join_made(parts: Vec<Made>, rows: usize, max: usize) -> Option<(Vec<i64>, Vec<u8>)> {
+    let total: usize = parts.iter().map(|part| part.bytes.len()).sum();
+    if total > max {
+        return None;
+    }
+    let mut offsets = Vec::with_capacity(rows + 1);
+    offsets.push(0i64);
+    let mut data = Vec::with_capacity(total);
+    for part in parts {
+        let base = data.len();
+        offsets.extend(part.ends.iter().map(|end| (base + end) as i64));
+        data.extend_from_slice(&part.bytes);
+    }
+    Some((offsets, data))
+}
+
+/// A column of `rows` texts, `write` appending each.
+fn make_texts(
+    rows: usize,
+    max: usize,
+    write: impl Fn(usize, &mut Vec<u8>, &mut String) + Sync,
+) -> Option<(Vec<i64>, Vec<u8>)> {
+    let parts = in_ranges(rows, |range| {
+        let mut made = Made {
+            bytes: Vec::new(),
+            ends: Vec::with_capacity(range.len()),
+        };
+        let mut buffer = String::new();
+        for row in range {
+            // A column past the limit is refused whole, so no more of it is made.
+            if made.bytes.len() <= max {
+                write(row, &mut made.bytes, &mut buffer);
+            }
+            made.ends.push(made.bytes.len());
+        }
+        made
+    });
+    join_made(parts, rows, max)
+}
+
+fn make_ints(rows: usize, each: impl Fn(usize) -> i64 + Sync) -> Vec<i64> {
+    let parts = in_ranges(rows, |range| range.map(&each).collect::<Vec<i64>>());
+    let mut out = Vec::with_capacity(rows);
+    for part in parts {
+        out.extend(part);
+    }
+    out
+}
+
+/// The code of each row by first appearance, and the row each code first appears in. Missing rows
+/// take code 0 and name no row.
+fn factorize(rows: &Rows<'_>) -> (Vec<i64>, Vec<usize>) {
+    let mut dictionary = crate::frames_text::Dictionary::for_rows(rows.len());
+    let mut codes = Vec::with_capacity(rows.len());
+    let mut first = Vec::new();
+    for row in 0..rows.len() {
+        if !rows.present(row) {
+            codes.push(0);
+            continue;
+        }
+        let code = dictionary.code(rows.get(row));
+        if code as usize == first.len() {
+            first.push(row);
+        }
+        codes.push(code);
+    }
+    (codes, first)
+}
+
+/// The rank of each row's text among the distinct present texts in byte order (which is the order
+/// of code points); a missing row ranks 0.
+fn ranks(rows: &Rows<'_>) -> Vec<i64> {
+    let mut runs: Vec<Vec<u32>> = in_ranges(rows.len(), |range| {
+        let mut run: Vec<u32> = range
+            .filter(|&row| rows.present(row))
+            .map(|row| row as u32)
+            .collect();
+        run.sort_unstable_by(|&a, &b| rows.get(a as usize).cmp(rows.get(b as usize)));
+        run
+    });
+    while runs.len() > 1 {
+        let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
+        let mut pairs = runs.into_iter();
+        let mut held = Vec::new();
+        while let Some(left) = pairs.next() {
+            held.push((left, pairs.next().unwrap_or_default()));
+        }
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = held
+                .into_iter()
+                .map(|(left, right)| {
+                    scope.spawn(move || {
+                        let mut out = Vec::with_capacity(left.len() + right.len());
+                        let (mut i, mut j) = (0, 0);
+                        while i < left.len() && j < right.len() {
+                            if rows.get(right[j] as usize) < rows.get(left[i] as usize) {
+                                out.push(right[j]);
+                                j += 1;
+                            } else {
+                                out.push(left[i]);
+                                i += 1;
+                            }
+                        }
+                        out.extend_from_slice(&left[i..]);
+                        out.extend_from_slice(&right[j..]);
+                        out
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("a merging thread"))
+                .collect::<Vec<_>>()
+        });
+        merged.extend(results);
+        runs = merged;
+    }
+    let mut out = vec![0i64; rows.len()];
+    let order = runs.pop().unwrap_or_default();
+    let mut rank = 0i64;
+    for (at, &row) in order.iter().enumerate() {
+        if at > 0 && rows.get(order[at - 1] as usize) != rows.get(row as usize) {
+            rank += 1;
+        }
+        out[row as usize] = rank;
+    }
+    out
+}
+
+/// `native_packed_text(op, data, offsets, picks, texts, ints, max_bytes)` to
+/// `Result[PackedTexts, StdError]`. The operations:
+///
+/// - 0 literal replace of `texts[0]` with `texts[1]`, `ints` = `[count]`
+/// - 1 step slice, `ints` = `[has_start, start, has_stop, stop, step]`
+/// - 2 lowercase, 3 uppercase, 4 strip
+/// - 5 the number of characters of each row, in `ints`
+/// - 6 holds `texts[0]`, 7 starts with it, 8 ends with it, 9 equals it (0 or 1 in `ints`)
+/// - 10 holds a match of the pattern `texts[0]` under the flags `ints[0]` (0 or 1 in `ints`)
+/// - 11 the rows `picks` in that order; a pick of -1 gives an empty row
+/// - 12 the code of each row by first appearance in `ints`, the distinct texts as the column
+/// - 13 the rank of each row's text in code point order, in `ints`
+/// - 14 the column of `texts`, then of its entries at `picks` when `ints` is `[1]` (-1 an empty row)
+/// - 16 whether at least half of the first 65,536 rows are distinct texts (0 or 1 in `ints`)
+/// - 15 split on `texts[0]` at most `ints[0]` times (negative: every time): the pieces as the
+///   column and each row's end among them in `ints` (one more than the rows, the first 0)
+///
+/// For every operation but 11 and 14, `picks` is `present`.
+pub(crate) fn packed_text(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let op = int_of(&operands[0], span)?;
+    let Value::Bytes(data) = &operands[1] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let offsets = i64_operand(&operands[2], span)?;
+    let picks = i64_operand(&operands[3], span)?;
+    let Value::List(texts) = &operands[4] else {
+        return Err(invalid("expected List[Text]", span));
+    };
+    let texts: Vec<&str> = texts
+        .iter()
+        .map(|item| match item {
+            Value::Text(text) => Ok(text.as_ref()),
+            _ => Err(invalid("expected List[Text]", span)),
+        })
+        .collect::<Result<_, _>>()?;
+    let Value::List(ints) = &operands[5] else {
+        return Err(invalid("expected List[Int]", span));
+    };
+    let ints: Vec<i64> = ints
+        .iter()
+        .map(|item| int_of(item, span))
+        .collect::<Result<_, _>>()?;
+    let max = usize::try_from(int_of(&operands[6], span)?.max(0)).unwrap_or(usize::MAX);
+    let too_much = || refuse("E_BYTES_LIMIT", "the column holds too much text");
+    let range = || refuse("E_BYTES_RANGE", "the offsets or the rows are out of range");
+    let argument = |at: usize| {
+        texts
+            .get(at)
+            .copied()
+            .ok_or_else(|| invalid("a text argument is missing", span))
+    };
+    let number = |at: usize| {
+        ints.get(at)
+            .copied()
+            .ok_or_else(|| invalid("an integer argument is missing", span))
+    };
+    let charge = |offsets: &[i64], data: &[u8], ints: &[i64]| {
+        budget.allocate(
+            data.len()
+                .saturating_add(offsets.len().saturating_add(ints.len()).saturating_mul(8)),
+        )
+    };
+    let finish = |offsets: Vec<i64>, data: Vec<u8>, ints: Vec<i64>| {
+        if charge(&offsets, &data, &ints) {
+            packed(offsets, data, ints)
+        } else {
+            too_much()
+        }
+    };
+    let texts_out = |made: Option<(Vec<i64>, Vec<u8>)>| match made {
+        Some((offsets, data)) => finish(offsets, data, Vec::new()),
+        None => too_much(),
+    };
+    let ints_out = |ints: Vec<i64>| finish(Vec::new(), Vec::new(), ints);
+
+    if op == 14 {
+        let gather = number(0).unwrap_or(0) != 0;
+        let count = if gather { picks.len() } else { texts.len() };
+        if gather && picks.iter().any(|&at| at >= 0 && at as u64 >= texts.len() as u64) {
+            // A column without a present row may name entries of an empty list.
+            if !texts.is_empty() {
+                return Ok(range());
+            }
+        }
+        return Ok(texts_out(make_texts(count, max, |row, out, _| {
+            // A pick of -1 (which no index is) gives an empty row.
+            let at = if gather { picks[row] as usize } else { row };
+            if let Some(text) = texts.get(at) {
+                out.extend_from_slice(text.as_bytes());
+            }
+        })));
+    }
+
+    let Ok(text) = std::str::from_utf8(data) else {
+        return Ok(refuse("E_ENCODING_INVALID", "the bytes are not valid UTF-8"));
+    };
+    if offsets.is_empty()
+        || offsets[0] < 0
+        || offsets.windows(2).any(|pair| pair[1] < pair[0])
+        || offsets
+            .iter()
+            .any(|&at| at as u64 > text.len() as u64 || !text.is_char_boundary(at as usize))
+    {
+        return Ok(range());
+    }
+    let count = offsets.len() - 1;
+    if op != 11 && !picks.is_empty() && picks.len() != count {
+        return Ok(range());
+    }
+    let rows = Rows {
+        text,
+        offsets,
+        present: if op == 11 { &[] } else { picks },
+    };
+    // Each row's text rewritten; a missing row stays empty.
+    let rewrite = |change: &(dyn Fn(&str, &mut Vec<u8>, &mut String) + Sync)| {
+        texts_out(make_texts(rows.len(), max, |row, out, buffer| {
+            if rows.present(row) {
+                change(rows.get(row), out, buffer);
+            }
+        }))
+    };
+    let flags = |test: &(dyn Fn(&str) -> bool + Sync)| {
+        ints_out(make_ints(rows.len(), |row| {
+            i64::from(rows.present(row) && test(rows.get(row)))
+        }))
+    };
+    Ok(match op {
+        0 => {
+            let (old, new, limit) = (argument(0)?, argument(1)?, number(0)?);
+            rewrite(&|entry, out, buffer| {
+                buffer.clear();
+                replace_literal(entry, old, new, limit, buffer);
+                out.extend_from_slice(buffer.as_bytes());
+            })
+        }
+        1 => {
+            let start = (number(0)? != 0).then_some(number(1)?);
+            let stop = (number(2)? != 0).then_some(number(3)?);
+            let step = number(4)?;
+            if step == 0 {
+                return Err(invalid("a slice step is not 0", span));
+            }
+            rewrite(&|entry, out, buffer| {
+                buffer.clear();
+                step_slice(entry, start, stop, step, buffer);
+                out.extend_from_slice(buffer.as_bytes());
+            })
+        }
+        2 => rewrite(&|entry, out, _| {
+            out.extend_from_slice(guion_unicode::case::to_lower(entry, "").as_bytes());
+        }),
+        3 => rewrite(&|entry, out, _| {
+            out.extend_from_slice(guion_unicode::case::to_upper(entry, "").as_bytes());
+        }),
+        4 => rewrite(&|entry, out, _| out.extend_from_slice(entry.trim().as_bytes())),
+        5 => ints_out(make_ints(rows.len(), |row| rows.get(row).chars().count() as i64)),
+        6 => {
+            let needle = argument(0)?;
+            flags(&|entry| entry.contains(needle))
+        }
+        7 => {
+            let needle = argument(0)?;
+            flags(&|entry| entry.starts_with(needle))
+        }
+        8 => {
+            let needle = argument(0)?;
+            flags(&|entry| entry.ends_with(needle))
+        }
+        9 => {
+            let needle = argument(0)?;
+            flags(&|entry| entry == needle)
+        }
+        10 => {
+            let compiled = match crate::compile_regex(argument(0)?, number(0)?, false) {
+                Ok(compiled) => compiled,
+                Err(failure) => return Ok(refuse("E_REGEX", failure.message)),
+            };
+            // One thread, as over a dictionary: the first row that fails names the error.
+            let mut hits = vec![0i64; rows.len()];
+            for (row, hit) in hits.iter_mut().enumerate() {
+                if rows.present(row) {
+                    match compiled.is_match_at(rows.get(row), 0) {
+                        Ok(found) => *hit = i64::from(found),
+                        Err(error) => return Ok(refuse("E_REGEX", error.message)),
+                    }
+                }
+            }
+            ints_out(hits)
+        }
+        11 => {
+            if picks
+                .iter()
+                .any(|&at| at < -1 || (at >= 0 && at as u64 >= count as u64))
+            {
+                return Ok(range());
+            }
+            texts_out(make_texts(picks.len(), max, |row, out, _| {
+                if picks[row] >= 0 {
+                    out.extend_from_slice(rows.get(picks[row] as usize).as_bytes());
+                }
+            }))
+        }
+        12 => {
+            let (codes, first) = factorize(&rows);
+            match make_texts(first.len(), max, |code, out, _| {
+                out.extend_from_slice(rows.get(first[code]).as_bytes());
+            }) {
+                Some((offsets, data)) => finish(offsets, data, codes),
+                None => too_much(),
+            }
+        }
+        13 => ints_out(ranks(&rows)),
+        15 => {
+            let (separator, limit) = (argument(0)?, number(0)?);
+            if separator.is_empty() {
+                return Err(invalid("a separator is not empty", span));
+            }
+            let mut ends = Vec::with_capacity(rows.len() + 1);
+            ends.push(0i64);
+            let mut pieces: Vec<&str> = Vec::new();
+            for row in 0..rows.len() {
+                if rows.present(row) {
+                    let entry = rows.get(row);
+                    match usize::try_from(limit) {
+                        Ok(limit) => {
+                            pieces.extend(entry.splitn(limit.saturating_add(1), separator))
+                        }
+                        Err(_) => pieces.extend(entry.split(separator)),
+                    }
+                }
+                ends.push(pieces.len() as i64);
+            }
+            match make_texts(pieces.len(), max, |at, out, _| {
+                out.extend_from_slice(pieces[at].as_bytes());
+            }) {
+                Some((offsets, data)) => finish(offsets, data, ends),
+                None => too_much(),
+            }
+        }
+        16 => {
+            let sampled = count.min(SAMPLED_ROWS);
+            let mut seen = crate::frames_text::Dictionary::for_rows(sampled);
+            for row in 0..sampled {
+                seen.code(rows.get(row));
+            }
+            ints_out(vec![i64::from(seen.ends.len() * 2 >= sampled)])
+        }
+        _ => return Err(invalid("unknown text operation", span)),
+    })
+}

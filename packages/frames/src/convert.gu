@@ -618,10 +618,11 @@ fn rows_that_do_not_cast(column: Column, kind: Text) -> Array[bool]:
     let valid = column_valid(column)
     var bad: List[Bool] = []
     let dictionary_coded = column_kind(column) == "text" or column_kind(column) == "json"
+    let coded = column_coded(column)
     var verdicts: List[Int] = []
     if dictionary_coded:
         var at = 0
-        while at < len(column_dictionary(column)):
+        while at < len(coded.dictionary):
             set verdicts = list_push(verdicts, -1)
             set at = at + 1
     var row = 0
@@ -629,7 +630,7 @@ fn rows_that_do_not_cast(column: Column, kind: Text) -> Array[bool]:
         if not array_get(valid, row):
             set bad = list_push(bad, false)
         else if dictionary_coded:
-            let code = array_get(column_codes(column), row)
+            let code = array_get(coded.codes, row)
             if verdicts[code] < 0:
                 var failed = 0
                 if not is_ok(column_cast(column_take(column, array_i64([row])), kind)):
@@ -781,11 +782,12 @@ pub fn column_infer_kind(column: Column) -> Column:
         return inferred
     if column_kind(column) != "text" or column_count(column) == 0:
         return column
+    let coded = column_coded(column)
     var used: Map[Text, Int] = {}
     var row = 0
     while row < column_len(column):
         if array_get(column_valid(column), row):
-            set used = map_set(used, column_dictionary(column)[array_get(column_codes(column), row)], 1)
+            set used = map_set(used, coded.dictionary[array_get(coded.codes, row)], 1)
         set row = row + 1
     var all_int = true
     var all_float = true
@@ -811,9 +813,9 @@ pub fn column_infer_kind(column: Column) -> Column:
         return unwrap(column_cast(column, "f64"))
     if all_bool:
         var entry_flags: List[Bool] = []
-        for entry in column_dictionary(column):
+        for entry in coded.dictionary:
             set entry_flags = list_push(entry_flags, entry == "true" or entry == "True" or entry == "TRUE")
-        return column_from_bool(column_name(column), array_take(array_bool(entry_flags), column_codes(column)), column_valid(column))
+        return column_from_bool(column_name(column), array_take(array_bool(entry_flags), coded.codes), column_valid(column))
     if all_time:
         return unwrap(column_cast(column, "timestamp"))
     return column

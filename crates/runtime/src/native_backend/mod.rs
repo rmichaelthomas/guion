@@ -554,6 +554,7 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
                 | guion_model::FramesFunction::XmlRows
                 | guion_model::FramesFunction::HtmlTable
                 | guion_model::FramesFunction::ArrowText
+                | guion_model::FramesFunction::PackedText
         )
 }
 

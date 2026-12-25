@@ -1126,7 +1126,8 @@ fn float_written(value: Float64, o: CsvWriteOptions) -> Result[Text, StdError]:
         set shown = text_replace_native(shown, ".", o.decimal)
     return Ok(shown)
 
-fn plan_of(column: Column, o: CsvWriteOptions, special: List[Text], single: Bool, legacy_quote_empty: Bool) -> Result[CsvColumnPlan, StdError]:
+fn plan_of(raw: Column, o: CsvWriteOptions, special: List[Text], single: Bool, legacy_quote_empty: Bool) -> Result[CsvColumnPlan, StdError]:
+    let column = column_coded(raw)
     var entries: List[Text] = []
     var stamps: List[Text] = []
     var mode = 9

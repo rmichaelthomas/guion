@@ -2247,6 +2247,7 @@ mod tests {
             FramesFunction::XmlRows,
             FramesFunction::HtmlTable,
             FramesFunction::ArrowText,
+            FramesFunction::PackedText,
         ] {
             assert_gated(Op::Frames(function), 118);
             assert_eq!(FramesFunction::from_code(function.code()), Some(function));
@@ -7551,6 +7552,11 @@ pub enum FramesFunction {
     /// `Result[List[Bytes], StdError]` (format 118): the offsets and bytes of a text column as an
     /// Arrow file holds them. Pure.
     ArrowText,
+    /// `(op: Int, data: Bytes, offsets: Array[i64], picks: Array[i64], texts: List[Text],
+    /// ints: List[Int], max_bytes: Int)` -> `Result[PackedTexts, StdError]` (format 118): one
+    /// operation on a text column held as offsets and bytes, as the frames package keeps a column
+    /// of mostly distinct texts. Pure.
+    PackedText,
 }
 
 impl FramesFunction {
@@ -7621,12 +7627,13 @@ impl FramesFunction {
             | FramesFunction::Moments
             | FramesFunction::XmlRows
             | FramesFunction::HtmlTable
-            | FramesFunction::ArrowText => Self::XLSX_FIRST_FORMAT,
+            | FramesFunction::ArrowText
+            | FramesFunction::PackedText => Self::XLSX_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 65] = [
+    pub const ALL: [FramesFunction; 66] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7692,6 +7699,7 @@ impl FramesFunction {
         FramesFunction::XmlRows,
         FramesFunction::HtmlTable,
         FramesFunction::ArrowText,
+        FramesFunction::PackedText,
     ];
 
     pub fn code(self) -> u8 {
@@ -7766,6 +7774,7 @@ impl FramesFunction {
             FramesFunction::XmlRows => "XmlRows",
             FramesFunction::HtmlTable => "HtmlTable",
             FramesFunction::ArrowText => "ArrowText",
+            FramesFunction::PackedText => "PackedText",
             FramesFunction::RunningExtreme => "RunningExtreme",
             FramesFunction::RoundEven => "RoundEven",
             FramesFunction::Moments => "Moments",
@@ -7838,6 +7847,7 @@ impl FramesFunction {
                 | FramesFunction::XmlRows
                 | FramesFunction::HtmlTable
                 | FramesFunction::ArrowText
+                | FramesFunction::PackedText
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -7940,6 +7950,15 @@ impl FramesFunction {
                 Type::List(Box::new(Type::Text)),
                 Type::Array(ElementType::I64),
                 Type::Array(ElementType::Bool),
+                Type::Int,
+            ],
+            FramesFunction::PackedText => vec![
+                Type::Int,
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::I64),
+                Type::List(Box::new(Type::Text)),
+                Type::List(Box::new(Type::Int)),
                 Type::Int,
             ],
             FramesFunction::HtmlTable => {
@@ -8143,6 +8162,10 @@ impl FramesFunction {
             FramesFunction::ArrowColumn => Type::Record("ColumnParts".into()),
             FramesFunction::ArrowText => Type::Result(
                 Box::new(Type::List(Box::new(Type::Bytes))),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::PackedText => Type::Result(
+                Box::new(Type::Record("PackedTexts".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
             FramesFunction::HtmlTable => Type::Result(

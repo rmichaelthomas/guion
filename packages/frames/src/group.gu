@@ -968,8 +968,9 @@ fn mode_text_groups(grouped: Grouped, column: Column, name: Text) -> Result[Colu
     while g < grouped.groups:
         let sub = group_sub(column, parts, g)
         # The group's own dictionary: taking its rows may have made it smaller than the column's, with other codes.
-        let dictionary = column_dictionary(sub)
-        var codes = column_codes(sub)
+        let coded = column_coded(sub)
+        let dictionary = coded.dictionary
+        var codes = coded.codes
         if column_missing(sub) > 0:
             set codes = array_filter(codes, column_valid(sub))
         if array_size(codes) == 0 or len(dictionary) == 0:
@@ -1000,9 +1001,10 @@ fn text_sum_groups(grouped: Grouped, column: Column, name: Text) -> Result[Colum
         let sub = group_sub(column, parts, g)
         var joined = ""
         var row = 0
+        let coded = column_coded(sub)
         while row < column_len(sub):
             if array_get(column_valid(sub), row):
-                set joined = joined + column_dictionary(sub)[array_get(column_codes(sub), row)]
+                set joined = joined + coded.dictionary[array_get(coded.codes, row)]
             set row = row + 1
         set out = list_push(out, Some(joined))
         set g = g + 1

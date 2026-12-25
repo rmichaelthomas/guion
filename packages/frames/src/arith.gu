@@ -559,6 +559,14 @@ fn compare_floats(x: Array[f64], op: Text, y: Array[f64]) -> Result[Array[bool],
 # The rank of each dictionary entry of the two columns among all their entries, in Unicode scalar
 # order, so texts of two columns with different dictionaries compare.
 fn text_ranks(a: Column, b: Column) -> List[Array[i64]]:
+    if column_packed(a) or column_packed(b):
+        match column_packed_stack([a, b]):
+            Some(both):
+                let ranks = unwrap(column_packed_op(both, 13, [], [])).ints
+                let split = column_len(a)
+                return [array_slice(ranks, 0, split), array_slice(ranks, split, array_size(ranks))]
+            None:
+                let nothing = 0
     var all: List[Text] = []
     var seen: Map[Text, Int] = {}
     for entry in column_dictionary(a):
@@ -694,6 +702,29 @@ pub fn column_compare_text(column: Column, op: Text, value: Text) -> Result[Arra
         return Err(kind_failure(column, "text"))
     if kind == "category" and not column_is_ordered_kind(column) and op != "==" and op != "!=":
         return Err(frame_error("E_FRAME_KIND", "an unordered categorical `" + column_name(column) + "` has no order for `" + op + "`"))
+    if column_packed(column) and (op == "==" or op == "!="):
+        let equal = array_ne_scalar(column_packed_op(column, 9, [value], [])?.ints, 0)
+        if op == "==":
+            return Ok(array_and(equal, column_valid(column)))
+        return Ok(array_and(array_not(equal), column_valid(column)))
+    if column_packed(column) and (op == "<" or op == "<=" or op == ">" or op == ">="):
+        # The column with `value` as one more row, ranked: the rank of `value` divides the rows.
+        match column_packed_stack([column, column_text(column_name(column), [value])]):
+            Some(both):
+                let ranks = column_packed_op(both, 13, [], [])?.ints
+                let rows = column_len(column)
+                let mine = array_slice(ranks, 0, rows)
+                let pivot = array_get(ranks, rows)
+                var mask = array_ge_scalar(mine, pivot)
+                if op == "<":
+                    set mask = array_lt_scalar(mine, pivot)
+                else if op == "<=":
+                    set mask = array_le_scalar(mine, pivot)
+                else if op == ">":
+                    set mask = array_gt_scalar(mine, pivot)
+                return Ok(array_and(mask, column_valid(column)))
+            None:
+                let nothing = 0
     var hits: List[Bool] = []
     for entry in column_dictionary(column):
         if op == "<":

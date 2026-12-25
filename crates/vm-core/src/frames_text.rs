@@ -301,7 +301,7 @@ fn mix(value: u64) -> u64 {
 
 /// Python's `str.replace(old, new, count)` (a negative count replaces every occurrence), written
 /// to `out`.
-fn replace_literal(entry: &str, old: &str, new: &str, count: i64, out: &mut String) {
+pub(crate) fn replace_literal(entry: &str, old: &str, new: &str, count: i64, out: &mut String) {
     if old.is_empty() {
         let mut done = 0i64;
         let mut insert = |out: &mut String| {
@@ -341,7 +341,7 @@ fn clamp_index(value: i64, size: i64) -> i64 {
 }
 
 /// `str.slice(start, stop, step)` over the scalars of `entry`, written to `out`.
-fn step_slice(entry: &str, start: Option<i64>, stop: Option<i64>, step: i64, out: &mut String) {
+pub(crate) fn step_slice(entry: &str, start: Option<i64>, stop: Option<i64>, step: i64, out: &mut String) {
     if step == 1 && entry.is_ascii() {
         // One byte a scalar: the slice is a range of bytes.
         let size = entry.len() as i64;

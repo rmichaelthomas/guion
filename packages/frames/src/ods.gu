@@ -438,7 +438,8 @@ fn ods_duration_text(micros: Int) -> Text:
     return sign + "PT" + int_to_text(hours) + "H" + int_to_text(minutes) + "M" + float_to_text(seconds) + "S"
 
 # The cells of one output column as ODF cell elements.
-fn ods_column_cells(column: Column, options: ExcelWriteOptions) -> Result[List[Text], StdError]:
+fn ods_column_cells(raw: Column, options: ExcelWriteOptions) -> Result[List[Text], StdError]:
+    let column = column_coded(raw)
     let rows = column_len(column)
     var cells: List[Text] = []
     let valid = column_valid(column)

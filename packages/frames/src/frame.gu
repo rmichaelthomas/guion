@@ -229,6 +229,16 @@ pub fn frame_key_column(frame: Frame, name: Text) -> Result[Column, StdError]:
     return Ok(column)
 
 fn merge_text(columns: List[Column]) -> Result[Column, StdError]:
+    var packed = false
+    for column in columns:
+        if column_packed(column):
+            set packed = true
+    if packed:
+        match column_packed_stack(columns):
+            Some(stacked):
+                return Ok(stacked)
+            None:
+                set packed = false
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
     var parts: List[Array[i64]] = []

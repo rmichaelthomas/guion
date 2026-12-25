@@ -1859,7 +1859,8 @@ record XlCol:
 
 # The text of one data column's cells: `mids[i]` is everything of the cell after its reference's quote
 # (empty for no cell).
-fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_cells: Array[i64], style_base: Int, style_slots: List[Int], blanks: Bool) -> Result[List[Text], StdError]:
+fn xl_column_mids(raw: Column, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_cells: Array[i64], style_base: Int, style_slots: List[Int], blanks: Bool) -> Result[List[Text], StdError]:
+    let column = column_coded(raw)
     let rows = column_len(column)
     var mids: List[Text] = []
     let valid = column_valid(column)

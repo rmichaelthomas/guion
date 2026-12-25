@@ -17,11 +17,37 @@ fn text_like(column: Column) -> Bool:
 fn text_kind_error(column: Column) -> StdError:
     return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected text")
 
+# The rewrite `op` of `native_packed_text` on a column held as offsets and bytes, which stays in
+# that form. `None` when the result is more than one value holds: the dictionary form takes it.
+fn packed_rewrite(column: Column, op: Int, texts: List[Text], ints: List[Int]) -> Option[Column]:
+    match column_packed_op(column, op, texts, ints):
+        Ok(made):
+            return Some(column_packed_from(column_name(column), made.offsets, made.data, column_present(column)))
+        Err(problem):
+            return None
+
+# The mask of present rows as the column keeps it: empty when none is missing.
+fn column_present(column: Column) -> Array[bool]:
+    if column_missing(column) == 0:
+        return array_bool_zeros([0])
+    return column_valid(column)
+
+# The rows of a column held as offsets and bytes where the test `op` of `native_packed_text` holds.
+fn packed_mask(column: Column, op: Int, texts: List[Text], ints: List[Int]) -> Result[Array[bool], StdError]:
+    return Ok(array_ne_scalar(column_packed_op(column, op, texts, ints)?.ints, 0))
+
 # A mask of rows where `test` holds for the row's text, evaluated once per dictionary entry; a
 # missing row is false (pandas 3's string type gives false there too).
 fn dictionary_mask(column: Column, how: Text, needle: Text) -> Result[Array[bool], StdError]:
     if not text_like(column):
         return Err(text_kind_error(column))
+    if column_packed(column):
+        var op = 8
+        if how == "contains":
+            set op = 6
+        else if how == "starts":
+            set op = 7
+        return packed_mask(column, op, [needle], [])
     var hits: List[Bool] = []
     for entry in column_dictionary(column):
         if how == "contains":
@@ -53,6 +79,17 @@ pub fn column_ends_with(column: Column, suffix: Text) -> Result[Array[bool], Std
 fn rewrite(column: Column, how: Text) -> Result[Column, StdError]:
     if not text_like(column):
         return Err(text_kind_error(column))
+    if column_packed(column):
+        var op = 4
+        if how == "lower":
+            set op = 2
+        else if how == "upper":
+            set op = 3
+        match packed_rewrite(column, op, [], []):
+            Some(made):
+                return Ok(made)
+            None:
+                return rewrite(column_coded(column), how)
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
     var mapping: List[Int] = []
@@ -302,11 +339,25 @@ pub fn column_contains_with(column: Column, pattern: Text, options: TextOptions)
     if options.regex:
         let re = compiled(pattern, options)?
         let checked = require_text_like(column)?
+        if column_packed(column):
+            match column_packed_op(column, 10, [pattern], [combined_flags(options)]):
+                Ok(made):
+                    let hits = array_ne_scalar(made.ints, 0)
+                    if column_missing(column) == 0 or not options.na:
+                        return Ok(hits)
+                    return Ok(array_or(hits, array_not(column_valid(column))))
+                Err(problem):
+                    return Err(value_error("invalid pattern: " + problem.message))
         match native_text_entry_mask(column_dictionary(column), pattern, combined_flags(options)):
             Ok(hits):
                 return Ok(mask_of_hits(column, options.na, hits))
             Err(message):
                 return Err(value_error("invalid pattern: " + message))
+    if options.case_sensitive and column_packed(column):
+        let found = packed_mask(column, 6, [pattern], [])?
+        if column_missing(column) == 0 or not options.na:
+            return Ok(found)
+        return Ok(array_or(found, array_not(column_valid(column))))
     if options.case_sensitive:
         return mask_entries(column, options.na, fn(entry: Text) -> Result[Bool, StdError]: Ok(text_find(entry, pattern, 0) >= 0))
     let folded = unicode_casefold(pattern)
@@ -415,6 +466,12 @@ fn replace_literal(entry: Text, old: Text, new: Text, count: Int) -> Text:
 # is all). An empty `old` inserts `new` between the scalars and at both ends, as Python.
 pub fn column_replace_text(column: Column, old: Text, new: Text, count: Int) -> Result[Column, StdError]:
     let checked = require_text_like(column)?
+    if column_packed(column):
+        match packed_rewrite(column, 0, [old, new], [count]):
+            Some(made):
+                return Ok(made)
+            None:
+                return column_replace_text(column_coded(column), old, new, count)
     return column_of_mapped(column, native_text_entry_map(column_dictionary(column), 0, old, new, [count]))
 
 fn pattern_count(count: Int) -> Int:
@@ -559,6 +616,13 @@ fn last_find(value: Text, needle: Text) -> Int:
 # `str.split(sep, n)` as a `list` of text column: at most `limit` splits (a negative `limit` is
 # unlimited); an empty `sep` splits at white space. A missing row stays missing.
 pub fn column_split(column: Column, sep: Text, limit: Int) -> Result[Column, StdError]:
+    if column_packed(column) and sep != "":
+        match column_packed_op(column, 15, [sep], [limit]):
+            Ok(made):
+                let items = column_from_text_bytes("element", made.offsets, made.data, array_bool_zeros([0]))?
+                return column_from_list(column_name(column), made.ints, items, column_present(column))
+            Err(problem):
+                let nothing = 0
     return lists_entries(column, fn(entry: Text) -> Result[List[Text], StdError]: Ok(split_pieces(entry, sep, limit)))
 
 pub fn column_rsplit(column: Column, sep: Text, limit: Int) -> Result[Column, StdError]:
@@ -709,8 +773,9 @@ pub fn column_extract(column: Column, pattern: Text) -> Result[Frame, StdError]:
     while g < width:
         set cells = list_push(cells, [])
         set g = g + 1
+    let coded = column_coded(column)
     var table: List[Option[RegexMatch]] = []
-    for entry in column_dictionary(column):
+    for entry in coded.dictionary:
         match regex_find_match(pattern, entry):
             Ok(found):
                 set table = list_push(table, found)
@@ -720,7 +785,7 @@ pub fn column_extract(column: Column, pattern: Text) -> Result[Frame, StdError]:
     while row < column_len(column):
         var hit: Option[RegexMatch] = None
         if array_get(column_valid(column), row):
-            set hit = table[array_get(column_codes(column), row)]
+            set hit = table[array_get(coded.codes, row)]
         set g = 0
         while g < width:
             match hit:
@@ -760,8 +825,9 @@ pub fn column_extract_all(column: Column, pattern: Text) -> Result[Frame, StdErr
     while g < width:
         set cells = list_push(cells, [])
         set g = g + 1
+    let coded = column_coded(column)
     var table: List[List[RegexMatch]] = []
-    for entry in column_dictionary(column):
+    for entry in coded.dictionary:
         match regex_find_all_matches(pattern, entry):
             Ok(found):
                 set table = list_push(table, found)
@@ -771,7 +837,7 @@ pub fn column_extract_all(column: Column, pattern: Text) -> Result[Frame, StdErr
     while row < column_len(column):
         if array_get(column_valid(column), row):
             var number = 0
-            for found in table[array_get(column_codes(column), row)]:
+            for found in table[array_get(coded.codes, row)]:
                 set rows = list_push(rows, row)
                 set numbers = list_push(numbers, number)
                 set g = 0
@@ -895,6 +961,10 @@ pub fn column_rindex_of(column: Column, sub: Text, start: Option[Int], stop: Opt
 # `str.len()`: the number of Unicode scalars of each row.
 pub fn column_text_len(column: Column) -> Result[Column, StdError]:
     let checked = require_text_like(column)?
+    if column_packed(column):
+        let lengths = column_packed_op(column, 5, [], [])?.ints
+        let valid = column_valid(column)
+        return Ok(column_from_i64(column_name(column), array_where(valid, lengths, array_i64_zeros([column_len(column)])), valid))
     return Ok(column_of_entry_ints(column, native_text_entry_ints(column_dictionary(column), 0)))
 
 fn step_slice(entry: Text, start: Option[Int], stop: Option[Int], step: Int) -> Text:
@@ -953,13 +1023,20 @@ pub fn column_slice_text(column: Column, start: Option[Int], stop: Option[Int], 
             set bounds = list_set(bounds, 3, value)
         None:
             let nothing = 0
+    if column_packed(column):
+        match packed_rewrite(column, 1, [], bounds):
+            Some(made):
+                return Ok(made)
+            None:
+                return column_slice_text(column_coded(column), start, stop, step)
     return column_of_mapped(column, native_text_entry_map(column_dictionary(column), 1, "", "", bounds))
 
 # `str.get(i)` / `str[i]`: the scalar at `index` (negative counts from the end); missing when out of range.
 pub fn column_char_at(column: Column, index: Int) -> Result[Column, StdError]:
     let checked = require_text_like(column)?
+    let coded = column_coded(column)
     var table: List[Option[Text]] = []
-    for entry in column_dictionary(column):
+    for entry in coded.dictionary:
         var at = index
         if at < 0:
             set at = at + len(entry)
@@ -971,7 +1048,7 @@ pub fn column_char_at(column: Column, index: Int) -> Result[Column, StdError]:
     var row = 0
     while row < column_len(column):
         if array_get(column_valid(column), row):
-            set out = list_push(out, table[array_get(column_codes(column), row)])
+            set out = list_push(out, table[array_get(coded.codes, row)])
         else:
             set out = list_push(out, None)
         set row = row + 1

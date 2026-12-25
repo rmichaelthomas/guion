@@ -226,7 +226,8 @@ fn iso_texts(column: Column, unit: Text) -> Result[List[Text], StdError]:
         set row = row + 1
     return Ok(out)
 
-fn json_plan(column: Column, o: JsonWriteOptions) -> Result[JsonPlan, StdError]:
+fn json_plan(raw: Column, o: JsonWriteOptions) -> Result[JsonPlan, StdError]:
+    let column = column_coded(raw)
     var entries: List[Text] = []
     var stamps: List[Text] = []
     var mode = 9

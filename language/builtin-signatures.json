@@ -6170,6 +6170,20 @@
       "operation": "HtmlTable"
     },
     {
+      "name": "native_packed_text",
+      "parameters": [
+        "Int",
+        "Bytes",
+        "Array[i64]",
+        "Array[i64]",
+        "List[Text]",
+        "List[Int]",
+        "Int"
+      ],
+      "result": "Result[Record[PackedTexts], Record[StdError]]",
+      "operation": "PackedText"
+    },
+    {
       "name": "native_xml_rows",
       "parameters": [
         "XmlDocument",
