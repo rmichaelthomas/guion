@@ -291,6 +291,15 @@ fn text_at(column: Column, row: Int) -> Text:
     return column.dictionary[array_get(column.codes, row)]
 
 # The rows `rows` of a column held as offsets and bytes; -1 gives a missing row.
+# The rows `lo` up to `hi` of a column held as offsets and bytes: a cut of each, not a row at a
+# time.
+pub fn column_packed_window(column: Column, lo: Int, hi: Int) -> Column:
+    var valid = column.valid
+    if array_size(valid) > 0:
+        set valid = array_slice(column.valid, lo, hi)
+    let cut = column_packed_from(column.name, array_slice(column.offsets, lo, hi + 1), column.data, valid)
+    return Column(cut.name, cut.kind, cut.ints, cut.floats, cut.flags, cut.codes, cut.dictionary, cut.valid, cut.offsets, cut.data, cut.children, column.meta)
+
 fn packed_take(column: Column, rows: Array[i64]) -> Column:
     let count = array_size(rows)
     let size = column_len(column)

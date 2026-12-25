@@ -3770,7 +3770,10 @@ fn arw_pieces(columns: List[Column], lo: Int, hi: Int, whole: Bool) -> Result[Li
     for column in columns:
         var part = column
         if not whole:
-            set part = column_take(column, ar_range(lo, hi))
+            if column_packed(column):
+                set part = column_packed_window(column, lo, hi)
+            else:
+                set part = column_take(column, ar_range(lo, hi))
         set pieces = list_push(pieces, arw_column(part, 0)?)
     return Ok(pieces)
 

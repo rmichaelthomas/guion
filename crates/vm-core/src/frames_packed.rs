@@ -82,7 +82,10 @@ impl<'a> Rows<'a> {
 
 /// Runs `work` on consecutive ranges covering `0..rows`, one a thread, and gives the results in
 /// the order of the ranges.
-fn in_ranges<T: Send>(rows: usize, work: impl Fn(std::ops::Range<usize>) -> T + Sync) -> Vec<T> {
+pub(crate) fn in_ranges<T: Send>(
+    rows: usize,
+    work: impl Fn(std::ops::Range<usize>) -> T + Sync,
+) -> Vec<T> {
     let threads = crate::parallel::threads_for_elements(rows).max(1);
     if threads == 1 {
         return vec![work(0..rows)];
@@ -593,21 +596,16 @@ pub(crate) fn packed_text(
         return Ok(texts_out(made));
     }
 
-    let Ok(text) = std::str::from_utf8(data) else {
-        return Ok(refuse(
-            "E_ENCODING_INVALID",
-            "the bytes are not valid UTF-8",
-        ));
+    let text = match crate::frames_text::checked_text(data, &offsets) {
+        Ok(text) => text,
+        Err(crate::frames_text::Unfit::Encoding) => {
+            return Ok(refuse(
+                "E_ENCODING_INVALID",
+                "the bytes are not valid UTF-8",
+            ))
+        }
+        Err(crate::frames_text::Unfit::Offsets) => return Ok(range()),
     };
-    if offsets.is_empty()
-        || offsets[0] < 0
-        || offsets.windows(2).any(|pair| pair[1] < pair[0])
-        || offsets
-            .iter()
-            .any(|&at| at as u64 > text.len() as u64 || !text.is_char_boundary(at as usize))
-    {
-        return Ok(range());
-    }
     let count = offsets.len() - 1;
     if op != 11 && !picks.is_empty() && picks.len() != count {
         return Ok(range());
