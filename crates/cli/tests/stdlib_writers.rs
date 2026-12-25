@@ -97,10 +97,7 @@ fn tasks_journal_entries_and_busy_times_are_read_and_written() {
         "busy BUSY-TENTATIVE|1-3 10:0 UTC|1-3 11:30 UTC",
         "busy BUSY-TENTATIVE|1-4 10:0 UTC|1-4 11:0 UTC",
     ];
-    let made = [
-        "task t2|made|-|3-1|NEEDS-ACTION|0|0|0",
-        "journal j2|3-2|0",
-    ];
+    let made = ["task t2|made|-|3-1|NEEDS-ACTION|0|0|0", "journal j2|3-2|0"];
     let wanted: Vec<&str> = read.iter().chain(&read).chain(&made).copied().collect();
     assert_eq!(report.lines().collect::<Vec<_>>(), wanted);
 }
