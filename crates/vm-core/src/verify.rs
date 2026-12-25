@@ -3345,6 +3345,24 @@ fn verify_stack_in_order(
                     }
                 }
             }
+            Op::UnicodeBidiLevels | Op::UnicodeBidiReorder => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!(
+                        "the bidirectional functions require two Text at instruction {pc}"
+                    ));
+                }
+                let value = if instruction.op == Op::UnicodeBidiReorder {
+                    Type::Text
+                } else {
+                    Type::List(Box::new(Type::Int))
+                };
+                state.stack.push(Type::Result(
+                    Box::new(value),
+                    Box::new(Type::Record("StdError".into())),
+                ));
+            }
             Op::UnicodeWidth => {
                 if pop_type(&mut state.stack, pc)? != Type::Text {
                     return Err(format!("unicode_width requires Text at instruction {pc}"));

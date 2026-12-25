@@ -5,10 +5,12 @@
 //! is an error or a result bounded by [`Limits`].
 
 mod doc;
+mod docformat;
 mod docx;
 mod odf;
 mod pptx;
 pub mod rtf;
+mod theme;
 mod xml;
 
 use std::collections::HashSet;

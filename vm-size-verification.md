@@ -148,3 +148,17 @@ The shipped `guion_vm.wasm` is byte for byte the C5 build. `guion_compiler.wasm`
 ## Repeating this
 
 `scripts/verify-vm-size.sh measure` rebuilds C0 to C7 and redoes every table above under `target/vm-size/`; `scripts/verify-vm-size.sh compiler` redoes the compiler comparison; `scripts/verify-vm-size.sh check` prints the pass/fail table of the change (invariants, text-search tests, the shipped module against C0, two builds of the committed modules, and the size before and after). Timings vary with load; the sizes, hashes and the same-answers result do not.
+
+## The document readers (2026-12-24)
+
+`std:pdf`'s reader, `std:document` and `std:image` added 962 KB to `guion_vm.wasm` as first built (8,590,679 to 9,552,692 bytes on the same tree). Their crates (`guion-pdf`, `guion-office`, `guion-image`, and `guion-xml` and `guion-html` under them) are now built with their own optimisation level in `wasm-release`. Measured on an Apple M-series machine under Node, best of three: ten decodes each of a 1600 x 1200 JPEG and PNG, and forty reads of a 4,000-paragraph RTF file.
+
+| Level of those crates | Module bytes | Images | RTF |
+|---|---:|---:|---:|
+| 3 (as released) | 9,552,692 | 1,546 ms | 222 ms |
+| `s` | 9,349,664 | 1,744 ms | 265 ms |
+| `z` | 9,177,378 | 2,935 ms | 368 ms |
+
+`s` is used where a program's time is in these crates' own loops.
+
+The three readers share the VM's ZIP reader, `guion-deflate` and `guion-xml`; there is no second copy of any of them. With `s`, and with the later additions of the same work (the bidirectional tables, CID maps, arithmetic and 12-bit JPEG, fax TIFF, the WebP writer, `.doc` formatting and the longer `std:pst` and `std:calendar` sources), the module is 9,508,598 bytes: about 918 KB more than without the three readers on the earlier tree. No function of the new crates is over 38 KB (`jpeg::decode`).

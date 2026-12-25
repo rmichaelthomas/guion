@@ -129,6 +129,9 @@ fn damaged_rtf_and_doc_files_never_panic() {
         ("t.doc", "doc"),
         ("poi-53446.doc", "doc"),
         ("poi-61586.doc", "doc"),
+        ("poi-word6.doc", "doc"),
+        ("poi-word95.doc", "doc"),
+        ("styles.doc", "doc"),
     ];
     for (name, format) in files {
         let whole = fixture(name);

@@ -4,6 +4,8 @@
 //! A damaged or hostile file is an error or a bounded result: references that loop, forms that
 //! draw themselves, and streams that expand without end stop at [`Limits`].
 
+#[rustfmt::skip]
+mod cidmaps;
 mod cmap;
 mod content;
 mod crypt;
@@ -13,6 +15,7 @@ mod font;
 mod layout;
 mod metrics;
 mod object;
+mod structure;
 mod truetype;
 
 use std::collections::{HashMap, HashSet};
@@ -276,6 +279,7 @@ fn read_page(
     node: &PageNode,
     page: &mut Page,
     keep_runs: bool,
+    order: &structure::Order,
 ) -> Result<(), Error> {
     let contents = file.resolve_key(&node.dict, "Contents");
     let mut content = Vec::new();
@@ -317,7 +321,8 @@ fn read_page(
         (glyph.x, glyph.y) = turn(glyph.x, glyph.y);
         (glyph.end_x, glyph.end_y) = turn(glyph.end_x, glyph.end_y);
     }
-    let (text, runs) = layout::read(&glyphs);
+    let blocks = node.reference.and_then(|number| order.get(&number));
+    let (text, runs) = layout::read(&glyphs, blocks);
     page.text = text;
     if keep_runs {
         page.runs = runs;
@@ -510,6 +515,11 @@ pub fn read(data: &[u8], options: &Options, limits: Limits) -> Result<Document, 
         count => options.first.saturating_add(count).min(nodes.len()),
     };
     let mut held = 0usize;
+    let order = if options.text || options.runs {
+        structure::read(&file, root)
+    } else {
+        structure::Order::new()
+    };
     for (at, node) in nodes.iter().enumerate().take(end).skip(options.first) {
         let [x0, y0, x1, y1] = visible(node);
         let (mut width, mut height) = (x1 - x0, y1 - y0);
@@ -524,7 +534,7 @@ pub fn read(data: &[u8], options: &Options, limits: Limits) -> Result<Document, 
             ..Page::default()
         };
         if options.text || options.runs {
-            read_page(&file, &mut shared, node, &mut page, options.runs)?;
+            read_page(&file, &mut shared, node, &mut page, options.runs, &order)?;
             held += page.text.len();
             if held > limits.max_text_bytes {
                 return Err(Error::limit("text"));

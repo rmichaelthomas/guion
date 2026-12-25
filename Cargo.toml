@@ -67,3 +67,20 @@ codegen-units = 1
 [profile.wasm-release]
 inherits = "release"
 strip = true
+
+# The readers of documents are optimised for size in the browser VM: the interpreter and the
+# kernels of the columns keep opt-level 3. vm-size-verification.md has the sizes and times.
+[profile.wasm-release.package.guion-pdf]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-office]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-image]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-xml]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-html]
+opt-level = "s"

@@ -1501,7 +1501,9 @@ pub fn run_pure_instruction(
         | Op::UnicodeSortKey
         | Op::UnicodeCaselessEq
         | Op::UnicodeVersion
-        | Op::UnicodeLocales => {
+        | Op::UnicodeLocales
+        | Op::UnicodeBidiLevels
+        | Op::UnicodeBidiReorder => {
             let span = instruction.span;
             let invalid = |message: &str| RuntimeError::new("R_TYPE_INVALID", message, span);
             let result = match instruction.op {
@@ -1594,6 +1596,32 @@ pub fn run_pure_instruction(
                             .map(|text| Value::Text(text.into()))
                     } else {
                         crate::services::unicode_flag(&code_point, &name).map(Value::Bool)
+                    }
+                }
+                Op::UnicodeBidiLevels | Op::UnicodeBidiReorder => {
+                    let (Value::Text(direction), Value::Text(text)) = (pop!(), pop!()) else {
+                        return Err(invalid("the bidirectional functions take two Text"));
+                    };
+                    if instruction.op == Op::UnicodeBidiReorder {
+                        crate::services::unicode_bidi_reorder(&text, &direction)
+                            .map(|shown| Value::Text(shown.into()))
+                    } else {
+                        match crate::services::unicode_bidi_levels(&text, &direction) {
+                            Ok(levels) if levels.len() > limits.max_collection_items => {
+                                return Err(RuntimeError::new(
+                                    "R_COLLECTION_LIMIT",
+                                    "unicode_bidi_levels result exceeds the configured item limit",
+                                    span,
+                                ));
+                            }
+                            Ok(levels) => Ok(Value::from_list_items(
+                                levels
+                                    .into_iter()
+                                    .map(|level| Value::Int(BigInt::from_i64(i64::from(level))))
+                                    .collect(),
+                            )),
+                            Err(error) => Err(error),
+                        }
                     }
                 }
                 Op::UnicodeLookup => {

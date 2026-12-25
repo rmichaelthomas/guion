@@ -109,7 +109,35 @@ fn show(pst: Pst, message: PstMessage, raw: Bytes) -> Unit:
             set line = json_set(line, "event", texts([event.uid, event.title, event.location, format_utc(event.start), format_utc(event.end), pst_zone(event.timezone), to_text(event.first_day), event.recurrence_rule, int_to_text(len(event.excluded)), int_to_text(len(event.moved)), event.status]))
         None:
             set line = line
+    match pst_task(pst, message):
+        Some(task):
+            set line = json_set(line, "task", texts([task.subject, task.status, int_to_text(task.percent_complete), to_text(task.complete), task.priority, to_text(task.start), to_text(task.due), to_text(task.completed), task.owner, moment_text(task.reminder), task.recurrence_rule, to_text(task.regenerates), int_to_text(task.estimated_minutes), int_to_text(task.actual_minutes), task.body]))
+        None:
+            set line = line
+    match pst_note(pst, message):
+        Some(note):
+            set line = json_set(line, "note", texts([note.subject, note.colour, moment_text(note.created), moment_text(note.modified), note.body]))
+        None:
+            set line = line
+    match pst_journal_entry(pst, message):
+        Some(entry):
+            set line = json_set(line, "journal", texts([entry.subject, entry.type_name, moment_text(entry.start), moment_text(entry.end), int_to_text(entry.minutes), entry.body]))
+        None:
+            set line = line
+    match pst_dist_list(pst, message):
+        Some(found):
+            set line = json_set(line, "list", texts([found.name, int_to_text(found.unread)]))
+            set line = json_set(line, "members", people(found.members))
+        None:
+            set line = line
     print(json_stringify(line))
+
+fn moment_text(moment: Option[Instant]) -> Text:
+    match moment:
+        Some(at):
+            return format_utc(at)
+        None:
+            return ""
 
 fn text_of(values: List[Text]) -> Text:
     var out = ""

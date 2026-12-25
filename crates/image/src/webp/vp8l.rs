@@ -112,7 +112,7 @@ impl Code {
     }
 }
 
-const ORDER: [usize; 19] = [
+pub(super) const ORDER: [usize; 19] = [
     17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 ];
 
@@ -303,7 +303,7 @@ fn packed(c: [i32; 4]) -> u32 {
     u32::from_be_bytes(c.map(|v| v.clamp(0, 255) as u8))
 }
 
-fn predicted(mode: u32, left: u32, top: u32, top_right: u32, top_left: u32) -> u32 {
+pub(super) fn predicted(mode: u32, left: u32, top: u32, top_right: u32, top_left: u32) -> u32 {
     match mode {
         1 => left,
         2 => top,

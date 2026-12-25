@@ -122,6 +122,10 @@ fn outlook(path: Text) -> Unit:
                                     print("MIME " + problem.code + " " + problem.message)
                             print(is_some(pst_contact(pst, message)))
                             print(is_some(pst_appointment(pst, message)))
+                            print(is_some(pst_task(pst, message)))
+                            print(is_some(pst_note(pst, message)))
+                            print(is_some(pst_journal_entry(pst, message)))
+                            print(is_some(pst_dist_list(pst, message)))
                         Err(problem):
                             set read = read
             print(read)

@@ -97,6 +97,28 @@ fn charset_of(cmap: &str) -> Option<Charset> {
     guion_encodings::Encoding::for_label(label).map(Charset::Legacy)
 }
 
+/// The table of a predefined CMap; a vertical one differs from its horizontal form only in
+/// punctuation.
+fn predefined(name: &str) -> Option<crate::cidmaps::Ranges> {
+    let name = name.replace("-UTF16-", "-UCS2-");
+    let name = match name.strip_suffix("-V") {
+        Some(stem) => format!("{stem}-H"),
+        None => name,
+    };
+    let at = crate::cidmaps::CMAPS
+        .binary_search_by(|entry| entry.0.cmp(&name))
+        .ok()?;
+    Some(crate::cidmaps::CMAPS[at].1)
+}
+
+fn cid_of(ranges: crate::cidmaps::Ranges, code: u32) -> Option<u32> {
+    let code = u16::try_from(code).ok()?;
+    ranges
+        .iter()
+        .find(|&&(low, high, _)| (low..=high).contains(&code))
+        .map(|&(low, _, first)| u32::from(first) + u32::from(code - low))
+}
+
 // One per font of a file, held behind an `Rc`.
 #[allow(clippy::large_enum_variant)]
 enum Kind {
@@ -107,6 +129,8 @@ enum Kind {
     Composite {
         encoding: Option<CMap>,
         charset: Option<Charset>,
+        /// The CIDs of the narrow codes of a predefined CMap.
+        cids: Option<crate::cidmaps::Ranges>,
         space: Vec<(usize, u32, u32)>,
         widths: Vec<(u32, u32, f64)>,
         default_width: f64,
@@ -437,6 +461,7 @@ impl Font {
         let entry = file.resolve_key(dict, "Encoding");
         let mut encoding = None;
         let mut charset = None;
+        let mut cids = None;
         let mut space = vec![(2, 0, 0xFFFF)];
         let mut vertical = false;
         match &entry {
@@ -444,6 +469,7 @@ impl Font {
                 vertical = name.ends_with("-V");
                 if !name.starts_with("Identity") {
                     charset = charset_of(name);
+                    cids = predefined(name);
                     if matches!(charset, Some(Charset::Legacy(_))) {
                         // One byte below 0x80, else two.
                         space = vec![(1, 0, 0x80), (1, 0xA0, 0xDF), (2, 0x8140, 0xFEFE)];
@@ -543,6 +569,7 @@ impl Font {
             kind: Kind::Composite {
                 encoding,
                 charset,
+                cids,
                 space,
                 widths,
                 default_width,
@@ -582,6 +609,7 @@ impl Font {
             Kind::Composite {
                 encoding,
                 charset,
+                cids,
                 space,
                 widths,
                 default_width,
@@ -603,7 +631,11 @@ impl Font {
                     _ => next_code(space, bytes, 2),
                 };
                 let length = length.clamp(1, bytes.len());
-                let cid = encoding.as_ref().and_then(|m| m.cid(code)).unwrap_or(code);
+                let cid = match cids {
+                    // A code the table leaves out is a full-width character.
+                    Some(ranges) => cid_of(ranges, code).unwrap_or(u32::MAX),
+                    None => encoding.as_ref().and_then(|m| m.cid(code)).unwrap_or(code),
+                };
                 let mut found = self
                     .to_unicode
                     .as_ref()

@@ -7,9 +7,12 @@
 #![forbid(unsafe_code)]
 
 mod bmp;
+mod ccitt;
 mod exif;
 mod gif;
 mod jpeg;
+mod jpeg_arithmetic;
+mod jpeg_wide;
 mod jpeg_write;
 mod ops;
 mod png;
@@ -72,6 +75,8 @@ pub struct Limits {
     /// The bytes of all the images one call makes.
     pub max_bytes: usize,
     pub max_frames: usize,
+    /// The most threads one decode runs on. The pixels are the same on any number.
+    pub threads: usize,
 }
 
 impl Default for Limits {
@@ -80,8 +85,40 @@ impl Default for Limits {
             max_pixels: 1 << 28,
             max_bytes: 1 << 30,
             max_frames: 10_000,
+            threads: 8,
         }
     }
+}
+
+/// How many threads a decode of `pixels` pixels is worth: one for a small picture and in a
+/// browser, which has no threads.
+pub(crate) fn workers(limits: &Limits, pixels: usize) -> usize {
+    if cfg!(target_arch = "wasm32") || pixels < 1 << 19 {
+        return 1;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
+    limits.threads.clamp(1, 8).min(cores)
+}
+
+/// Runs `each` over the parts of `data` cut every `step` elements, on up to `threads` threads.
+/// `each` gets the number of the part and the part.
+pub(crate) fn in_parts<T: Send>(
+    data: &mut [T],
+    step: usize,
+    threads: usize,
+    each: impl Fn(usize, &mut [T]) + Sync,
+) {
+    let parts = data.chunks_mut(step.max(1)).enumerate();
+    if threads <= 1 {
+        parts.for_each(|(at, part)| each(at, part));
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (at, part) in parts {
+            let each = &each;
+            scope.spawn(move || each(at, part));
+        }
+    });
 }
 
 impl Limits {
@@ -365,6 +402,11 @@ pub fn metadata(data: &[u8], limits: &Limits) -> Result<Metadata, Error> {
     }
     out.exif = exif::exif_tags(data);
     Ok(out)
+}
+
+/// A lossless WebP.
+pub fn encode_webp(image: &Image, limits: &Limits) -> Result<Vec<u8>, Error> {
+    webp::encode::encode(image, limits)
 }
 
 pub fn encode_png(image: &Image, level: u32) -> Result<Vec<u8>, Error> {

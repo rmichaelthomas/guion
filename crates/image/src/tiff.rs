@@ -1,4 +1,4 @@
-//! Baseline TIFF: strips and tiles; no compression, PackBits, LZW and Deflate.
+//! Baseline TIFF: strips and tiles; no compression, PackBits, LZW, Deflate and the fax codings.
 
 use std::collections::{HashMap, HashSet};
 
@@ -89,6 +89,8 @@ const HEIGHT: u16 = 257;
 const BITS: u16 = 258;
 const COMPRESSION: u16 = 259;
 const PHOTOMETRIC: u16 = 262;
+const FILL_ORDER: u16 = 266;
+const T4_OPTIONS: u16 = 292;
 const STRIP_OFFSETS: u16 = 273;
 const SAMPLES: u16 = 277;
 const ROWS_PER_STRIP: u16 = 278;
@@ -244,7 +246,7 @@ fn page(file: &File<'_>, tags: &HashMap<u16, Vec<u32>>, limits: &Limits) -> Resu
     if !matches!(bits, 1 | 4 | 8 | 16) || samples == 0 || samples > 8 {
         return Err(Error::unsupported("a TIFF of this depth is not read"));
     }
-    if !matches!(compression, 1 | 5 | 8 | 32946 | 32773) {
+    if !matches!(compression, 1..=5 | 8 | 32946 | 32773) {
         return Err(Error::unsupported(format!(
             "TIFF compression {compression} is not read"
         )));
@@ -262,6 +264,10 @@ fn page(file: &File<'_>, tags: &HashMap<u16, Vec<u32>>, limits: &Limits) -> Resu
     };
     if samples < colours || (photometric == 3 && bits > 8) || (bits < 8 && samples > 1) {
         return Err(Error::format("the TIFF's samples do not fit its colours"));
+    }
+    let fax = matches!(compression, 2..=4);
+    if fax && (bits != 1 || samples != 1) {
+        return Err(Error::format("a fax-coded TIFF has one bit to a pixel"));
     }
     // A sample past the colours is alpha when the file says so.
     let alpha = samples > colours
@@ -340,6 +346,14 @@ fn page(file: &File<'_>, tags: &HashMap<u16, Vec<u32>>, limits: &Limits) -> Resu
             .ok_or_else(short)?;
         let wanted = rows * row_bytes;
         let mut plain = match compression {
+            2..=4 => crate::ccitt::decode(
+                packed,
+                compression,
+                one(T4_OPTIONS, 0),
+                one(FILL_ORDER, 1) == 2,
+                chunk_width,
+                rows,
+            )?,
             1 => packed.to_vec(),
             5 => unlzw(packed, wanted)?,
             32773 => unpack_bits(packed, wanted),

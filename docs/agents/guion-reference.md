@@ -428,6 +428,7 @@ native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text
 native_archive_zip_pack_method(List[Text], List[Bytes], List[Int], List[Int], List[Text], Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
+native_arrow_column(List[Bytes], Array[i64], Int, Int) -> Record[ColumnParts]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -597,6 +598,7 @@ native_math_sin(Float64) -> Float64
 native_math_sinh(Float64) -> Float64
 native_math_tan(Float64) -> Float64
 native_math_tanh(Float64) -> Float64
+native_moments(Array[f64]) -> Array[f64]
 native_net_close(Int) -> Result[Unit, List[Text]]
 native_net_local_port(Int) -> Result[Int, List[Text]]
 native_net_peer_address(Int) -> Result[Text, List[Text]]
@@ -670,7 +672,9 @@ native_regex_split(Text, Text) -> Result[List[Text], Text]
 native_regex_split_limit(Text, Int, Text, Int) -> Result[List[Text], Record[StdError]]
 native_regex_sub(Text, Int, Text, Text, Int) -> Result[Text, Record[StdError]]
 native_render_rows(List[Array[i64]], List[Array[f64]], List[Array[bool]], List[List[Text]], List[Text]) -> Text
+native_round_even(Array[f64], Float64, Bool) -> Array[f64]
 native_rtf_text(Bytes) -> Record[RtfText]
+native_running_extreme(Array[f64], Array[bool], Bool) -> Array[f64]
 native_runtime_limit(Text) -> Int
 native_sas_expand(Bytes, Array[i64], Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
 native_sas_pages(Bytes, Int, Int, Int, Int, Int, Int) -> Result[Array[i64], Record[StdError]]
@@ -729,6 +733,8 @@ native_toml_put_text(TomlDocument, List[Text], Text) -> Result[Unit, Record[StdE
 native_toml_remove(TomlDocument, List[Text]) -> Result[Bool, Record[StdError]]
 native_toml_render(TomlDocument) -> Text
 native_toml_version(TomlDocument) -> Text
+native_unicode_bidi_levels(Text, Text) -> Result[List[Int], Record[StdError]]
+native_unicode_bidi_reorder(Text, Text) -> Result[Text, Record[StdError]]
 native_unicode_case(Text, Text, Text) -> Text
 native_unicode_caseless_eq(Text, Text, Bool) -> Bool
 native_unicode_compare(Text, Text, Text) -> Result[Int, Record[StdError]]
@@ -870,6 +876,8 @@ std:bytes — pub fn bytes_replace(value: Bytes, needle: Bytes, replacement: Byt
 std:calendar — pub fn calendar_parse(source: Text) -> Result[List[CalendarEvent], StdError]
 std:calendar — pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[CalendarFull, StdError]
 std:calendar — pub fn calendar_new(events: List[CalendarFullEvent], name: Text = "") -> CalendarFull
+std:calendar — pub fn calendar_todo(uid: Text, summary: Text, due: CalendarTime) -> CalendarTodo
+std:calendar — pub fn calendar_journal(uid: Text, summary: Text, start: CalendarTime) -> CalendarJournal
 std:calendar — pub fn calendar_on(day: Date) -> CalendarTime
 std:calendar — pub fn calendar_at(local: LocalDateTime, zone: Text) -> Result[CalendarTime, TimeError]
 std:calendar — pub fn calendar_event(uid: Text, summary: Text, start: CalendarTime, end: CalendarTime) -> CalendarFullEvent
@@ -1303,6 +1311,7 @@ std:image — pub fn image_encode_png(image: Image, level: Int = 6) -> Result[By
 std:image — pub fn image_encode_jpeg(image: Image, quality: Int = 85, subsample: Bool = true) -> Result[Bytes, StdError]
 std:image — pub fn image_encode_gif(frames: List[ImageFrame], loops: Int = 0) -> Result[Bytes, StdError]
 std:image — pub fn image_encode_bmp(image: Image) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_webp(image: Image) -> Result[Bytes, StdError]
 std:image — pub fn image_encode_tiff(pages: List[Image], compress: Bool = true) -> Result[Bytes, StdError]
 std:image — pub fn image_convert(image: Image, layout: Text) -> Result[Image, StdError]
 std:image — pub fn image_alpha(image: Image) -> Result[Image, StdError]
@@ -1544,6 +1553,10 @@ std:pst — pub fn pst_message_mime(message: PstMessage) -> Result[Bytes, StdErr
 std:pst — pub fn pst_contact(pst: Pst, message: PstMessage) -> Option[VCard]
 std:pst — pub fn pst_zone(name: Text) -> Text
 std:pst — pub fn pst_appointment(pst: Pst, message: PstMessage) -> Option[PstAppointment]
+std:pst — pub fn pst_task(pst: Pst, message: PstMessage) -> Option[PstTask]
+std:pst — pub fn pst_note(pst: Pst, message: PstMessage) -> Option[PstNote]
+std:pst — pub fn pst_journal_entry(pst: Pst, message: PstMessage) -> Option[PstJournalEntry]
+std:pst — pub fn pst_dist_list(pst: Pst, message: PstMessage) -> Option[PstDistList]
 std:qr — pub fn qr_encode(data: Bytes, ecc: Text) -> Result[QrCode, StdError]
 std:qr — pub fn qr_encode_with(data: Bytes, mode: Text, ecc: Text, min_version: Int, max_version: Int, mask: Int) -> Result[QrCode, StdError]
 std:qr — pub fn qr_module(code: QrCode, x: Int, y: Int) -> Bool
@@ -1725,6 +1738,8 @@ std:unicode — pub fn unicode_title_in(value: Text, language: Text) -> Text
 std:unicode — pub fn unicode_caseless_equal(left: Text, right: Text) -> Bool
 std:unicode — pub fn unicode_compat_caseless_equal(left: Text, right: Text) -> Bool
 std:unicode — pub fn unicode_segments(value: Text, kind: Text) -> Result[List[Text], StdError]
+std:unicode — pub fn unicode_bidi_levels(value: Text, direction: Text) -> Result[List[Int], StdError]
+std:unicode — pub fn unicode_bidi_reorder(value: Text, direction: Text) -> Result[Text, StdError]
 std:unicode — pub fn unicode_graphemes(value: Text) -> List[Text]
 std:unicode — pub fn unicode_words(value: Text) -> List[Text]
 std:unicode — pub fn unicode_sentences(value: Text) -> List[Text]
@@ -2013,6 +2028,7 @@ E_B
 E_BASE32
 E_BASE58
 E_BASE64_INVALID
+E_BIDI_DIRECTION
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
 E_BLOSC_ARGUMENT
@@ -2893,4 +2909,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:b22837c27e7552f855a2b9b9c1146b64f23894f944944280bafe5188902da341. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:661d602843b1707ca3c2f4e244b488c0e6359508f17eaf05d9a75394ba7cb84a. Validated by `cargo xtask agent-reference --check`. -->

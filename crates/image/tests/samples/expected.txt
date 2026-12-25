@@ -16,3 +16,12 @@ alpha.webp 37 29 rgba8 c9940952
 lossless.webp 37 29 rgb8 ac72759a
 indexed.webp 37 29 rgb8 9a53373b
 moving.webp 37 29 rgba8 4db288ee
+arithmetic.jpg 37 29 rgb8 9697b47f
+arithmetic-progressive.jpg 37 29 rgb8 09a50e66
+twelve.jpg 37 29 rgb16 46058204
+twelve-arithmetic.jpg 37 29 rgb16 46058204
+fax-rle.tif 301 77 gray8 e5fb3eec
+fax-group3.tif 301 77 gray8 e5fb3eec
+fax-group4.tif 301 77 gray8 e5fb3eec
+partitions2.webp 96 80 rgb8 2bd50e87
+partitions8.webp 96 80 rgb8 2bd50e87

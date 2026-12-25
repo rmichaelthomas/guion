@@ -31,6 +31,8 @@ fn describe(data: Bytes) -> Result[Int, StdError]:
     print(f"jpeg {image_probe(jpeg)?.format} {shape(image_decode(jpeg)?)}")
     let bmp = image_encode_bmp(small)?
     print(f"bmp {shape(image_decode(bmp)?)}")
+    let webp = image_encode_webp(small)?
+    print(f"webp {shape(image_decode(webp)?)}")
     let notes = image_metadata(data)?
     print(f"metadata {notes.srgb_intent} {notes.dpi_x > 0.0}")
     return Ok(0)

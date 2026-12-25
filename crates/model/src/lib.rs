@@ -1974,6 +1974,8 @@ mod tests {
         assert_gated(Op::UnicodeCaselessEq, 103);
         assert_gated(Op::UnicodeVersion, 103);
         assert_gated(Op::UnicodeLocales, 103);
+        assert_gated(Op::UnicodeBidiLevels, super::BIDI_FIRST_FORMAT);
+        assert_gated(Op::UnicodeBidiReorder, super::BIDI_FIRST_FORMAT);
     }
 
     #[test]
@@ -8859,6 +8861,8 @@ pub enum Op {
     UnicodeCaselessEq,
     UnicodeVersion,
     UnicodeLocales,
+    UnicodeBidiLevels,
+    UnicodeBidiReorder,
     IntToTextRadix,
     TextParseIntRadix,
     TomlGetTextList,
@@ -9088,6 +9092,8 @@ impl HtmlFunction {
 
 /// The first artifact format with `Op::Document`.
 pub const DOCUMENT_FIRST_FORMAT: u32 = 118;
+/// `unicode_bidi_levels` and `unicode_bidi_reorder`.
+pub const BIDI_FIRST_FORMAT: u32 = 118;
 
 /// The `std:pdf` reader, `std:document` and `std:image` behind `Op::Document` (artifact format
 /// 118, written in group 26 of tag 254), run by `guion-pdf`, `guion-office` and `guion-image`.
@@ -9939,6 +9945,18 @@ impl Artifact {
                 REGEX_COMPLETE_REQUIRES_104,
             ));
         }
+        if self.format_version < BIDI_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::UnicodeBidiLevels | Op::UnicodeBidiReorder
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new("E_ARTIFACT_VERSION", BIDI_REQUIRES_118));
+        }
         if self.format_version < 103 && artifact_uses_unicode_complete(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -10682,6 +10700,16 @@ impl Artifact {
                         w.u8(254);
                         w.u8(4);
                         w.u8(10);
+                    }
+                    Op::UnicodeBidiLevels => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(12);
+                    }
+                    Op::UnicodeBidiReorder => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(13);
                     }
                     Op::UnicodeLocales => {
                         w.u8(254);
@@ -11714,6 +11742,14 @@ impl Artifact {
                                 9 => Op::UnicodeCaselessEq,
                                 10 => Op::UnicodeVersion,
                                 11 => Op::UnicodeLocales,
+                                12 if format_version >= BIDI_FIRST_FORMAT => Op::UnicodeBidiLevels,
+                                13 if format_version >= BIDI_FIRST_FORMAT => Op::UnicodeBidiReorder,
+                                12 | 13 => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_VERSION",
+                                        BIDI_REQUIRES_118,
+                                    ));
+                                }
                                 _ => {
                                     return Err(ArtifactError::new(
                                         "E_ARTIFACT_ENCODING",
@@ -13131,6 +13167,8 @@ fn artifact_uses_xml_or_charset(artifact: &Artifact) -> bool {
 }
 
 const REGEX_COMPLETE_REQUIRES_104: &str = "regex_compile, regex_match, regex_fullmatch, regex_search_from, regex_find_match, regex_find_all_matches, regex_group_names, regex_sub, regex_split_limit and regex_replace_count require artifact format 104";
+const BIDI_REQUIRES_118: &str =
+    "unicode_bidi_levels and unicode_bidi_reorder require artifact format 118";
 const UNICODE_COMPLETE_REQUIRES_103: &str = "unicode_case, unicode_is_normalized, unicode_segments, unicode_width, unicode_property, unicode_flag, unicode_lookup, unicode_compare, unicode_sort_key, unicode_caseless_eq, unicode_version, unicode_locales require artifact format 103";
 
 fn artifact_uses_regex_complete(artifact: &Artifact) -> bool {
@@ -13158,6 +13196,8 @@ fn artifact_uses_unicode_complete(artifact: &Artifact) -> bool {
                     | Op::UnicodeCaselessEq
                     | Op::UnicodeVersion
                     | Op::UnicodeLocales
+                    | Op::UnicodeBidiLevels
+                    | Op::UnicodeBidiReorder
             )
         })
     })
@@ -13872,6 +13912,8 @@ fn artifact_uses_task5_services(artifact: &Artifact) -> bool {
                         | Op::UnicodeCaselessEq
                         | Op::UnicodeVersion
                         | Op::UnicodeLocales
+                        | Op::UnicodeBidiLevels
+                        | Op::UnicodeBidiReorder
                         | Op::CalendarParse
                 )
             })

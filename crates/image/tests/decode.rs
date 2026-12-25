@@ -4,8 +4,9 @@
 use std::path::Path;
 
 use guion_image::{
-    decode, encode_bmp, encode_gif, encode_jpeg, encode_png, encode_tiff, exif_orientation, frames,
-    metadata, probe, resize, rotate, Filter, Frame, Image, Layout, Limits,
+    decode, encode_bmp, encode_gif, encode_jpeg, encode_png, encode_tiff, encode_webp,
+    exif_orientation, frames, metadata, probe, resize, rotate, Filter, Frame, Image, Layout,
+    Limits,
 };
 
 fn crc(data: &[u8]) -> String {
@@ -43,7 +44,7 @@ fn png_suite() {
 
 #[test]
 fn samples_from_pillow() {
-    assert_eq!(check("tests/samples"), 18);
+    assert_eq!(check("tests/samples"), 27);
 }
 
 fn picture(layout: Layout) -> Image {
@@ -69,6 +70,16 @@ fn lossless_encoders_read_back() {
             let tiff = encode_tiff(std::slice::from_ref(&image), deflate).unwrap();
             assert_eq!(decode(&tiff, false, &limits).unwrap(), image, "{layout:?}");
         }
+    }
+    for layout in [Gray8, GrayA8, Rgb8, Rgba8] {
+        let image = picture(layout);
+        let webp = encode_webp(&image, &limits).unwrap();
+        let back = decode(&webp, false, &limits).unwrap();
+        assert_eq!(
+            guion_image::convert(&back, layout, &limits).unwrap(),
+            image,
+            "{layout:?}"
+        );
     }
     for layout in [Rgb8, Rgba8] {
         let image = picture(layout);

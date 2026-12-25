@@ -14,8 +14,9 @@
 #
 # Tracked changes are read as accepted: inserted text is part of the document and deleted text is
 # not. With `changes` true the changes are also listed. Formulas, charts and drawings are not
-# read. Of a `.doc` only the text, its tables, links, notes, comments, headers and footers are read,
-# not character formatting.
+# read. Of a `.doc` (Word 6 and later) the text, its tables, links, notes, comments, headers and
+# footers are read, with character formatting and headings but not list numbering or pictures. A
+# Word 6 or 95 document's header and footer text are both in `headers`.
 #
 # Errors: E_DOCUMENT_FORMAT (damaged), E_DOCUMENT_UNSUPPORTED (another kind of file),
 # E_DOCUMENT_ENCRYPTED, E_DOCUMENT_LIMIT. Document type definitions in a package's XML are

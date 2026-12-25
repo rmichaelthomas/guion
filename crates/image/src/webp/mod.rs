@@ -1,5 +1,6 @@
 //! WebP: the RIFF container, both codings, alpha and animation.
 
+pub(crate) mod encode;
 mod tables;
 mod vp8;
 mod vp8l;

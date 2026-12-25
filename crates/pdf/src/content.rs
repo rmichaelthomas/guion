@@ -27,6 +27,8 @@ pub struct Placed {
     pub size: f64,
     /// The index of the font's name.
     pub font: usize,
+    /// The marked-content identifier it was drawn under, or -1.
+    pub mcid: i64,
 }
 
 type Matrix = [f64; 6];
@@ -85,6 +87,7 @@ impl Shared {
 struct Marked {
     actual: Option<String>,
     start: usize,
+    mcid: i64,
 }
 
 pub struct Interpreter<'f, 'd> {
@@ -344,6 +347,7 @@ impl<'f, 'd> Interpreter<'f, 'd> {
                 }
                 b"BMC" | b"BDC" => {
                     let mut actual = None;
+                    let mut mcid = self.marks.last().map_or(-1, |mark| mark.mcid);
                     if word == b"BDC" {
                         let properties = match operands.last() {
                             Some(Object::Name(name)) => {
@@ -356,6 +360,14 @@ impl<'f, 'd> Interpreter<'f, 'd> {
                             Some(other) => other.clone(),
                             None => Object::Null,
                         };
+                        // Identifiers in a form XObject are the form's own.
+                        if self.forms.is_empty() {
+                            if let Some(own) =
+                                properties.as_dict().and_then(|d| d.get("MCID").as_int())
+                            {
+                                mcid = own;
+                            }
+                        }
                         actual = properties
                             .as_dict()
                             .and_then(|d| d.get("ActualText").as_string())
@@ -365,6 +377,7 @@ impl<'f, 'd> Interpreter<'f, 'd> {
                         self.marks.push(Marked {
                             actual,
                             start: self.out.len(),
+                            mcid,
                         });
                     }
                 }
@@ -457,6 +470,7 @@ impl<'f, 'd> Interpreter<'f, 'd> {
                     end_y: end.1,
                     size,
                     font: *name,
+                    mcid: self.marks.last().map_or(-1, |mark| mark.mcid),
                 });
             }
             *text = multiply(&[1.0, 0.0, 0.0, 1.0, move_x, move_y], text);

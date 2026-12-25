@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::docx::{numbered, picture, properties, relationships, NESTING};
+use crate::theme::ThemeFonts;
 use crate::xml::{parse, Node};
 use crate::{push_run, Block, Budget, Cell, Comment, Document, Error, Parts, Run, Slide};
 
@@ -16,6 +17,7 @@ struct Shape {
 }
 
 struct Reading<'a, 'b> {
+    theme: ThemeFonts,
     parts: &'a mut dyn Parts,
     budget: &'b mut Budget,
     rels: Rels,
@@ -50,9 +52,11 @@ impl Reading<'_, '_> {
             .map_or(0.0, |v| v / 100.0);
         if let Some(rpr) = rpr {
             if let Some(font) = rpr.child("a:latin").and_then(|f| f.attr("typeface")) {
-                if !font.starts_with('+') {
-                    run.font = font.to_owned();
-                }
+                run.font = if font.starts_with('+') {
+                    self.theme.drawing(font).unwrap_or("").to_owned()
+                } else {
+                    font.to_owned()
+                };
             }
             if let Some(color) = rpr
                 .path(&["a:solidFill", "a:srgbClr"])
@@ -387,7 +391,20 @@ pub fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Document, Erro
             }
         }
     }
+    let mut theme = ThemeFonts::default();
+    let mut themes: Vec<&String> = rels
+        .values()
+        .filter(|(kind, _, external)| kind == "theme" && !external)
+        .map(|(_, target, _)| target)
+        .collect();
+    themes.sort();
+    if let Some(name) = themes.first() {
+        if let Some(data) = budget.part(parts, name)? {
+            theme = ThemeFonts::read(&parse(&data)?);
+        }
+    }
     let mut reading = Reading {
+        theme,
         parts,
         budget,
         rels: HashMap::new(),
