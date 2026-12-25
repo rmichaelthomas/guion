@@ -84,6 +84,28 @@ fn the_libical_calendars_come_back_the_same() {
 }
 
 #[test]
+fn tasks_journal_entries_and_busy_times_are_read_and_written() {
+    let scratch = Scratch::new("parts");
+    scratch.copy("evaluation/development/writers/calendar_parts.gu");
+    let report = guion(
+        &scratch.0,
+        &["run".to_owned(), "calendar_parts.gu".to_owned()],
+    );
+    let read = [
+        "task t1|File the, forms|1-5 9:0 Europe/Paris|1-31|IN-PROCESS|2|40|1",
+        "journal j1|1-2 12:0 UTC|2",
+        "busy BUSY-TENTATIVE|1-3 10:0 UTC|1-3 11:30 UTC",
+        "busy BUSY-TENTATIVE|1-4 10:0 UTC|1-4 11:0 UTC",
+    ];
+    let made = [
+        "task t2|made|-|3-1|NEEDS-ACTION|0|0|0",
+        "journal j2|3-2|0",
+    ];
+    let wanted: Vec<&str> = read.iter().chain(&read).chain(&made).copied().collect();
+    assert_eq!(report.lines().collect::<Vec<_>>(), wanted);
+}
+
+#[test]
 fn cards_come_back_the_same() {
     let scratch = Scratch::new("cards");
     for file in [

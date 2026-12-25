@@ -1,0 +1,41 @@
+# A task, a journal entry and busy time: their values as read, and after writing.
+import "std:calendar"
+import "std:text"
+import "std:time"
+import "std:types"
+
+fn clock(time: CalendarTime) -> Text:
+    match time.resolution:
+        Some(found):
+            let at = found.local
+            return f"{at.month}-{at.day} {at.hour}:{at.minute} {found.timezone}"
+        None:
+            match time.date:
+                Some(day):
+                    return f"{day.month}-{day.day}"
+                None:
+                    return "-"
+
+fn show(calendar: CalendarFull) -> Int:
+    for todo in calendar.todos:
+        print(f"task {todo.uid}|{todo.summary}|{clock(todo.start)}|{clock(todo.due)}|{todo.status}|{todo.priority}|{todo.percent}|{len(todo.alarms)}")
+    for journal in calendar.journals:
+        print(f"journal {journal.uid}|{clock(journal.start)}|{len(journal.descriptions)}")
+    for busy in calendar.free_busy:
+        for period in busy.periods:
+            print(f"busy {period.kind}|{clock(period.start)}|{clock(period.end)}")
+    return 0
+
+fn main() -> Int:
+    let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VTODO", "UID:t1", "SUMMARY:File the\\, forms", "DTSTART;TZID=Europe/Paris:20260105T090000", "DUE;VALUE=DATE:20260131", "STATUS:in-process", "PRIORITY:2", "PERCENT-COMPLETE:40", "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT1H", "END:VALARM", "END:VTODO", "BEGIN:VJOURNAL", "UID:j1", "DTSTART:20260102T120000Z", "DESCRIPTION:one", "DESCRIPTION:two", "END:VJOURNAL", "BEGIN:VFREEBUSY", "UID:f1", "FREEBUSY;FBTYPE=BUSY-TENTATIVE:20260103T100000Z/PT1H30M,20260104T100000Z/20260104T110000Z", "END:VFREEBUSY", "END:VCALENDAR", ""]
+    let first = unwrap(calendar_parse_full(text_join(lines, "\r\n")))
+    show(first)
+    let written = unwrap(calendar_write(first, Instant(0)))
+    show(unwrap(calendar_parse_full(written)))
+    show(calendar_new([], "x"))
+    let made = calendar_new([])
+    var tasks = made
+    set tasks.todos = [calendar_todo("t2", "made", calendar_on(Date(2026, 3, 1)))]
+    set tasks.journals = [calendar_journal("j2", "noted", calendar_on(Date(2026, 3, 2)))]
+    show(unwrap(calendar_parse_full(unwrap(calendar_write(tasks, Instant(0))))))
+    return 0

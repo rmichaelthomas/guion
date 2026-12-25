@@ -876,6 +876,8 @@ std:bytes — pub fn bytes_replace(value: Bytes, needle: Bytes, replacement: Byt
 std:calendar — pub fn calendar_parse(source: Text) -> Result[List[CalendarEvent], StdError]
 std:calendar — pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[CalendarFull, StdError]
 std:calendar — pub fn calendar_new(events: List[CalendarFullEvent], name: Text = "") -> CalendarFull
+std:calendar — pub fn calendar_todo(uid: Text, summary: Text, due: CalendarTime) -> CalendarTodo
+std:calendar — pub fn calendar_journal(uid: Text, summary: Text, start: CalendarTime) -> CalendarJournal
 std:calendar — pub fn calendar_on(day: Date) -> CalendarTime
 std:calendar — pub fn calendar_at(local: LocalDateTime, zone: Text) -> Result[CalendarTime, TimeError]
 std:calendar — pub fn calendar_event(uid: Text, summary: Text, start: CalendarTime, end: CalendarTime) -> CalendarFullEvent
@@ -2902,4 +2904,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:f1007fe0aecc1c7a232a042b71478acf2a2992cf2322e7130b4568cab197c04a. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:8dd959fe7abadbd0870f157b65a8e8592855d0b263a4df7c30d7877f0b48a75f. Validated by `cargo xtask agent-reference --check`. -->

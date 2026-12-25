@@ -6,7 +6,7 @@ import "std:time"
 import "std:types"
 
 fn same(a: CalendarFull, b: CalendarFull) -> Bool:
-    return a.name == b.name and a.events == b.events
+    return a.name == b.name and a.events == b.events and a.todos == b.todos and a.journals == b.journals and a.free_busy == b.free_busy
 
 fn one(path: Text) -> Text:
     let source = unwrap(read_text(path))
@@ -34,20 +34,22 @@ fn one(path: Text) -> Text:
                             for line in text_split(written, "\r\n"):
                                 if len(bytes_from_text(line)) > 75:
                                     return "long line"
-                            return "ok " + to_text(len(first.events))
+                            return "ok " + to_text(len(first.events)) + " " + to_text(len(first.todos)) + " " + to_text(len(first.journals)) + " " + to_text(len(first.free_busy)) + " " + to_text(len(first.unread))
 
 fn main() -> Int:
     var same_count = 0
     var unparsed = 0
-    var events = 0
+    var counts = [0, 0, 0, 0, 0]
     for path in args():
         let result = one(path)
         if result == "unparsed":
             set unparsed = unparsed + 1
         else if text_starts_with(result, "ok "):
             set same_count = same_count + 1
-            set events = events + unwrap(text_parse_integer(text_slice(result, 3, len(result))))
+            let found = text_split(text_slice(result, 3, len(result)), " ")
+            for index in range(0, len(counts)):
+                set counts[index] = counts[index] + unwrap(text_parse_integer(found[index]))
         else:
             print(path + " " + result)
-    print(f"calendars: {len(args()) - unparsed}; the same after writing: {same_count}; events: {events}; not calendars: {unparsed}")
+    print(f"calendars: {len(args()) - unparsed}; the same after writing: {same_count}; events: {counts[0]}; tasks: {counts[1]}; journal entries: {counts[2]}; busy times: {counts[3]}; unread: {counts[4]}; not calendars: {unparsed}")
     return 0
