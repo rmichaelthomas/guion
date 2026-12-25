@@ -106,7 +106,7 @@ The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 
 | `skew` | 2 | 0.8 | 2.54 | The column is filtered to its present values, then one pass for the mean and the powers of the deviations and one for the extremes; the times are whole milliseconds. |
 | `between` | 1 | 1.1 | 0.87 |  |
 | `hash` | 5 | 5.2 | 0.96 |  |
-| `text_len` | 5 | 5.3 | 0.94 | `stamp_text` (19 MB) is held as offsets and bytes since the eighth round; measured with the three lanes below at commit b7bdcb00. |
+| `text_len` | 5 | 5.3 | 0.94 | `stamp_text` (19 MB) is held as offsets and bytes since the eighth round; measured with the three lanes below at commit 59bcee01. |
 | `text_replace` | 9 | 37.5 | 0.24 |  |
 | `text_slice` | 8 | 14.3 | 0.56 |  |
 | `text_contains_regex` | 39 | 53.5 | 0.73 |  |
