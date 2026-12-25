@@ -6898,18 +6898,53 @@ fn value_bound_instruction(function: &Function, users: &[bool]) -> Option<String
         })
 }
 
-/// Whether `function` returns a concatenation whose left side is not a constant. The
-/// interpreter lets the function's names go before making it, so it extends that side in place
-/// when nothing else holds it.
+/// Whether `function` returns a concatenation whose left side the interpreter may extend in
+/// place: one that is not a constant or an earlier concatenation, neither of which can grow. The
+/// interpreter lets the function's names go before making the returned text, so it extends that
+/// side when nothing else holds it.
 fn returns_an_extension(function: &Function) -> bool {
-    function.result == Type::Text
-        && function.code.windows(2).enumerate().any(|(at, pair)| {
-            matches!((&pair[0].op, &pair[1].op), (Op::Add, Op::Return))
-                && !at.checked_sub(2).is_some_and(|left| {
-                    matches!(function.code[left].op, Op::Const(_))
-                        && matches!(function.code[at - 1].op, Op::Load(_) | Op::Const(_))
-                })
-        })
+    if function.result != Type::Text {
+        return false;
+    }
+    let Some(depths) = stack_depths(function) else {
+        return true;
+    };
+    let targets = jump_targets(function);
+    // The instruction that pushed each value on the stack, where it is known.
+    let mut producers: Vec<Option<usize>> = Vec::new();
+    for (ip, instruction) in function.code.iter().enumerate() {
+        let Some(depth) = depths[ip] else {
+            producers.clear();
+            continue;
+        };
+        if targets[ip] || producers.len() != depth {
+            producers = vec![None; depth];
+        }
+        if matches!(instruction.op, Op::Add)
+            && depth >= 2
+            && function
+                .code
+                .get(ip + 1)
+                .is_some_and(|next| matches!(next.op, Op::Return))
+        {
+            let fixed = producers[depth - 2].is_some_and(|left| {
+                matches!(
+                    function.code[left].op,
+                    Op::Const(_) | Op::Add | Op::NumberToText
+                )
+            });
+            if !fixed {
+                return true;
+            }
+        }
+        let Some((pops, pushes)) = stack_effect(&instruction.op) else {
+            producers.clear();
+            continue;
+        };
+        producers.truncate(producers.len().saturating_sub(pops));
+        producers.extend(std::iter::repeat_n(Some(ip), pushes));
+    }
+    false
 }
 
 /// The functions that reach the value bridge, and among them those left to the interpreter:
