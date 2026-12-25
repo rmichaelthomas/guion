@@ -11,6 +11,7 @@ mod odf;
 mod pptx;
 pub mod rtf;
 mod theme;
+pub mod workbook;
 mod xml;
 
 use std::collections::HashSet;
