@@ -6152,6 +6152,11 @@ pub struct AllocationPool {
     /// what the process holds, as every worker would be given the whole limit that way: a worker
     /// that needs more than its share is refused and its item runs again after the others.
     share_only: AtomicBool,
+    /// Numberings of packed text columns kept for this run, oldest first. Their bytes are charged
+    /// to this pool, and they are dropped before a charge is refused.
+    kept: std::sync::Mutex<Vec<frames_packed::Kept>>,
+    /// The bytes charged for `kept`.
+    kept_bytes: AtomicUsize,
 }
 
 thread_local! {
@@ -6219,6 +6224,8 @@ impl AllocationPool {
             refused: AtomicBool::new(false),
             nested: AtomicBool::new(false),
             share_only: AtomicBool::new(false),
+            kept: std::sync::Mutex::new(Vec::new()),
+            kept_bytes: AtomicUsize::new(0),
         }
     }
 
@@ -6291,7 +6298,9 @@ impl AllocationPool {
 
     #[inline]
     fn take(&self, bytes: usize, floor: usize) -> bool {
-        self.try_take(bytes, floor) || self.refill_from_live_memory(bytes, floor)
+        self.try_take(bytes, floor)
+            || self.refill_from_live_memory(bytes, floor)
+            || self.take_by_dropping_kept(bytes, floor)
     }
 
     #[inline]
@@ -6309,6 +6318,11 @@ impl AllocationPool {
                 (bytes <= left.saturating_sub(floor)).then(|| left - bytes)
             })
             .is_ok()
+    }
+
+    /// `take` without giving up anything kept for reuse.
+    fn take_keeping(&self, bytes: usize, floor: usize) -> bool {
+        self.try_take(bytes, floor) || self.refill_from_live_memory(bytes, floor)
     }
 
     /// Resets the allowance to the limit minus the memory actually held, then retries.
@@ -6576,7 +6590,7 @@ impl Budget {
         if bytes == 0 {
             return true;
         }
-        let allocated = self.allocation.take(bytes, self.allocation_floor);
+        let allocated = self.allocation.take_keeping(bytes, self.allocation_floor);
         if allocated {
             if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
                 tally_add(bytes as i64);
@@ -6598,6 +6612,8 @@ impl Budget {
             .unwrap_or(0);
         remaining
             .max(refilled)
+            // What is kept for reuse is given up when it is needed.
+            .saturating_add(self.allocation.kept_bytes())
             .saturating_sub(self.allocation_floor)
     }
 

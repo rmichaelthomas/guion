@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use guion_model::{ArrayData, ArrayValue, RuntimeError, Shared, Span, Value};
 
 use crate::frames_text::{replace_literal, step_slice};
-use crate::Budget;
+use crate::{AllocationPool, Budget};
 
 fn invalid(what: &str, span: Span) -> RuntimeError {
     RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span)
@@ -242,7 +242,11 @@ fn numbering(rows: &Rows<'_>) -> Vec<i64> {
 /// What was last worked out about a column, so that grouping, joining or sorting it again does
 /// not work it out again. The column is kept as it was (its bytes, offsets and present rows) and
 /// matched by value, so an answer is only ever given for the column it was made from.
-struct Kept {
+///
+/// The entries belong to a run's allocation pool: each is charged to it, goes when the run does,
+/// and is dropped when a charge would otherwise be refused.
+#[derive(Debug)]
+pub(crate) struct Kept {
     op: i64,
     data: Vec<u8>,
     offsets: Vec<i64>,
@@ -256,45 +260,110 @@ impl Kept {
     }
 }
 
-/// The most bytes kept for reuse.
+/// The most bytes a run keeps for reuse, however high its limit; under a low one, a quarter of it.
 const KEPT_BYTES: usize = 128 << 20;
 
-static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
-
-fn reused(op: i64, rows: &Rows<'_>, make: impl FnOnce() -> Vec<i64>) -> Vec<i64> {
-    let data = rows.text.as_bytes();
-    {
-        let kept = KEPT.lock().unwrap_or_else(|held| held.into_inner());
-        if let Some(found) = kept.iter().find(|kept| {
-            kept.op == op
-                && kept.offsets == rows.offsets
-                && kept.present == rows.present
-                && kept.data == data
-        }) {
-            return found.answer.clone();
-        }
+impl AllocationPool {
+    fn kept_list(&self) -> std::sync::MutexGuard<'_, Vec<Kept>> {
+        self.kept.lock().unwrap_or_else(|held| held.into_inner())
     }
-    let answer = make();
-    let size = data.len() + (rows.offsets.len() + rows.present.len() + answer.len()) * 8;
-    // A small column costs less to number again than to keep.
-    if rows.len() >= SAMPLED_ROWS && size <= KEPT_BYTES {
-        let mut kept = KEPT.lock().unwrap_or_else(|held| held.into_inner());
+
+    pub(crate) fn kept_bytes(&self) -> usize {
+        self.kept_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Drops the oldest entry and gives its charge back; `false` when there is none.
+    fn drop_oldest(&self, kept: &mut Vec<Kept>) -> bool {
+        if kept.is_empty() {
+            return false;
+        }
+        let size = kept.remove(0).size();
+        self.kept_bytes.fetch_sub(size, Ordering::Relaxed);
+        self.give_back(size);
+        true
+    }
+
+    /// Drops entries until `bytes` can be charged; `false` when they cannot be with none left.
+    #[cold]
+    pub(crate) fn take_by_dropping_kept(&self, bytes: usize, floor: usize) -> bool {
+        if self.kept_bytes() == 0 {
+            return false;
+        }
+        let mut kept = self.kept_list();
+        while self.drop_oldest(&mut kept) {
+            if self.take_keeping(bytes, floor) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Drops every entry: before a run's allowance is shared out among parallel work, which
+    /// could not reach them.
+    pub fn drop_kept(&self) {
+        let mut kept = self.kept_list();
+        while self.drop_oldest(&mut kept) {}
+    }
+
+    fn find_kept(&self, op: i64, rows: &Rows<'_>) -> Option<Vec<i64>> {
+        let data = rows.text.as_bytes();
+        self.kept_list()
+            .iter()
+            .find(|kept| {
+                kept.op == op
+                    && kept.offsets == rows.offsets
+                    && kept.present == rows.present
+                    && kept.data == data
+            })
+            .map(|kept| kept.answer.clone())
+    }
+
+    /// Keeps `answer` for the column if it can be charged, dropping older entries for room.
+    fn keep(&self, op: i64, rows: &Rows<'_>, answer: &[i64], floor: usize) {
+        // A worker's share goes with the item; nothing is kept in it.
+        if self.share_only.load(Ordering::Relaxed) {
+            return;
+        }
+        let data = rows.text.as_bytes();
+        let size = data.len() + (rows.offsets.len() + rows.present.len() + answer.len()) * 8;
+        let cap = KEPT_BYTES.min(self.limit / 4);
+        if size > cap {
+            return;
+        }
+        let mut kept = self.kept_list();
+        while self.kept_bytes() + size > cap && self.drop_oldest(&mut kept) {}
+        while !self.take_keeping(size, floor) {
+            if !self.drop_oldest(&mut kept) {
+                return;
+            }
+        }
+        self.kept_bytes.fetch_add(size, Ordering::Relaxed);
         kept.push(Kept {
             op,
             data: data.to_vec(),
             offsets: rows.offsets.to_vec(),
             present: rows.present.to_vec(),
-            answer: answer.clone(),
+            answer: answer.to_vec(),
         });
-        while kept.iter().map(Kept::size).sum::<usize>() > KEPT_BYTES {
-            kept.remove(0);
-        }
+    }
+}
+
+fn reused(op: i64, rows: &Rows<'_>, budget: &Budget, make: impl FnOnce() -> Vec<i64>) -> Vec<i64> {
+    if let Some(answer) = budget.allocation.find_kept(op, rows) {
+        return answer;
+    }
+    let answer = make();
+    // A small column costs less to number again than to keep.
+    if rows.len() >= SAMPLED_ROWS {
+        budget
+            .allocation
+            .keep(op, rows, &answer, budget.allocation_floor);
     }
     answer
 }
 
-fn factorize(rows: &Rows<'_>) -> (Vec<i64>, Vec<usize>) {
-    let codes = reused(18, rows, || numbering(rows));
+fn factorize(rows: &Rows<'_>, budget: &Budget) -> (Vec<i64>, Vec<usize>) {
+    let codes = reused(18, rows, budget, || numbering(rows));
     let mut first = Vec::new();
     for (row, &code) in codes.iter().enumerate() {
         if rows.present(row) && code as usize == first.len() {
@@ -640,7 +709,7 @@ pub(crate) fn packed_text(
             }))
         }
         12 => {
-            let (codes, first) = factorize(&rows);
+            let (codes, first) = factorize(&rows, budget);
             match make_texts(first.len(), max, |code, out, _| {
                 out.extend_from_slice(rows.get(first[code]).as_bytes());
             }) {
@@ -648,8 +717,8 @@ pub(crate) fn packed_text(
                 None => too_much(),
             }
         }
-        13 => ints_out(reused(13, &rows, || ranks(&rows))),
-        18 => ints_out(reused(18, &rows, || numbering(&rows))),
+        13 => ints_out(reused(13, &rows, budget, || ranks(&rows))),
+        18 => ints_out(reused(18, &rows, budget, || numbering(&rows))),
         15 => {
             let (separator, limit) = (argument(0)?, number(0)?);
             if separator.is_empty() {
@@ -742,6 +811,7 @@ mod tests {
         let mut texts: Vec<String> = (0..70_000)
             .map(|row| format!("t{}", row % 50_000))
             .collect();
+        let budget = &Budget::new(1, 1 << 30, crate::CancellationToken::new(), None);
         for round in 0..3 {
             let (data, offsets) = column(&texts);
             let rows = Rows {
@@ -749,11 +819,49 @@ mod tests {
                 offsets: &offsets,
                 present: &[],
             };
-            let kept = reused(18, &rows, || numbering(&rows));
+            let kept = reused(18, &rows, budget, || numbering(&rows));
             assert_eq!(kept, by_map(&rows), "round {round}");
-            assert_eq!(reused(13, &rows, || ranks(&rows)), ranks(&rows));
+            assert_eq!(reused(13, &rows, budget, || ranks(&rows)), ranks(&rows));
             // The same length and offsets with other bytes.
             texts[17] = format!("u{}", &texts[17][1..]);
         }
+    }
+
+    #[test]
+    fn what_is_kept_is_charged_to_the_run_and_dropped_rather_than_refused() {
+        const LIMIT: usize = 32 << 20;
+        let budget = &Budget::new(1, LIMIT, crate::CancellationToken::new(), None);
+        // Each column's entry is about 2.5 MiB, so a quarter of the limit holds three of them.
+        let columns: Vec<(Vec<u8>, Vec<i64>)> = (0..12)
+            .map(|which| {
+                let texts: Vec<String> = (0..70_000)
+                    .map(|row| format!("column {which} text {row:08}"))
+                    .collect();
+                let (data, offsets) = column(&texts);
+                (data.into_bytes(), offsets)
+            })
+            .collect();
+        for (data, offsets) in &columns {
+            let rows = Rows {
+                text: std::str::from_utf8(data).unwrap(),
+                offsets,
+                present: &[],
+            };
+            reused(18, &rows, budget, || numbering(&rows));
+            let held = budget.allocation.kept_bytes();
+            assert!(held > 0 && held <= LIMIT / 4, "{held}");
+            assert_eq!(budget.allocation.remaining(), LIMIT - held);
+        }
+        // A charge the allowance cannot meet beside what is kept drops it, oldest first.
+        let held = budget.allocation.kept_bytes();
+        assert!(budget.allocate(LIMIT - held / 2));
+        assert!(budget.allocation.kept_bytes() < held);
+        assert_eq!(
+            budget.allocation.remaining() + budget.allocation.kept_bytes(),
+            held / 2
+        );
+        budget.allocation.drop_kept();
+        assert_eq!(budget.allocation.kept_bytes(), 0);
+        assert_eq!(budget.allocation.remaining(), held / 2);
     }
 }
