@@ -160,3 +160,5 @@ The shipped `guion_vm.wasm` is byte for byte the C5 build. `guion_compiler.wasm`
 | `z` | 9,177,378 | 2,935 ms | 368 ms |
 
 `s` is used where a program's time is in these crates' own loops.
+
+The three readers share the VM's ZIP reader, `guion-deflate` and `guion-xml`; there is no second copy of any of them. With `s`, and with the later additions of the same work (the bidirectional tables, CID maps, arithmetic and 12-bit JPEG, fax TIFF, the WebP writer, `.doc` formatting and the longer `std:pst` and `std:calendar` sources), the module is 9,508,598 bytes: about 918 KB more than without the three readers on the earlier tree. No function of the new crates is over 38 KB (`jpeg::decode`).
