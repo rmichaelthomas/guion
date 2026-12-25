@@ -237,6 +237,25 @@ pub fn column_text_cells(name: Text, data: Bytes, offsets: Array[i64], trim: Int
         Err(problem):
             return None
 
+# The options of the runtime's CSV and JSON readers, asking for mostly distinct text as offsets
+# and bytes (a text column then comes back with the kind `packed_text`: the offsets in `ints` and
+# all the text in `dictionary`, cut into pieces).
+pub fn column_packing_options(options: Map[Text, Text]) -> Map[Text, Text]:
+    let form = column_text_form()
+    if form == 2:
+        return options
+    var mode = "rule"
+    if form == 1:
+        set mode = "always"
+    return map_set(options, "frames.pack_text", mode + ":" + int_to_text(packed_limit()))
+
+# The column a reader's `packed_text` part is.
+pub fn column_from_read_text(name: Text, offsets: Array[i64], text: List[Text], valid: Array[bool]) -> Column:
+    var pieces: List[Bytes] = []
+    for piece in text:
+        set pieces = list_push(pieces, bytes_from_text(piece))
+    return column_packed_from(name, offsets, bytes_join(pieces), valid)
+
 # A code for each row of a `text`, `json` or `category` column such that equal texts have equal
 # codes, by first appearance. A column held as offsets and bytes is numbered from its bytes,
 # without making its texts; a missing row is code 0, as in the dictionary form.

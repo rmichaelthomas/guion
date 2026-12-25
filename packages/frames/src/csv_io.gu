@@ -160,6 +160,8 @@ fn column_of(part: CsvColumn) -> Result[Column, StdError]:
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
+    if part.kind == "packed_text":
+        return Ok(column_from_read_text(part.name, part.ints, part.dictionary, part.valid))
     return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 fn frame_of_parts(parts: List[CsvColumn], where: Text) -> Result[Frame, StdError]:
@@ -293,7 +295,7 @@ fn index_of(frame: Frame, o: CsvReadOptions, leading: List[Text]) -> Result[Fram
 
 fn read_native_bytes(data: Bytes, o: CsvReadOptions, where: Text) -> Result[Frame, StdError]:
     let m = native_options(o)?
-    let read = csv_read_columns_bytes(data, m)
+    let read = csv_read_columns_bytes(data, column_packing_options(m))
     if not is_ok(read):
         return Err(read_failure(error(read), where))
     return finish_frame(frame_of_parts(unwrap(read), where)?, o)
@@ -325,7 +327,7 @@ pub fn frame_read_csv_opts(path: Text, o: CsvReadOptions) -> Result[Frame, StdEr
         return read_with_engine(path, o, empty_converters(), false, skip_none, false, bad_none, false)
     if plain_file(path, o):
         let m = native_options(o)?
-        let read = csv_read_columns_with(path, m)
+        let read = csv_read_columns_with(path, column_packing_options(m))
         if not is_ok(read):
             return Err(read_failure(error(read), path))
         return finish_frame(frame_of_parts(unwrap(read), path)?, o)
@@ -849,7 +851,7 @@ pub fn frame_csv_reader(path: Text, o: CsvReadOptions, chunk_rows: Int) -> Resul
             let _gone = fs_remove(temporary)
             return Err(file_failure(error(wrote), path))
         set target = temporary
-    let opened = csv_open_columns(target, m)
+    let opened = csv_open_columns(target, column_packing_options(m))
     if not is_ok(opened):
         if temporary != "":
             let _gone = fs_remove(temporary)

@@ -212,3 +212,46 @@ fn check_arrow(coded: Column, packed: Column, seed: Int) -> Unit:
 
 fn test_packed_text_is_written_to_arrow_as_the_dictionary_form() -> Unit:
     each(check_arrow)
+
+# A column the CSV reader or the JSON lines reader hands over as offsets and bytes holds what
+# the dictionary reading of the same text holds.
+fn check_read(made: Column, expected: List[Option[Text]]) -> Unit:
+    if column_text_form() != 2:
+        assert(column_packed(made))
+    let wanted = column_text_opt("t", expected)
+    assert(column_len(made) == len(expected))
+    assert(column_valid(made) == column_valid(wanted))
+    let a = column_coded(made)
+    let b = column_coded(wanted)
+    var row = 0
+    while row < len(expected):
+        if is_some(expected[row]):
+            assert(column_get_text(a, row) == column_get_text(b, row))
+        set row = row + 1
+
+fn test_readers_give_packed_text_as_they_give_a_dictionary() -> Unit:
+    var lines: List[Text] = ["t,n"]
+    var records: List[Text] = []
+    var expected: List[Option[Text]] = []
+    var row = 0
+    while row < 70000:
+        var text = "é row " + int_to_text(row)
+        var written = text
+        var encoded = "\"" + text + "\""
+        if row % 997 == 0:
+            set text = "a,\"b\" " + int_to_text(row)
+            set written = "\"a,\"\"b\"\" " + int_to_text(row) + "\""
+            set encoded = "\"a,\\\"b\\\" " + int_to_text(row) + "\""
+        if row % 1001 == 5:
+            set written = ""
+            set encoded = "null"
+            set expected = list_push(expected, None)
+        else:
+            set expected = list_push(expected, Some(text))
+        set lines = list_push(lines, written + "," + int_to_text(row))
+        set records = list_push(records, "{\"t\":" + encoded + ",\"n\":" + int_to_text(row) + "}")
+        set row = row + 1
+    let csv = unwrap(frame_read_csv_text(text_join_native(lines, "\n") + "\n", csv_read_options()))
+    check_read(unwrap(frame_column(csv, "t")), expected)
+    let json = unwrap(frame_read_json_text_with(text_join_native(records, "\n") + "\n", json_read_with_lines(json_read_options(), true)))
+    check_read(unwrap(frame_column(json, "t")), expected)
