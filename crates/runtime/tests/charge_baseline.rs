@@ -65,6 +65,48 @@ fn kind_of(reader: XmlReader) -> Text:
         return unwrap(step).kind
     return \"failed\"
 
+fn maybe_int(n: Int) -> Option[Int]:
+    if n % 4 == 0:
+        return None
+    return Some(n * 1000003)
+
+fn maybe_flag(n: Int) -> Option[Bool]:
+    if n % 5 == 0:
+        return None
+    return Some(n % 2 == 0)
+
+fn maybe_float(n: Int) -> Option[Float64]:
+    if n % 7 == 0:
+        return None
+    return Some(int_to_float(n) * 0.5)
+
+fn checked(n: Int) -> Result[Int, Int]:
+    if n % 3 == 0:
+        return Err(0 - n)
+    return Ok(n + 1)
+
+fn checked_unit(n: Int) -> Result[Bool, Bool]:
+    if n % 6 == 0:
+        return Err(n % 4 == 0)
+    return Ok(n % 2 == 1)
+
+fn maybe_text(n: Int) -> Option[Text]:
+    if n % 4 == 1:
+        return None
+    return Some(\"t\" + int_to_text(n))
+
+fn maybe_row(n: Int, line: Text) -> Result[Row, Text]:
+    if n % 5 == 2:
+        return Err(\"bad \" + int_to_text(n))
+    return Ok(row(n, line))
+
+fn twice(n: Int) -> Option[Option[Int]]:
+    if n % 3 == 0:
+        return None
+    if n % 3 == 1:
+        return Some(None)
+    return Some(Some(n))
+
 fn wide(n: Int) -> Text:
     var text = \"{\"
     var i = 0
@@ -189,6 +231,79 @@ const PROGRAMS: &[(&str, &str)] = &[
 ",
     ),
     (
+        "wrapped scalars",
+        "fn main() -> Int:
+    var total = 0
+    var flags = 0
+    var sum = 0.0
+    var kept: List[Option[Int]] = []
+    var results: List[Result[Int, Int]] = []
+    var i = 0
+    while i < 400:
+        let a = maybe_int(i)
+        if is_some(a):
+            set total = total + unwrap(a)
+        let b = maybe_flag(i)
+        if is_some(b):
+            if unwrap(b):
+                set flags = flags + 1
+        let c = maybe_float(i)
+        if is_some(c):
+            set sum = sum + unwrap(c)
+        let d = checked(i)
+        if is_ok(d):
+            set total = total + unwrap(d)
+        if not is_ok(d):
+            set total = total + error(d)
+        let e = checked_unit(i)
+        if not is_ok(e):
+            if error(e):
+                set flags = flags + 10
+        if i % 9 == 0:
+            set kept = list_push(kept, a)
+            set results = list_push(results, d)
+        set i = i + 1
+    print(total)
+    print(flags)
+    print(sum)
+    print(len(kept))
+    print(len(results))
+    return 0
+",
+    ),
+    (
+        "wrapped values",
+        "fn main() -> Int:
+    var total = 0
+    var text = \"\"
+    var kept: List[Option[Text]] = []
+    var rows: List[Result[Row, Text]] = []
+    var i = 0
+    while i < 300:
+        let a = maybe_text(i)
+        if is_some(a):
+            set text = unwrap(a)
+        let r = maybe_row(i, \"{\\\"n\\\": \" + int_to_text(i) + \"}\")
+        if is_ok(r):
+            set total = total + unwrap(r).number
+        if not is_ok(r):
+            set text = error(r)
+        let t = twice(i)
+        if is_some(t):
+            if is_some(unwrap(t)):
+                set total = total + unwrap(unwrap(t))
+        if i % 7 == 0:
+            set kept = list_push(kept, a)
+            set rows = list_push(rows, r)
+        set i = i + 1
+    print(total)
+    print(text)
+    print(len(kept))
+    print(len(rows))
+    return 0
+",
+    ),
+    (
         "duplicate key",
         "fn main() -> Int:
     let parsed = json_parse(\"{\\\"a\\\": 1, \\\"b\\\": 2, \\\"a\\\": 3}\")
@@ -207,7 +322,9 @@ const LEAST: &[(&str, [u64; 3])] = &[
     ("wide objects", [107699, 107699, 107699]),
     ("nested", [40905, 40905, 40905]),
     ("rows", [172244, 172244, 172244]),
-    ("resource handles", [249481, 249481, 249481]),
+    ("resource handles", [251003, 251003, 251003]),
+    ("wrapped scalars", [136614, 136614, 136614]),
+    ("wrapped values", [204412, 204412, 204412]),
     ("duplicate key", [331, 331, 331]),
 ];
 

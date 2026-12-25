@@ -2143,16 +2143,7 @@ impl HostPolicy {
     }
 }
 
-/// Replaces calls to tiny forwarding functions (`Load 0..n; <host operation>; Return`) with
-/// the host operation itself. Instruction indices, jump targets and spans are unchanged and
-/// the stack effect is identical, so the VM and the native backend both see the direct op.
 /// Readers build one of these records per row, so each name is allocated only once.
-fn source_line_record_name() -> guion_model::RecordName {
-    static NAME: std::sync::OnceLock<guion_model::RecordName> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| guion_model::RecordName::immortal("SourceLine"))
-        .clone()
-}
-
 fn csv_column_record_name() -> guion_model::RecordName {
     static NAME: std::sync::OnceLock<guion_model::RecordName> = std::sync::OnceLock::new();
     NAME.get_or_init(|| guion_model::RecordName::immortal("CsvColumn"))
@@ -2536,12 +2527,6 @@ fn parquet_view(column: &ParquetColumnArgs) -> Option<parquet::ColumnView<'_>> {
         data,
         children: children?,
     })
-}
-
-fn csv_row_record_name() -> guion_model::RecordName {
-    static NAME: std::sync::OnceLock<guion_model::RecordName> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| guion_model::RecordName::immortal("CsvRow"))
-        .clone()
 }
 
 fn inline_host_forwarders(artifact: &mut Artifact) {
@@ -4110,7 +4095,7 @@ impl Instance {
                     match self.readers.next_line(handle) {
                         Ok(Some(line)) => push_stack!(Value::ResultOk(Box::new(
                             Value::OptionSome(Box::new(Value::Record(
-                                source_line_record_name(),
+                                self.readers.line_record_name(&self.artifact.records),
                                 Shared::new(vec![
                                     Value::Int(BigInt::from_usize(line.number)),
                                     Value::Text(line.text)
@@ -4137,7 +4122,7 @@ impl Instance {
                                     .all(|field| field.len() <= self.policy.max_text_bytes);
                             let result = Value::ResultOk(Box::new(Value::OptionSome(Box::new(
                                 Value::Record(
-                                    csv_row_record_name(),
+                                    self.readers.row_record_name(&self.artifact.records),
                                     Shared::new(vec![
                                         Value::Int(BigInt::from_usize(row.start_line)),
                                         Value::from_list_items(

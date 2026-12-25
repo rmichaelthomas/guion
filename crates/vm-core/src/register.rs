@@ -91,6 +91,8 @@ enum Kind {
     },
     Length,
     Unwrap,
+    /// `?` on an `Ok`: its value. An `Err` leaves, and the stack interpreter returns it.
+    TryOk,
     GetField {
         record: u32,
         field: u32,
@@ -315,7 +317,7 @@ pub fn inlined_call_counts() -> (u64, u64) {
 }
 
 /// The most instructions a function may have to be translated into its callers.
-const INLINE_MAX_INSTRUCTIONS: usize = 64;
+pub(crate) const INLINE_MAX_INSTRUCTIONS: usize = 64;
 /// The most instructions of callees translated into one function.
 const INLINE_BUDGET: usize = 512;
 /// The most locals a callee may have to be translated into its callers.
@@ -369,6 +371,7 @@ pub fn build_register_programs(artifact: &Artifact) -> RegisterPrograms {
             })
             .collect(),
         programs: artifact.functions.iter().map(|_| OnceLock::new()).collect(),
+        int_maps: OnceLock::new(),
         shared: AtomicBool::new(false),
     }
 }
@@ -381,23 +384,27 @@ pub struct RegisterPrograms {
     /// For each record and field, the definition of the field's type if it is a record.
     field_records: Vec<Vec<u32>>,
     programs: Vec<OnceLock<RegisterProgram>>,
+    /// Whether the artifact uses `Map[Int, T]`, found when the first function is translated.
+    int_maps: OnceLock<bool>,
     /// Set once other threads may run these programs; constants of programs translated
     /// afterwards are shared as they are made.
     shared: AtomicBool,
 }
 
 impl RegisterPrograms {
-    pub(super) fn get(
-        &self,
-        index: usize,
-        functions: &[guion_model::Function],
-    ) -> Option<&RegisterProgram> {
-        let function = functions.get(index)?;
+    pub(super) fn get(&self, index: usize, artifact: &Artifact) -> Option<&RegisterProgram> {
+        let function = artifact.functions.get(index)?;
         self.programs.get(index).map(|program| {
             program.get_or_init(|| {
-                let program =
-                    Translator::new(function, functions, &self.constructors, &self.field_records)
-                        .translate();
+                let typed = !*self.int_maps.get_or_init(|| artifact.uses_int_map());
+                let program = Translator::new(
+                    function,
+                    artifact,
+                    typed,
+                    &self.constructors,
+                    &self.field_records,
+                )
+                .translate();
                 if self.shared.load(Ordering::Acquire) {
                     program.consts.share_across_threads();
                 }
@@ -492,6 +499,11 @@ fn host_operation_spends_no_fuel(op: &Op) -> bool {
             | Op::TimeParseTimestamp
             | Op::TimeFormatUtc
             | Op::TimeFormatUtcDate
+            | Op::Xml(
+                guion_model::XmlFunction::Next
+                    | guion_model::XmlFunction::NextEvent
+                    | guion_model::XmlFunction::Skip
+            )
     )
 }
 
@@ -565,7 +577,14 @@ enum Virtual {
 
 struct Translator<'a> {
     function: &'a guion_model::Function,
+    artifact: &'a Artifact,
     functions: &'a [guion_model::Function],
+    /// Whether the verifier's types are those of the artifact as it is: it has no
+    /// `Map[Int, T]`.
+    typed: bool,
+    /// The function's locals whose every `Load` copies a value that is charged nothing (see
+    /// `locals_copied_without_charge`): such a `Load` is left out of the charges.
+    uncharged: Vec<bool>,
     /// Added to every local of the function: zero, or where an inlined callee's locals begin.
     base: u32,
     /// `Instr::inline` of what is emitted.
@@ -593,10 +612,17 @@ struct Translator<'a> {
 impl<'a> Translator<'a> {
     fn new(
         function: &'a guion_model::Function,
-        functions: &'a [guion_model::Function],
+        artifact: &'a Artifact,
+        typed: bool,
         constructors: &'a [Option<Kind>],
         field_records: &'a [Vec<u32>],
     ) -> Self {
+        let functions = &artifact.functions[..];
+        let uncharged = if typed {
+            crate::verify::locals_copied_without_charge(function, artifact)
+        } else {
+            vec![false; function.local_count]
+        };
         let code = &function.code;
         let mut is_leader = vec![false; code.len() + 1];
         for instruction in code {
@@ -637,7 +663,10 @@ impl<'a> Translator<'a> {
         }
         Self {
             function,
+            artifact,
             functions,
+            typed,
+            uncharged,
             base: 0,
             inline: 0,
             inlines: Vec::new(),
@@ -720,7 +749,8 @@ impl<'a> Translator<'a> {
         let offset = self.code.len() as u32;
         let mut body = Translator::new(
             callee,
-            self.functions,
+            self.artifact,
+            self.typed,
             self.constructors,
             self.field_records,
         );
@@ -837,12 +867,25 @@ impl<'a> Translator<'a> {
         let first = self.stack.len() - self.pending;
         for entry in &self.stack[first..] {
             if let Virtual::Deferred(source) = entry {
-                if keep_consts || !matches!(source, Src::Const(_)) {
+                if keep_consts || self.is_charged(*source) {
                     self.charges.push(*source);
                 }
             }
         }
         (charges_start, self.charges.len() as u32)
+    }
+
+    /// Whether copying `source` can be charged anything. A constant is a scalar or a text,
+    /// and some locals only ever hold values that are copied for nothing.
+    fn is_charged(&self, source: Src) -> bool {
+        match source {
+            Src::Const(_) => false,
+            Src::Local(index) => !index
+                .checked_sub(self.base)
+                .and_then(|slot| self.uncharged.get(slot as usize))
+                .is_some_and(|uncharged| *uncharged),
+            Src::Stack(_) => true,
+        }
     }
 
     fn push_deferred(&mut self, source: Src, ip: usize) {
@@ -1053,8 +1096,8 @@ impl<'a> Translator<'a> {
                 unreachable!("pending entries are always deferred");
             };
             let charges_start = self.charges.len() as u32;
-            // A constant's clone is charged nothing (see `take_pending_charges`).
-            if !matches!(source, Src::Const(_)) {
+            // Some clones are charged nothing (see `is_charged`).
+            if self.is_charged(source) {
                 self.charges.push(source);
             }
             let charges_end = self.charges.len() as u32;
@@ -1356,6 +1399,7 @@ impl<'a> Translator<'a> {
                 0
             }
             Op::Negate => self.emit_value(Kind::Negate, 1, ip),
+            Op::TryResult => self.emit_value(Kind::TryOk, 1, ip),
             Op::Unwrap => match self.follower(ip + 1) {
                 Some(Op::JsonTryInt) => self.emit_chain(Kind::UnwrapJsonInt, 1, ip, 1),
                 Some(Op::JsonTryText) => self.emit_chain(Kind::UnwrapJsonText, 1, ip, 1),
@@ -2450,11 +2494,13 @@ pub(super) fn run_registers<H: VmHost>(
                     drop_operands!();
                     finish_value!(value)
                 }
-                Kind::Unwrap => {
-                    if !matches!(
-                        read!(instruction.a),
-                        Value::ResultOk(_) | Value::OptionSome(_)
-                    ) {
+                Kind::Unwrap | Kind::TryOk => {
+                    let wrapped = match read!(instruction.a) {
+                        Value::ResultOk(_) => true,
+                        Value::OptionSome(_) => instruction.kind == Kind::Unwrap,
+                        _ => false,
+                    };
+                    if !wrapped {
                         exit!();
                     }
                     commit!(0);
@@ -2718,9 +2764,14 @@ pub(super) fn run_registers<H: VmHost>(
                     }
                     let Some(value) = stack.pop() else { exit!() };
                     let charged = budget.allocate(size_of::<Value>());
+                    // What the callee's `Return` checks: a value that holds a record by
+                    // `stored_limit_error`, any other by `value_limit_error`.
+                    let stored = crate::holds_record(&value)
+                        && stored_limit_error(&value, limits, Span::default()).is_none();
                     let wrapped = Value::OptionSome(Box::new(value));
-                    let within_limits =
-                        charged && value_limit_error(&wrapped, limits, Span::default()).is_none();
+                    let within_limits = charged
+                        && (stored
+                            || value_limit_error(&wrapped, limits, Span::default()).is_none());
                     if !within_limits {
                         if charged {
                             budget.refund_allocation(size_of::<Value>());

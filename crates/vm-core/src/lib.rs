@@ -100,6 +100,9 @@ pub mod calendar_host;
 pub mod document_host;
 pub mod html_host;
 mod register;
+
+/// The longest function the register interpreter runs in its caller's frame.
+pub const INLINED_CALL_INSTRUCTIONS: usize = register::INLINE_MAX_INSTRUCTIONS;
 pub mod services;
 pub mod toml_json;
 mod verify;
@@ -1305,7 +1308,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     let registers = shared
         .registers
         .filter(|_| !H::VALUES_ONLY && instruction_fuel.reserve_locally)
-        .and_then(|programs| programs.get(function_index, &artifact.functions))
+        .and_then(|programs| programs.get(function_index, artifact))
         .filter(|program| program.usable_under(limits));
     // The stack interpreter takes at least one instruction after this form hands back.
     let mut stay_on_stack = false;
@@ -6767,6 +6770,24 @@ pub fn cloned_value_allocation_fast(value: &Value) -> usize {
         Value::Json(_) | Value::Map(_) | Value::List(_) | Value::Text(_) => 0,
         // As `cloned_payload_allocation` charges a record.
         Value::Record(name, _) => size_of::<String>().saturating_add(name.len()),
+        // As `cloned_value_allocation` charges one wrapper around a scalar or shared data:
+        // the wrapper.
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner)
+            if matches!(
+                **inner,
+                Value::Int(_)
+                    | Value::Bool(_)
+                    | Value::Float64(_)
+                    | Value::Unit
+                    | Value::OptionNone
+                    | Value::Json(_)
+                    | Value::Map(_)
+                    | Value::List(_)
+                    | Value::Text(_)
+            ) =>
+        {
+            size_of::<Value>()
+        }
         _ => cloned_value_allocation(value),
     }
 }
@@ -7337,11 +7358,40 @@ fn find_record<'a>(
     records
         .iter()
         .find(|record| guion_model::RecordName::ptr_eq(&record.name, name))
-        .or_else(|| {
-            records
-                .iter()
-                .find(|record| record.name.as_str() == name.as_str())
-        })
+        .or_else(|| find_record_by_text(records, name.as_str()))
+}
+
+thread_local! {
+    /// The records [`find_record_by_text`] searched last, by address, and where it found the
+    /// name.
+    static LAST_RECORD_FOUND: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The definition named `name`, for a record the runtime made with a name of its own (an
+/// error, an instant, a row). A loop makes the same kind of record again and again, so the
+/// definition found last is tried before the definitions are searched.
+#[inline(never)]
+fn find_record_by_text<'a>(
+    records: &'a [guion_model::RecordDefinition],
+    name: &str,
+) -> Option<&'a guion_model::RecordDefinition> {
+    let address = records.as_ptr() as usize;
+    let (last_address, last) = LAST_RECORD_FOUND.get();
+    if last_address == address {
+        // The name is compared, so an address that now holds other records only costs the
+        // search below.
+        if let Some(record) = records.get(last) {
+            if record.name.as_str() == name {
+                return Some(record);
+            }
+        }
+    }
+    let found = records
+        .iter()
+        .position(|record| record.name.as_str() == name)?;
+    LAST_RECORD_FOUND.set((address, found));
+    records.get(found)
 }
 
 pub use guion_model::adopt_record_names;
@@ -11132,13 +11182,43 @@ mod tests {
         })
     }
 
+    /// A `Load` is left out of the charges only for a local whose every `Load` gives a value
+    /// that is copied for nothing: the `Int` locals are, the `Option` local is not, and a local
+    /// that is never loaded stays charged.
+    #[test]
+    fn only_locals_of_values_copied_for_nothing_are_left_uncharged() {
+        let mut artifact = Artifact::clone(&register_test_artifact());
+        let ops = vec![
+            Op::Load(0),
+            Op::Store(2),
+            Op::Load(1),
+            Op::IsSome,
+            Op::JumpIfFalse(7),
+            Op::Load(2),
+            Op::Return,
+            Op::Load(0),
+            Op::Return,
+        ];
+        let function = &mut artifact.functions[0];
+        function.parameters = vec![Type::Int, Type::Option(Box::new(Type::Int))];
+        function.code = ops
+            .into_iter()
+            .map(|op| Instruction {
+                op,
+                span: Span::default(),
+            })
+            .collect();
+        let free = verify::locals_copied_without_charge(&artifact.functions[0], &artifact);
+        assert_eq!(free, [true, false, true, false]);
+    }
+
     #[test]
     fn register_form_matches_plain_execution_at_every_instruction_limit() {
         let artifact = register_test_artifact();
         let tables = Arc::new(build_register_programs(&artifact));
         assert!(
             tables
-                .get(0, &artifact.functions)
+                .get(0, &artifact)
                 .unwrap()
                 .covers_instruction_ranges(),
             "the test program must contain register instructions"
@@ -11259,7 +11339,7 @@ mod tests {
         let tables = Arc::new(build_register_programs(&artifact));
         for kind in ["Index", "MapHas", "CallSome", "CallNone"] {
             assert!(
-                tables.get(0, &artifact.functions).unwrap().has_kind(kind),
+                tables.get(0, &artifact).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11437,7 +11517,7 @@ mod tests {
             "ListPush",
         ] {
             assert!(
-                tables.get(0, &artifact.functions).unwrap().has_kind(kind),
+                tables.get(0, &artifact).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11678,7 +11758,7 @@ mod tests {
             records: vec![],
         });
         let tables = Arc::new(build_register_programs(&artifact));
-        let program = tables.get(0, &artifact.functions).unwrap();
+        let program = tables.get(0, &artifact).unwrap();
         for kind in [
             "MapAddLocal { unwrap: false }",
             "MapAddLocal { unwrap: true }",
@@ -12118,7 +12198,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     tables
-                        .get(work, &host.artifact().functions)
+                        .get(work, host.artifact())
                         .is_some_and(|program| program.covers_instruction_ranges()),
                     "the loop in `work` has a register program"
                 );

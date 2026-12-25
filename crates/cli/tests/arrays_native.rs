@@ -228,16 +228,17 @@ fn gathered(data: Bytes, reverse: Bool) -> Int:
 fn main() -> Unit:
     let values = array_f64([2.5, 0.0, 1.5])
     let valid = array_bool_full([3], true)
+    let abcd = bytes_from_text("abcd")
     var i = 0
     var total = 0.0
     var bytes = 0
     while i < 50:
         set total = total + array_get(moments(values), 0) + array_get(rounded(values, 1.0, true), 0)
         set total = total + array_get(extreme(values, valid, true), 2)
-        set bytes = bytes + gathered(bytes_from_text("abcd"), true)
-        if arrow([bytes_from_text("")], array_i64([0])):
-            set bytes = bytes + 1
+        set bytes = bytes + gathered(abcd, true)
         set i = i + 1
+    if arrow([bytes_from_text("")], array_i64([0])):
+        set bytes = bytes + 50
     print(total)
     print(bytes)
 "#,
@@ -313,15 +314,18 @@ fn walked(doc: XmlDocument, nodes: List[Int]) -> Int:
         Err(problem):
             return -1
 
-fn main() -> Unit:
-    let doc = unwrap(xml_parse(bytes_from_text("<r><a id='1'><b>2</b></a><a><c>3</c></a></r>")))
-    let nodes = native_xml_children(doc, xml_root(doc).id)
+fn total_of(doc: XmlDocument, nodes: List[Int]) -> Int:
     var i = 0
     var total = 0
     while i < 50:
         set total = total + walked(doc, nodes)
         set i = i + 1
-    print(total)
+    return total
+
+fn main() -> Unit:
+    let doc = unwrap(xml_parse(bytes_from_text("<r><a id='1'><b>2</b></a><a><c>3</c></a></r>")))
+    let nodes = native_xml_children(doc, xml_root(doc).id)
+    print(total_of(doc, nodes))
 "#,
     );
     let native = native_report(&scratch);

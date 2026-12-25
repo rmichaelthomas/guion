@@ -5771,6 +5771,14 @@
       "operation": "XmlNext"
     },
     {
+      "name": "native_xml_next_event",
+      "parameters": [
+        "XmlReader"
+      ],
+      "result": "Result[Record[XmlEvent], Record[StdError]]",
+      "operation": "XmlNextEvent"
+    },
+    {
       "name": "native_xml_feed",
       "parameters": [
         "XmlReader",

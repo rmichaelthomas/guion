@@ -766,6 +766,7 @@ native_xml_kind(XmlDocument, Int) -> Text
 native_xml_name(XmlDocument, Int) -> List[Text]
 native_xml_new(Text, Text, Text) -> Result[XmlDocument, Record[StdError]]
 native_xml_next(XmlReader) -> Result[List[Text], Record[StdError]]
+native_xml_next_event(XmlReader) -> Result[Record[XmlEvent], Record[StdError]]
 native_xml_parent(XmlDocument, Int) -> Int
 native_xml_parse(Bytes, List[Int]) -> Result[XmlDocument, Record[StdError]]
 native_xml_reader(Bytes, List[Int]) -> Result[XmlReader, Record[StdError]]
@@ -2915,4 +2916,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:47ab29541cd8ba427305a962602a5fd59ed4584afda9655df0b431fb49f84eb6. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:36d1b08dbee882d79d61659cfad27d3d863f51214e150e8f75fafdd7118f1fa9. Validated by `cargo xtask agent-reference --check`. -->

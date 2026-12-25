@@ -413,6 +413,36 @@ impl<K: Ord, V> Members<K, V> {
         }
     }
 
+    /// Where a member with `key` would be added, for [`Members::insert_vacant`]; `None` when
+    /// the key is already a member.
+    pub fn vacancy<Q>(&self, key: &Q) -> Option<usize>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Ord,
+    {
+        match &self.members {
+            Repr::Small(members) => small_position(members, key).err(),
+            Repr::Large(members) => (!members.contains_key(key)).then_some(usize::MAX),
+        }
+    }
+
+    /// Adds a member whose key [`Members::vacancy`] answered `place` for, with no member added
+    /// or removed since: the key is not searched for a second time.
+    pub fn insert_vacant(&mut self, place: usize, key: K, value: V) {
+        if let Repr::Small(members) = &mut self.members {
+            if members.len() < SMALL_MEMBERS && place <= members.len() {
+                debug_assert!(small_position(members, &key) == Err(place));
+                if members.capacity() == 0 {
+                    members.reserve_exact(FIRST_ROOM);
+                }
+                let order = members.len() as u32;
+                members.insert(place, (key, Slot { order, value }));
+                return;
+            }
+        }
+        self.insert(key, value);
+    }
+
     pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,

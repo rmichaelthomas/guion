@@ -212,15 +212,12 @@ fn xml_feed_file(reader: XmlReader) -> Result[Unit, StdError]:
         Err(problem):
             return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
 
-fn xml_event(fields: List[Text]) -> XmlEvent:
-    return XmlEvent(fields[0], XmlName(fields[1], fields[2], fields[3]), xml_attribute_list(fields, 6), fields[4], fields[5] == "1")
-
 pub fn xml_next(reader: XmlReader) -> Result[XmlEvent, StdError]:
-    var fields = native_xml_next(reader)?
-    while fields[0] == "more":
+    var event = native_xml_next_event(reader)?
+    while event.kind == "more":
         let fed = xml_feed_file(reader)?
-        set fields = native_xml_next(reader)?
-    return Ok(xml_event(fields))
+        set event = native_xml_next_event(reader)?
+    return Ok(event)
 
 pub fn xml_skip(reader: XmlReader) -> Result[Unit, StdError]:
     var done = native_xml_skip(reader)?

@@ -1,6 +1,7 @@
 //! A program entered at functions known beforehand is only made into machine code as far as they
 //! reach. What they reach must be machine code wherever it is when the whole program is looked
-//! at: compared here over the packages' tests, the language's examples and small programs.
+//! at, but for the short functions with no loop that only interpreted functions call: compared
+//! here over the packages' tests, the language's examples and small programs.
 
 #![cfg(feature = "jit")]
 
@@ -90,7 +91,24 @@ fn compare(name: &str, artifact: &Artifact, entries: &[&str]) -> usize {
         .filter(|function| reached.contains(function))
         .collect();
     let some = prepared(Some(entries));
-    let mut lost: Vec<_> = whole.difference(&some).collect();
+    // A short function with no loop that only interpreted functions call is left out: the
+    // interpreter runs it in its caller's frame.
+    let short = |function: &&String| {
+        artifact
+            .functions
+            .iter()
+            .find(|known| known.name == **function)
+            .is_some_and(|known| {
+                known.code.len() <= guion_vm_core::INLINED_CALL_INSTRUCTIONS
+                    && !known.code.iter().enumerate().any(|(at, instruction)| {
+                        matches!(instruction.op, Op::Jump(to) | Op::JumpIfFalse(to) if to <= at)
+                    })
+            })
+    };
+    let mut lost: Vec<_> = whole
+        .difference(&some)
+        .filter(|function| !short(function))
+        .collect();
     lost.sort();
     assert!(lost.is_empty(), "{name}: no longer machine code: {lost:?}");
     let beyond: Vec<_> = some.difference(&reached).collect();

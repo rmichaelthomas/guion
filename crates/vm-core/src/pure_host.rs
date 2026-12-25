@@ -125,6 +125,7 @@ pub fn run_pure_instruction(
                 function,
                 operands,
                 xml,
+                &artifact.records,
                 limits,
                 decompress_ceiling,
                 budget.as_ref(),
