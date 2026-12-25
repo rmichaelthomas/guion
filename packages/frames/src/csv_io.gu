@@ -1049,6 +1049,17 @@ fn has_any(text: Text, chars: List[Text]) -> Bool:
             return true
     return false
 
+# Whether the texts of rows `from` up to `to` of a column held as offsets and bytes are all written as they are: `run`,
+# their bytes, holds no character that calls for quotes or an escape, and none is an empty text written as a pair of quotes.
+fn written_as_held(column: Column, from: Int, to: Int, run: Text, special: List[Text], empty_quoted: Bool) -> Result[Bool, StdError]:
+    if has_any(run, special):
+        return Ok(false)
+    if empty_quoted:
+        let part = column_take(column, array_i64_range(from, to, 1))
+        if array_any(array_ne_scalar(column_packed_op(part, 9, [""], [])?.ints, 0)):
+            return Ok(false)
+    return Ok(true)
+
 fn special_chars(o: CsvWriteOptions) -> List[Text]:
     var chars = [o.separator, "\n", "\r"]
     if o.quotechar != "":
@@ -1133,6 +1144,11 @@ fn plan_of(raw: Column, o: CsvWriteOptions, special: List[Text], single: Bool, l
     var stamps: List[Text] = []
     var mode = 9
     let kind = column_kind(raw)
+    # Packed text is written by the runtime from its bytes (mode 7), a piece of the file at a time.
+    if kind == "text" and column_packed(raw) and o.quoting != "all" and o.quoting != "nonnumeric":
+        if legacy_quote_empty:
+            set stamps = ["quote empty"]
+        return Ok(CsvColumnPlan(raw, 7, entries, stamps))
     # A text column of more distinct texts than a piece of the file has rows is written row by row (mode 6): its entries
     # written ahead would be handed over whole with every piece. `stamps` says whether an empty text is quoted.
     if kind == "text" and (column_packed(raw) or len(column_dictionary(raw)) > write_chunk_rows()):
@@ -1206,7 +1222,7 @@ fn plan_cells(plan: CsvColumnPlan, from: Int, to: Int, o: CsvWriteOptions, speci
             set out = list_push(out, na_written)
         else if plan.mode == 1:
             set out = list_push(out, plan.entries[array_get(column.codes, row)])
-        else if plan.mode == 6:
+        else if plan.mode == 6 or plan.mode == 7:
             let text = unwrap(column_get_text(column, row))
             if text == "" and len(plan.stamps) > 0:
                 set out = list_push(out, o.quotechar + o.quotechar)
@@ -1324,6 +1340,12 @@ fn csv_pieces(frame: Frame, o: CsvWriteOptions, legacy: Bool, start: Int, stop: 
                     set columns = list_push(columns, RowsColumn(plan.column, 2, [], ""))
                 else if plan.mode == 3:
                     set columns = list_push(columns, RowsColumn(plan.column, 3, [], ""))
+                else if plan.mode == 7:
+                    let run = column_packed_run(plan.column, row, to)?
+                    if written_as_held(plan.column, row, to, run, special, single or len(plan.stamps) > 0)?:
+                        set columns = list_push(columns, RowsColumn(column_packed_cells(plan.column), 6, [run], ""))
+                    else:
+                        set columns = list_push(columns, RowsColumn(plan.column, 0, plan_cells(plan, row, to, o, special, single, numeric_clash, na_written)?, ""))
                 else if plan.mode == 4:
                     set columns = list_push(columns, RowsColumn(plan.column, 5, ["False", "True"], ""))
                 else if plan.mode == 5:

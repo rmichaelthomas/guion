@@ -2415,6 +2415,8 @@ struct ParquetColumnArgs {
     offsets: Option<Shared<guion_model::ArrayValue>>,
     data: Option<Shared<Vec<u8>>>,
     children: Vec<ParquetColumnArgs>,
+    /// For text given as offsets and bytes: each row's code and the first row of each code.
+    numbered: Option<(Vec<i64>, Vec<usize>)>,
 }
 
 /// The columns of a `List[ParquetColumn]` argument.
@@ -2476,7 +2478,16 @@ fn parquet_column_args(item: &Value, depth: usize) -> Option<ParquetColumnArgs> 
         }
         Some(_) => return None,
     };
+    // Text given as offsets and bytes (no codes) is numbered here, without making a text of
+    // any value.
+    let numbered = match (kind.as_ref(), &offsets, &data) {
+        ("text", Some(offsets), Some(data)) if codes.data.is_empty() => {
+            number_packed_text(offsets, data, valid)?
+        }
+        _ => None,
+    };
     Some(ParquetColumnArgs {
+        numbered,
         name: name.clone(),
         kind: kind.clone(),
         ints: ints.clone(),
@@ -2489,6 +2500,46 @@ fn parquet_column_args(item: &Value, depth: usize) -> Option<ParquetColumnArgs> 
         data,
         children,
     })
+}
+
+/// The codes and first rows of a text column given as offsets and bytes, by first appearance;
+/// `None` when it has no rows, and `Option::None` of the whole column for offsets or bytes
+/// that do not hold text.
+#[allow(clippy::type_complexity)]
+fn number_packed_text(
+    offsets: &guion_model::ArrayValue,
+    data: &[u8],
+    valid: &guion_model::ArrayValue,
+) -> Option<Option<(Vec<i64>, Vec<usize>)>> {
+    use guion_model::ArrayData;
+    let (ArrayData::I64(offsets), ArrayData::Bool(valid)) = (&offsets.data, &valid.data) else {
+        return None;
+    };
+    if offsets.len() < 2 {
+        return Some(None);
+    }
+    let text = std::str::from_utf8(data).ok()?;
+    if offsets.len() != valid.len() + 1 {
+        return None;
+    }
+    let mut seen: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    let mut codes = Vec::with_capacity(valid.len());
+    let mut first = Vec::new();
+    for (row, present) in valid.iter().enumerate() {
+        if !present {
+            codes.push(0);
+            continue;
+        }
+        let from = usize::try_from(offsets[row]).ok()?;
+        let to = usize::try_from(offsets[row + 1]).ok()?;
+        let next = first.len() as i64;
+        let code = *seen.entry(text.get(from..to)?).or_insert(next);
+        if code == next {
+            first.push(row);
+        }
+        codes.push(code);
+    }
+    Some(Some((codes, first)))
 }
 
 /// A write argument as the writer's borrowed view, or `None` for an unknown kind or arrays of
@@ -2523,6 +2574,23 @@ fn parquet_view(column: &ParquetColumnArgs) -> Option<parquet::ColumnView<'_>> {
         None => &[],
     };
     let children: Option<Vec<_>> = column.children.iter().map(parquet_view).collect();
+    let (codes, dictionary, offsets, data): (&[i64], Vec<&str>, &[i64], &[u8]) =
+        match &column.numbered {
+            Some((numbers, first)) => {
+                let text = std::str::from_utf8(data).ok()?;
+                let entries = first
+                    .iter()
+                    .map(|&row| text.get(offsets[row] as usize..offsets[row + 1] as usize))
+                    .collect::<Option<Vec<_>>>()?;
+                (numbers, entries, &[], &[])
+            }
+            None => (
+                codes,
+                column.dictionary.iter().map(|text| text.as_ref()).collect(),
+                offsets,
+                data,
+            ),
+        };
     Some(parquet::ColumnView {
         name: column.name.as_ref(),
         kind,
@@ -2530,7 +2598,7 @@ fn parquet_view(column: &ParquetColumnArgs) -> Option<parquet::ColumnView<'_>> {
         floats,
         flags,
         codes,
-        dictionary: column.dictionary.iter().map(|text| text.as_ref()).collect(),
+        dictionary,
         valid,
         offsets,
         data,

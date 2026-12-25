@@ -1193,6 +1193,9 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
             2 => int_data.len(),
             3 | 4 => float_data.len(),
             5 => flag_data.len(),
+            // text held as offsets and bytes: `ints` is the offsets, and the one entry is the
+            // text of the rows asked for
+            6 => int_data.len().saturating_sub(1),
             _ => return Err(invalid("an unknown render mode", span)),
         };
         let entry_texts = texts_of(&entries[column], span)?;
@@ -1232,6 +1235,7 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
             0 => source.entries[..rows]
                 .iter()
                 .fold(0usize, |sum, text| sum.saturating_add(text.len())),
+            6 => source.entries.iter().map(|t| t.len()).sum(),
             1 | 5 => rows.saturating_mul(source.entries.iter().map(|t| t.len()).max().unwrap_or(0)),
             _ => 0,
         });
@@ -1271,6 +1275,18 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
                 continue;
             }
             match source.mode {
+                6 => {
+                    let base = source.ints[from];
+                    let cell = source.entries.first().and_then(|text| {
+                        let at = usize::try_from(source.ints[row].checked_sub(base)?).ok()?;
+                        let end = usize::try_from(source.ints[row + 1].checked_sub(base)?).ok()?;
+                        text.get(at..end)
+                    });
+                    match cell {
+                        Some(cell) => out.push_str(cell),
+                        None => return Err(invalid("a text's bytes are outside the text given", span)),
+                    }
+                }
                 1 => match usize::try_from(source.codes[row])
                     .ok()
                     .and_then(|code| source.entries.get(code))

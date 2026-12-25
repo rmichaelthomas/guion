@@ -275,3 +275,45 @@ fn test_parquet_gives_packed_text_as_it_gives_a_dictionary() -> Unit:
     if column_text_form() == 0:
         assert(not column_packed(g))
     assert(len(column_dictionary(column_coded(g))) == 100)
+
+# The native rows and the rows written in Guion give the same text for a packed column.
+fn test_csv_rows_of_packed_text_are_quoted_as_each_needs() -> Unit:
+    let texts = ["plain", "with,comma", "with \"quote\"", "two\nlines", "", "é"]
+    var values: List[Option[Text]] = []
+    var expected: List[Text] = ["t,n"]
+    let written = ["plain", "\"with,comma\"", "\"with \"\"quote\"\"\"", "\"two\nlines\"", "", "é"]
+    var row = 0
+    while row < 45000:
+        let at = row % 7
+        if at == 6:
+            set values = list_push(values, None)
+            set expected = list_push(expected, "," + int_to_text(row))
+        else:
+            set values = list_push(values, Some(texts[at]))
+            set expected = list_push(expected, written[at] + "," + int_to_text(row))
+        set row = row + 1
+    let numbers = column_from_i64("n", array_i64_range(0, 45000, 1), array_bool_zeros([0]))
+    let packed = unwrap(column_as_packed(column_text_opt("t", values)))
+    let plain = frame_to_csv_text(unwrap(frame_new([packed, numbers])), csv_write_with_index(csv_write_options(), false))
+    assert(unwrap(plain) == text_join_native(expected, "\n") + "\n")
+
+# An empty text alone on a line is quoted; a missing value is not.
+fn test_csv_rows_of_one_packed_column_quote_an_empty_text() -> Unit:
+    var values: List[Option[Text]] = []
+    var expected: List[Text] = ["t"]
+    var row = 0
+    while row < 30000:
+        if row == 25000:
+            set values = list_push(values, Some(""))
+            set expected = list_push(expected, "\"\"")
+        else if row == 7:
+            set values = list_push(values, None)
+            set expected = list_push(expected, "\"\"")
+        else:
+            set values = list_push(values, Some("v" + int_to_text(row)))
+            set expected = list_push(expected, "v" + int_to_text(row))
+        set row = row + 1
+    let packed = unwrap(column_as_packed(column_text_opt("t", values)))
+    let options = csv_write_with_index(csv_write_options(), false)
+    let plain = frame_to_csv_text(unwrap(frame_new([column_text_opt("t", values)])), options)
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([packed])), options)) == unwrap(plain))

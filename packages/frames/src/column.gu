@@ -264,6 +264,18 @@ pub fn column_numbering(column: Column) -> Array[i64]:
         return unwrap(column_packed_op(column, 18, no_texts(), [])).ints
     return column_codes(column)
 
+# The text of the rows `from` up to `to` of a column held as offsets and bytes, run together.
+pub fn column_packed_run(column: Column, from: Int, to: Int) -> Result[Text, StdError]:
+    match encoding_utf8_decode(bytes_slice(column.data, array_get(column.offsets, from), array_get(column.offsets, to))):
+        Ok(text):
+            return Ok(text)
+        Err(problem):
+            return Err(frame_error(problem.code, problem.message))
+
+# A column held as offsets and bytes with its offsets as its `ints`, as the runtime's row writer takes it.
+pub fn column_packed_cells(column: Column) -> Column:
+    return Column(column.name, column.kind, column.offsets, column.floats, column.flags, column.codes, column.dictionary, column.valid, no_ints(), no_data(), column.children, column.meta)
+
 # The column in dictionary form, whichever form it is in.
 pub fn column_coded(column: Column) -> Column:
     if not column_packed(column):

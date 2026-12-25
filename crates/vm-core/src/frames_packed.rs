@@ -277,7 +277,7 @@ fn reused(op: i64, rows: &Rows<'_>, make: impl FnOnce() -> Vec<i64>) -> Vec<i64>
     let answer = make();
     let size = data.len() + (rows.offsets.len() + rows.present.len() + answer.len()) * 8;
     // A small column costs less to number again than to keep.
-    if rows.len() >= 4096 && size <= KEPT_BYTES {
+    if rows.len() >= SAMPLED_ROWS && size <= KEPT_BYTES {
         let mut kept = KEPT.lock().unwrap_or_else(|held| held.into_inner());
         kept.push(Kept {
             op,
@@ -739,7 +739,7 @@ mod tests {
 
     #[test]
     fn a_kept_answer_is_only_given_for_the_same_column() {
-        let mut texts: Vec<String> = (0..6000).map(|row| format!("t{}", row % 5000)).collect();
+        let mut texts: Vec<String> = (0..70_000).map(|row| format!("t{}", row % 50_000)).collect();
         for round in 0..3 {
             let (data, offsets) = column(&texts);
             let rows = Rows {

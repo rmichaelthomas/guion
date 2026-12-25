@@ -218,7 +218,11 @@ fn parquet_part_of(column: Column) -> ParquetColumn:
     if column.kind == "json":
         return parquet_part_of(column_json_to_text(column))
     if column_packed(column):
-        return parquet_part_of(column_coded(column))
+        # Text as it is held: the writer numbers it.
+        let no_ints = array_i64_zeros([0])
+        let no_texts: List[Text] = []
+        let no_parts: List[ParquetColumn] = []
+        return ParquetColumn(column.name, "text", no_ints, array_to_f64(no_ints), array_ne_scalar(no_ints, 0), no_ints, no_texts, column_valid(column), column.offsets, column.data, no_parts)
     var dictionary = column.dictionary
     if column.kind == "timestamp":
         match map_get(column_meta(column), "tz"):
