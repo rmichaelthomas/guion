@@ -3585,8 +3585,10 @@ fn arw_codec(options: ArrowWriteOptions) -> Result[Int, StdError]:
     return Err(frame_error("E_FRAME_VALUE", "Arrow compression is `uncompressed`, `lz4` or `zstd`, not `" + options.compression + "`"))
 
 # The body of a batch: its buffers each padded to 8 bytes (compressed when asked), and where each is.
+# A record batch body as the pieces that make it, written one after another so that a buffer is not copied into a whole.
 record ArBody:
-    body: Bytes
+    parts: List[Bytes]
+    size: Int
     locations: List[Int]
 
 fn arw_body(bufs: List[Bytes], codec: Int, level: Int) -> Result[ArBody, StdError]:
@@ -3614,7 +3616,8 @@ fn arw_body(bufs: List[Bytes], codec: Int, level: Int) -> Result[ArBody, StdErro
         if pad > 0:
             set pieces = list_push(pieces, fbw_zero_bytes(pad))
         set position = position + len(stored) + pad
-    return Ok(ArBody(ar_checked_join(pieces, "a record batch")?, locations))
+    let size = ar_checked_size(pieces, "a record batch")?
+    return Ok(ArBody(pieces, size, locations))
 
 fn ar_batch_bytes() -> Int:
     let share = docio_limit("allocation_bytes") // 16
@@ -3638,7 +3641,7 @@ fn arw_batch_table(state: ArFbState, rows: Int, nodes: List[Int], locations: Lis
 
 # One message with its body: the bytes to write, and the length of the message part (for a file's footer).
 record ArWritten:
-    bytes: Bytes
+    parts: List[Bytes]
     meta_len: Int
     body_len: Int
 
@@ -3653,12 +3656,19 @@ fn arw_batch_message(rows: Int, nodes: List[Int], bufs: List[Bytes], codec: Int,
         set current = wrapped.state
         set header = wrapped.id
         set kind = 2
-    let message = fbw_wrap(current, kind, header, len(body.body))
-    return Ok(ArWritten(ar_checked_join([message, body.body], "a record batch")?, len(message), len(body.body)))
+    let message = fbw_wrap(current, kind, header, body.size)
+    let parts = list_concat([message], body.parts)
+    let _whole = ar_checked_size(parts, "a record batch")?
+    return Ok(ArWritten(parts, len(message), body.size))
 
 # `bytes_join`, unless the result would be more than a run may hold (a byte value over `max_file_bytes` or most of the allocation
 # limit stops the program): then an `Err` that names the limit.
 fn ar_checked_join(parts: List[Bytes], what: Text) -> Result[Bytes, StdError]:
+    let _size = ar_checked_size(parts, what)?
+    return Ok(bytes_join(parts))
+
+# The bytes of `parts` in all, or the `Err` that says which limit they pass.
+fn ar_checked_size(parts: List[Bytes], what: Text) -> Result[Int, StdError]:
     var total = 0
     for part in parts:
         set total = total + len(part)
@@ -3668,7 +3678,7 @@ fn ar_checked_join(parts: List[Bytes], what: Text) -> Result[Bytes, StdError]:
         return Err(ar_fail(what + " would be " + int_to_text(total) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(file_limit) + "; raise it in guion.toml [runtime])"))
     if total > memory // 3:
         return Err(ar_fail(what + " would be " + int_to_text(total) + " bytes, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
-    return Ok(bytes_join(parts))
+    return Ok(total)
 
 # About how many bytes a column takes in a file (its values, not its text): enough to refuse a frame that cannot be written.
 fn arw_estimate(column: Column) -> Int:
@@ -3766,6 +3776,12 @@ fn ar_put(sink: ArSink, data: Bytes) -> Result[ArSink, StdError]:
         None:
             return Ok(ArSink(sink.file, list_push(sink.parts, data)))
 
+fn ar_put_all(sink: ArSink, parts: List[Bytes]) -> Result[ArSink, StdError]:
+    var current = sink
+    for part in parts:
+        set current = ar_put(current, part)?
+    return Ok(current)
+
 fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool) -> Result[Bytes, StdError]:
     let sink = arw_write_to(frame, options, file, feather, ArSink(None, []))?
     return ar_checked_join(sink.parts, "the file")
@@ -3835,9 +3851,9 @@ fn arw_write_to(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: B
     for values_column in dictionaries:
         let piece = arw_column(values_column, 1)?
         let message = arw_batch_message(column_len(values_column), piece.nodes, piece.bufs, codec, options.level, id)?
-        set sink = ar_put(sink, message.bytes)?
+        set sink = ar_put_all(sink, message.parts)?
         set dictionary_blocks = list_concat(dictionary_blocks, [position, message.meta_len, message.body_len])
-        set position = position + len(message.bytes)
+        set position = position + message.meta_len + message.body_len
         set id = id + 1
     var lo = 0
     var wrote_one = false
@@ -3850,9 +3866,9 @@ fn arw_write_to(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: B
             set pieces = arw_pieces(prepared.columns, lo, hi, false)?
         let joined = arw_join(pieces)
         let message = arw_batch_message(hi - lo, joined.nodes, joined.bufs, codec, options.level, -1)?
-        set sink = ar_put(sink, message.bytes)?
+        set sink = ar_put_all(sink, message.parts)?
         set batch_blocks = list_concat(batch_blocks, [position, message.meta_len, message.body_len])
-        set position = position + len(message.bytes)
+        set position = position + message.meta_len + message.body_len
         set wrote_one = true
         set lo = hi
         if step == 0:
