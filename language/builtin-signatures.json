@@ -6136,6 +6136,40 @@
       "operation": "XlsxSheet"
     },
     {
+      "name": "native_arrow_text",
+      "parameters": [
+        "List[Text]",
+        "Array[i64]",
+        "Array[bool]",
+        "Int"
+      ],
+      "result": "Result[List[Bytes], Record[StdError]]",
+      "operation": "ArrowText"
+    },
+    {
+      "name": "native_html_table",
+      "parameters": [
+        "List[Text]",
+        "List[Text]",
+        "List[Int]",
+        "List[Int]",
+        "List[Int]",
+        "List[Int]",
+        "List[Int]",
+        "List[Text]",
+        "List[Text]",
+        "Int",
+        "Bool",
+        "List[Int]",
+        "Int",
+        "List[Int]",
+        "Bool",
+        "Int"
+      ],
+      "result": "Result[Record[HtmlTableCells], Record[StdError]]",
+      "operation": "HtmlTable"
+    },
+    {
       "name": "native_xml_rows",
       "parameters": [
         "XmlDocument",

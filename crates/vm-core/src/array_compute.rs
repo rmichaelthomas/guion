@@ -2015,6 +2015,62 @@ fn factorize<T: Element>(
     finish(vec![items.len()], out)
 }
 
+/// Folds each row into the slot of its group (`codes` in `0..state.len()`), on several threads
+/// when the codes do not decrease: the rows are cut where the group changes, so a group's rows
+/// are folded by one thread in order and the result is that of one pass, floats included. The
+/// failure reported is the one at the lowest row.
+fn fold_groups<S: Send, E: Send>(
+    codes: &[i64],
+    state: &mut [S],
+    fold: impl Fn(&mut S, usize) -> Result<(), E> + Sync,
+) -> Result<(), E> {
+    let threads = crate::parallel::threads_for_elements(codes.len()).min(state.len());
+    if threads <= 1 || !codes.is_sorted() {
+        for (row, &code) in codes.iter().enumerate() {
+            fold(&mut state[code as usize], row)?;
+        }
+        return Ok(());
+    }
+    let mut parts = Vec::with_capacity(threads * 4);
+    let (mut row, mut group, mut rest) = (0usize, 0usize, state);
+    let step = codes.len().div_ceil(threads * 4).max(1);
+    while row < codes.len() {
+        let mut end = (row + step).min(codes.len());
+        while end < codes.len() && codes[end] == codes[end - 1] {
+            end += 1;
+        }
+        let upto = codes
+            .get(end)
+            .map_or(group + rest.len(), |&code| code as usize);
+        let (slots, after) = rest.split_at_mut(upto - group);
+        parts.push(std::sync::Mutex::new(Some((row..end, group, slots))));
+        (row, group, rest) = (end, upto, after);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed: std::sync::Mutex<Option<(usize, E)>> = std::sync::Mutex::new(None);
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(part) = parts.get(at) else { return };
+        let taken = part.lock().unwrap_or_else(|held| held.into_inner()).take();
+        let Some((rows, base, slots)) = taken else {
+            return;
+        };
+        for row in rows {
+            if let Err(error) = fold(&mut slots[codes[row] as usize - base], row) {
+                let mut held = failed.lock().unwrap_or_else(|held| held.into_inner());
+                if held.as_ref().is_none_or(|(known, _)| row < *known) {
+                    *held = Some((row, error));
+                }
+                break;
+            }
+        }
+    });
+    match failed.into_inner().unwrap_or_else(|held| held.into_inner()) {
+        Some((_, error)) => Err(error),
+        None => Ok(()),
+    }
+}
+
 fn by_code(
     function: ArrayFunction,
     args: &[Value],
@@ -2037,8 +2093,13 @@ fn by_code(
         return finish(vec![groups], out);
     }
     let mut out = vec![0i64; groups];
-    for code in codes {
-        out[*code as usize] += 1;
+    let counted = fold_groups::<i64, std::convert::Infallible>(codes, &mut out, |count, _| {
+        *count += 1;
+        Ok(())
+    });
+    match counted {
+        Ok(()) => {}
+        Err(never) => match never {},
     }
     finish(vec![groups], out)
 }
@@ -2083,12 +2144,12 @@ fn reduce_by<T: Numeric>(
         SumBy => {
             charge(array_bytes(T::TYPE, 1, groups))?;
             let mut out = vec![T::zero(); groups];
-            for (row, (item, code)) in items.iter().zip(codes).enumerate() {
-                let slot = &mut out[*code as usize];
+            fold_groups(codes, &mut out, |slot: &mut T, row| {
                 *slot = slot
-                    .add(*item)
+                    .add(items[row])
                     .map_err(|code| element_error(code, name, T::TYPE, row))?;
-            }
+                Ok::<(), ArrayError>(())
+            })?;
             finish(vec![groups], out)
         }
         MinBy | MaxBy => {
@@ -2113,16 +2174,24 @@ fn reduce_by<T: Numeric>(
         }
         _ => {
             charge(array_bytes(ElementType::F64, 1, groups).saturating_add(groups * 16))?;
-            let mut sums = vec![0.0f64; groups];
-            let mut counts = vec![0u64; groups];
-            for (item, code) in items.iter().zip(codes) {
-                sums[*code as usize] += item.to_f64();
-                counts[*code as usize] += 1;
+            let mut totals = vec![(0.0f64, 0u64); groups];
+            let summed = fold_groups::<_, std::convert::Infallible>(
+                codes,
+                &mut totals,
+                |(sum, count), row| {
+                    *sum += items[row].to_f64();
+                    *count += 1;
+                    Ok(())
+                },
+            );
+            match summed {
+                Ok(()) => {}
+                Err(never) => match never {},
             }
-            let seen: Vec<bool> = counts.iter().map(|count| *count > 0).collect();
+            let seen: Vec<bool> = totals.iter().map(|(_, count)| *count > 0).collect();
             empty_group(&seen)?;
             let mut out = Vec::with_capacity(groups);
-            for (group, (sum, count)) in sums.iter().zip(&counts).enumerate() {
+            for (group, (sum, count)) in totals.iter().enumerate() {
                 let mean = sum / *count as f64;
                 if !mean.is_finite() {
                     return error(NONFINITE, format!("{name} is not finite at group {group}"));
@@ -3977,6 +4046,44 @@ mod rolling_tests {
                 assert_eq!(out[n + row], f64::from(u8::from(best.is_some())));
                 assert_eq!(out[row], best.unwrap_or(0.0));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fold_groups_tests {
+    use super::fold_groups;
+
+    /// The slots are those of one pass, and the failure the one at the lowest row, whatever the
+    /// number of threads.
+    #[test]
+    fn threads_do_not_change_the_groups() {
+        let codes: Vec<i64> = (0..300_000)
+            .map(|row| (row / 7 + row / 1000 * 3) as i64)
+            .collect();
+        let groups = *codes.last().unwrap() as usize + 5;
+        let items: Vec<f64> = (0..codes.len())
+            .map(|row| 1.0 / (row as f64 + 1.0))
+            .collect();
+        let run = |threads: usize, fail_from: usize| {
+            crate::parallel::with_forced_threads(threads, || {
+                let mut sums = vec![0.0f64; groups];
+                let done = fold_groups(&codes, &mut sums, |sum, row| {
+                    if row >= fail_from && row % 3 == 0 {
+                        return Err(row);
+                    }
+                    *sum += items[row];
+                    Ok(())
+                });
+                (
+                    done,
+                    sums.iter().map(|sum| sum.to_bits()).collect::<Vec<_>>(),
+                )
+            })
+        };
+        assert_eq!(run(1, usize::MAX), run(6, usize::MAX));
+        for fail_from in [0, 5, 100_000, 299_999] {
+            assert_eq!(run(1, fail_from).0, run(6, fail_from).0, "{fail_from}");
         }
     }
 }

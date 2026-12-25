@@ -38,21 +38,6 @@ import "source.gu"
 import "scalar.gu"
 import "docio.gu"
 
-# A parsed page as parallel lists indexed by node number (node 0 is the document). `tag` is the lower
-# case element name, `#text` for text; `first`, `last`, `next` and `parent` link the children of a node
-# (-1 for none); a node's attributes are `attr_name[start .. start + count]`.
-record HtmlTree:
-    tag: List[Text]
-    text: List[Text]
-    parent: List[Int]
-    first: List[Int]
-    last: List[Int]
-    next: List[Int]
-    attr_start: List[Int]
-    attr_count: List[Int]
-    attr_name: List[Text]
-    attr_value: List[Text]
-
 fn html_format_failure(message: Text) -> StdError:
     return StdError("E_FRAME_FORMAT", "html: " + message, "", 0, 0)
 
@@ -66,10 +51,10 @@ fn html_max_cells() -> Int:
 
 # Parses a page natively (`native_html_parse` is a tokenizer and tree builder in one pass). A page with more nodes
 # than the collection limit, or that needs more memory than the allocation limit allows, is an `Err`.
-fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
+fn html_parse(data: Bytes) -> Result[HtmlNodes, StdError]:
     match native_html_parse(data):
         Ok(nodes):
-            return Ok(HtmlTree(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.last, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value))
+            return Ok(nodes)
         Err(problem):
             return Err(html_format_failure(problem.message))
 
@@ -88,7 +73,7 @@ fn min_int(a: Int, b: Int) -> Int:
 # Reading tables from the tree
 # ---------------------------------------------------------------------------------------------
 
-fn attr_of(tree: HtmlTree, node: Int, name: Text) -> Option[Text]:
+fn attr_of(tree: HtmlNodes, node: Int, name: Text) -> Option[Text]:
     let start = tree.attr_start[node]
     let count = tree.attr_count[node]
     var at = 0
@@ -98,7 +83,7 @@ fn attr_of(tree: HtmlTree, node: Int, name: Text) -> Option[Text]:
         set at = at + 1
     return None
 
-fn style_hides(tree: HtmlTree, node: Int) -> Bool:
+fn style_hides(tree: HtmlNodes, node: Int) -> Bool:
     if tree.attr_count[node] == 0:
         return false
     match attr_of(tree, node, "style"):
@@ -172,7 +157,7 @@ record RawRows:
     foot: List[HtmlRow]
 
 # The text under `node` and the first `href` of an `a` under it, leaving out hidden parts.
-fn cell_content(tree: HtmlTree, node: Int, displayed_only: Bool) -> HCell:
+fn cell_content(tree: HtmlNodes, node: Int, displayed_only: Bool) -> HCell:
     # The common cell holds one text node.
     let only = tree.first[node]
     if only >= 0 and tree.next[only] < 0 and tree.tag[only] == "#text":
@@ -226,7 +211,7 @@ fn text_matches(shown: Text, pattern: Text) -> Result[Bool, StdError]:
         Err(problem):
             return Err(StdError("E_FRAME_VALUE", "match is not a regular expression: " + problem.message, "", 0, 0))
 
-fn any_text_matches(tree: HtmlTree, node: Int, pattern: Text, displayed_only: Bool) -> Result[Bool, StdError]:
+fn any_text_matches(tree: HtmlNodes, node: Int, pattern: Text, displayed_only: Bool) -> Result[Bool, StdError]:
     var at = tree.first[node]
     var below = 0
     # The text of an element is the blank text between its tags that the tree does not keep as nodes (`.` does not
@@ -253,7 +238,7 @@ fn any_text_matches(tree: HtmlTree, node: Int, pattern: Text, displayed_only: Bo
                 set at = tree.next[at]
     return Ok(false)
 
-fn row_of(tree: HtmlTree, tr: Int, displayed_only: Bool) -> HtmlRow:
+fn row_of(tree: HtmlNodes, tr: Int, displayed_only: Bool) -> HtmlRow:
     var cells: List[HCell] = []
     var all_th = true
     var child = tree.first[tr]
@@ -266,7 +251,7 @@ fn row_of(tree: HtmlTree, tr: Int, displayed_only: Bool) -> HtmlRow:
         set child = tree.next[child]
     return HtmlRow(cells, all_th)
 
-fn span_of(tree: HtmlTree, node: Int, name: Text) -> Int:
+fn span_of(tree: HtmlNodes, node: Int, name: Text) -> Int:
     if tree.attr_count[node] == 0:
         return 1
     match attr_of(tree, node, name):
@@ -283,7 +268,7 @@ fn span_of(tree: HtmlTree, node: Int, name: Text) -> Int:
                 Err(problem):
                     return 1
 
-fn has_direct_cells(tree: HtmlTree, node: Int) -> Bool:
+fn has_direct_cells(tree: HtmlNodes, node: Int) -> Bool:
     var child = tree.first[node]
     while child >= 0:
         if tree.tag[child] == "td" or tree.tag[child] == "th":
@@ -292,7 +277,7 @@ fn has_direct_cells(tree: HtmlTree, node: Int) -> Bool:
     return false
 
 # The rows of one table in the three sections.
-fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
+fn table_rows(tree: HtmlNodes, table: Int, displayed_only: Bool) -> RawRows:
     var head_ids: List[Int] = []
     var theads: List[Int] = []
     var body_ids: List[Int] = []
@@ -552,7 +537,11 @@ fn unnamed_name(at: Int, level: Int, levels: Int) -> Text:
         return "Unnamed: " + int_to_text(at) + "_level_" + int_to_text(level)
     return "Unnamed: " + int_to_text(at)
 
-fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[Frame], StdError]:
+# The cells of one table, read in Guion: what `native_html_table` gives, kept as its reference. A table with no
+# rows or columns has a width of 0. The header rows are padded to the width; a header row the table does not have
+# leaves all three header lists empty.
+fn table_cells_in_guion(tree: HtmlNodes, node: Int, options: HtmlReadOptions) -> Result[HtmlTableCells, StdError]:
+    let table = expand_table(table_rows(tree, node, options.displayed_only))?
     var rows: List[List[HCell]] = []
     var header = options.header
     var head_rows = len(table.head)
@@ -583,13 +572,13 @@ fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[
             set at = at + 1
         set rows = kept
     if len(rows) == 0:
-        return Ok(None)
+        return Ok(HtmlTableCells([], 0, 0, [], [], [], [], [], [], []))
     var width = 0
     for row in rows:
         if len(row) > width:
             set width = len(row)
     if width == 0:
-        return Ok(None)
+        return Ok(HtmlTableCells([], 0, 0, [], [], [], [], [], [], []))
     if width == 1:
         # pandas' text parser drops a line with one blank field, so a one-column table loses its blank rows before the
         # header is picked (and a table of nothing else is no table).
@@ -598,43 +587,39 @@ fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[
             if len(row) > 0 and row[0].text != "":
                 set present = list_push(present, row)
         if len(present) == 0:
-            return Ok(None)
+            return Ok(HtmlTableCells([], 0, 0, [], [], [], [], [], [], []))
         set rows = present
-    var names: List[Text] = []
-    var header_links: Map[Text, Text] = {}
+    var header_texts: List[List[Text]] = []
+    var header_links: List[List[Text]] = []
+    var header_flags: List[List[Bool]] = []
     var first_data = 0
-    if len(header) == 0:
-        var at = 0
-        while at < width:
-            set names = list_push(names, int_to_text(at))
-            set at = at + 1
-    else:
+    var in_range = true
+    for h in header:
+        if h < 0 or h >= len(rows):
+            set in_range = false
+    if in_range and len(header) > 0:
         var last_header = 0
         for h in header:
-            if h < 0 or h >= len(rows):
-                return Err(StdError("E_FRAME_VALUE", "header row " + int_to_text(h) + " is not in the table", "", 0, 0))
             if h > last_header:
                 set last_header = h
         set first_data = last_header + 1
-        var column = 0
-        while column < width:
-            var parts: List[Text] = []
-            var level = 0
-            for h in header:
-                let row = padded(rows[h], width)
-                var shown = row[column].text
-                if len(shown) == 0:
-                    set shown = unnamed_name(column, level, len(header))
-                set parts = list_push(parts, shown)
-                if (options.extract_links == "header" or options.extract_links == "all") and row[column].has_link and len(header) == 1:
-                    set header_links = map_set(header_links, "header_link:" + shown, row[column].link)
-                set level = level + 1
-            set names = list_push(names, text_join_native(parts, "_"))
-            set column = column + 1
-        set names = docio_dedupe_names(names)
+        for h in header:
+            let row = padded(rows[h], width)
+            var shown: List[Text] = []
+            var hrefs: List[Text] = []
+            var flags: List[Bool] = []
+            var column = 0
+            while column < width:
+                set shown = list_push(shown, row[column].text)
+                set hrefs = list_push(hrefs, row[column].link)
+                set flags = list_push(flags, row[column].has_link)
+                set column = column + 1
+            set header_texts = list_push(header_texts, shown)
+            set header_links = list_push(header_links, hrefs)
+            set header_flags = list_push(header_flags, flags)
+    let want_links = options.extract_links == "body" or options.extract_links == "all" or options.extract_links == "footer"
     # The columns are cut from the rows one at a time so each column's list is built in place; a row shorter than the
     # table is missing the cells at its right.
-    let want_links = options.extract_links == "body" or options.extract_links == "all" or options.extract_links == "footer"
     var texts: List[List[Text]] = []
     var links: List[List[Text]] = []
     var has_links: List[List[Bool]] = []
@@ -660,7 +645,45 @@ fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[
         set links = list_push(links, hrefs_here)
         set has_links = list_push(has_links, flags_here)
         set column = column + 1
-    if first_data >= len(rows) and len(header) > 0:
+    return Ok(HtmlTableCells([], len(rows), width, header, header_texts, header_links, header_flags, texts, links, has_links))
+
+# The frame of a table's cells.
+fn table_frame(table: HtmlTableCells, options: HtmlReadOptions) -> Result[Option[Frame], StdError]:
+    if table.rows == 0 or table.width == 0:
+        return Ok(None)
+    let width = table.width
+    let header = table.header
+    let want_links = options.extract_links == "body" or options.extract_links == "all" or options.extract_links == "footer"
+    var names: List[Text] = []
+    var header_links: Map[Text, Text] = {}
+    if len(header) == 0:
+        var at = 0
+        while at < width:
+            set names = list_push(names, int_to_text(at))
+            set at = at + 1
+    else:
+        for h in header:
+            if h < 0 or h >= table.rows:
+                return Err(StdError("E_FRAME_VALUE", "header row " + int_to_text(h) + " is not in the table", "", 0, 0))
+        var column = 0
+        while column < width:
+            var parts: List[Text] = []
+            var level = 0
+            for h in header:
+                var shown = table.header_texts[level][column]
+                if len(shown) == 0:
+                    set shown = unnamed_name(column, level, len(header))
+                set parts = list_push(parts, shown)
+                if (options.extract_links == "header" or options.extract_links == "all") and table.header_flags[level][column] and len(header) == 1:
+                    set header_links = map_set(header_links, "header_link:" + shown, table.header_links[level][column])
+                set level = level + 1
+            set names = list_push(names, text_join_native(parts, "_"))
+            set column = column + 1
+        set names = docio_dedupe_names(names)
+    let texts = table.texts
+    let links = table.links
+    let has_links = table.has_links
+    if len(texts[0]) == 0 and len(header) > 0:
         # A header and no data: the frame has the columns and no rows.
         var empty: List[Column] = []
         for name in names:
@@ -691,33 +714,47 @@ fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[
         set frame = frame_with_index(frame, options.index_col)?
     return Ok(Some(frame))
 
-fn tables_of(tree: HtmlTree, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+# The cells of one table (`native_html_table`); a `node` below 0 gives the page's `table` elements.
+fn table_cells(tree: HtmlNodes, node: Int, options: HtmlReadOptions) -> Result[HtmlTableCells, StdError]:
+    let want_links = options.extract_links == "body" or options.extract_links == "all" or options.extract_links == "footer"
+    return native_html_table(tree.tag, tree.text, tree.parent, tree.first, tree.next, tree.attr_start, tree.attr_count, tree.attr_name, tree.attr_value, node, options.displayed_only, options.header, options.skiprows, options.skip_rows, want_links, html_max_cells())
+
+fn cells_of(tree: HtmlNodes, node: Int, options: HtmlReadOptions, native: Bool) -> Result[HtmlTableCells, StdError]:
+    if native:
+        return table_cells(tree, node, options)
+    return table_cells_in_guion(tree, node, options)
+
+fn tables_of(tree: HtmlNodes, options: HtmlReadOptions, native: Bool) -> Result[List[Frame], StdError]:
     var frames: List[Frame] = []
     var found_any = false
-    var node = 1
-    while node < len(tree.tag):
-        if tree.tag[node] == "table":
-            var keep = true
-            if options.displayed_only and style_hides(tree, node):
-                set keep = false
-            for key in options.attrs:
-                match attr_of(tree, node, key):
-                    Some(value):
-                        if value != unwrap(map_get(options.attrs, key)):
-                            set keep = false
-                    None:
+    var nodes: List[Int] = []
+    if native:
+        set nodes = table_cells(tree, 0 - 1, options)?.tables
+    else:
+        var at = 1
+        while at < len(tree.tag):
+            if tree.tag[at] == "table":
+                set nodes = list_push(nodes, at)
+            set at = at + 1
+    for node in nodes:
+        var keep = true
+        if options.displayed_only and style_hides(tree, node):
+            set keep = false
+        for key in options.attrs:
+            match attr_of(tree, node, key):
+                Some(value):
+                    if value != unwrap(map_get(options.attrs, key)):
                         set keep = false
-            if keep:
-                if any_text_matches(tree, node, options.match_text, false)?:
-                    set found_any = true
-                    let raw = table_rows(tree, node, options.displayed_only)
-                    let expanded = expand_table(raw)?
-                    match table_frame(expanded, options)?:
-                        Some(frame):
-                            set frames = list_push(frames, frame)
-                        None:
-                            let nothing = 0
-        set node = node + 1
+                None:
+                    set keep = false
+        if keep:
+            if any_text_matches(tree, node, options.match_text, false)?:
+                set found_any = true
+                match table_frame(cells_of(tree, node, options, native)?, options)?:
+                    Some(frame):
+                        set frames = list_push(frames, frame)
+                    None:
+                        let nothing = 0
     if not found_any:
         return Err(StdError("E_FRAME_PARSE", "No tables found matching pattern " + options.match_text, "", 0, 0))
     return Ok(frames)
@@ -748,7 +785,7 @@ fn html_declared_encoding(data: Bytes) -> Text:
             return ""
     return ""
 
-fn html_from_bytes(data: Bytes, options: HtmlReadOptions, path: Text) -> Result[List[Frame], StdError]:
+fn html_from_bytes(data: Bytes, options: HtmlReadOptions, path: Text, native: Bool) -> Result[List[Frame], StdError]:
     var label = options.encoding
     let given = text_lower(options.encoding)
     if given == "utf-8" or given == "utf8" or given == "":
@@ -771,7 +808,7 @@ fn html_from_bytes(data: Bytes, options: HtmlReadOptions, path: Text) -> Result[
     if not plain:
         set source = bytes_from_text(source_decode(data, label, options.encoding_errors, path)?)
     let tree = html_parse(source)?
-    return tables_of(tree, options)
+    return tables_of(tree, options, native)
 
 # The tables of the HTML file (or `http(s)://` address) at `path`, one frame each, in page order.
 pub fn frames_read_html(path: Text) -> Result[List[Frame], StdError]:
@@ -779,8 +816,12 @@ pub fn frames_read_html(path: Text) -> Result[List[Frame], StdError]:
 
 pub fn frames_read_html_with(path: Text, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
     let data = source_read_bytes(path, options.compression)?
-    return html_from_bytes(data, options, path)
+    return html_from_bytes(data, options, path, true)
 
 # The tables of HTML held in memory.
 pub fn frames_read_html_text(text: Text, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
-    return html_from_bytes(bytes_from_text(text), options, "<text>")
+    return html_from_bytes(bytes_from_text(text), options, "<text>", true)
+
+# `frames_read_html_text` with the tables read in Guion rather than by `native_html_table`, which tests compare.
+pub fn frames_read_html_reference(text: Text, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+    return html_from_bytes(bytes_from_text(text), options, "<text>", false)

@@ -105,6 +105,65 @@ fn extremes(items: &[f64], first: f64) -> (f64, f64) {
     (earliest(low), earliest(high))
 }
 
+/// The ranges a pairwise sum of `len` items splits into `depth` halvings down (fewer where a
+/// half is down to a single block).
+fn halves(start: usize, len: usize, depth: u32, out: &mut Vec<std::ops::Range<usize>>) {
+    if depth == 0 || len <= 128 {
+        out.push(start..start + len);
+        return;
+    }
+    let middle = len / 2;
+    halves(start, middle, depth - 1, out);
+    halves(start + middle, len - middle, depth - 1, out);
+}
+
+/// Adds the results for the ranges `halves` gave, in the order of the halvings.
+fn join_halves<R>(
+    parts: &mut impl Iterator<Item = R>,
+    len: usize,
+    depth: u32,
+    add: &impl Fn(R, R) -> R,
+) -> Option<R> {
+    if depth == 0 || len <= 128 {
+        return parts.next();
+    }
+    let middle = len / 2;
+    let left = join_halves(parts, middle, depth - 1, add)?;
+    let right = join_halves(parts, len - middle, depth - 1, add)?;
+    Some(add(left, right))
+}
+
+/// `sum(items)` for a pairwise `sum`, on several threads: each takes whole subtrees of the
+/// pairwise halving, and their results are added as the halving would, so the bits are those of
+/// one thread.
+fn tree_sum<R: Send + Sync>(
+    items: &[f64],
+    threads: usize,
+    sum: impl Fn(&[f64]) -> R + Sync,
+    add: impl Fn(R, R) -> R,
+) -> R {
+    if threads <= 1 {
+        return sum(items);
+    }
+    let depth = (threads * 4).next_power_of_two().trailing_zeros();
+    let mut ranges = Vec::new();
+    halves(0, items.len(), depth, &mut ranges);
+    let slots: Vec<std::sync::OnceLock<R>> = ranges.iter().map(|_| Default::default()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(range) = ranges.get(at) else { return };
+        let _ = slots[at].set(sum(&items[range.clone()]));
+    });
+    let mut parts = slots
+        .into_iter()
+        .filter_map(std::sync::OnceLock::into_inner);
+    match join_halves(&mut parts, items.len(), depth, &add) {
+        Some(total) => total,
+        None => sum(items),
+    }
+}
+
 /// `Moments`: mean, the sums of the second to fourth powers of the deviations, minimum, maximum.
 pub(crate) fn moments(
     operands: &[Value],
@@ -114,9 +173,17 @@ pub(crate) fn moments(
     let items = floats(&operands[0], span)?;
     let mut out = vec![0.0; 6];
     if let Some(first) = items.first() {
-        let mean = crate::array_compute::pairwise_sum(items) / items.len() as f64;
+        let threads = crate::parallel::threads_for_elements(items.len());
+        let add = |a: f64, b: f64| a + b;
+        let total = tree_sum(items, threads, crate::array_compute::pairwise_sum, add);
+        let mean = total / items.len() as f64;
         out[0] = mean;
-        out[1..4].copy_from_slice(&power_sums(items, mean));
+        out[1..4].copy_from_slice(&tree_sum(
+            items,
+            threads,
+            |part| power_sums(part, mean),
+            |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+        ));
         let (low, high) = extremes(items, *first);
         out[4] = low;
         out[5] = high;
@@ -239,6 +306,40 @@ mod extreme_tests {
                     (expected.0.to_bits(), expected.1.to_bits()),
                     "{items:?}"
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tree_sum_tests {
+    use super::{power_sums, tree_sum};
+
+    /// The sums have the bits one thread gives, whatever the number of threads and the length.
+    #[test]
+    fn threads_do_not_change_the_sums() {
+        for len in [1usize, 130, 1_001, 65_537, 300_001] {
+            let items: Vec<f64> = (0..len).map(|row| (row as f64 + 0.5).sin() * 1e3).collect();
+            for threads in [2, 3, 8, 13] {
+                let sum = |threads| {
+                    tree_sum(
+                        &items,
+                        threads,
+                        crate::array_compute::pairwise_sum,
+                        |a, b| a + b,
+                    )
+                };
+                assert_eq!(sum(1).to_bits(), sum(threads).to_bits(), "{len} {threads}");
+                let powers = |threads| {
+                    tree_sum(
+                        &items,
+                        threads,
+                        |part| power_sums(part, 0.25),
+                        |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+                    )
+                    .map(f64::to_bits)
+                };
+                assert_eq!(powers(1), powers(threads), "{len} {threads}");
             }
         }
     }

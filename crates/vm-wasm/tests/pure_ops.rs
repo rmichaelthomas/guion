@@ -1755,6 +1755,52 @@ fn main() -> Int:
     );
 }
 
+/// The native table walk of `read_html` (format 118) is pure, so the browser VM answers as native does.
+#[test]
+fn browser_html_table_cells_match_native() {
+    agree(
+        "frames-html-table",
+        r##"import "std:types"
+import "std:text"
+
+fn transcript() -> Text:
+    let nodes = unwrap(native_html_parse(bytes_from_text("<table><tr><th>a</th></tr><tr><td colspan='2'><a href='u'> x </a></td></tr></table>")))
+    let none: List[Int] = []
+    let tables = unwrap(native_html_table(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value, -1, true, none, 0, none, false, 100))
+    let found = unwrap(native_html_table(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value, tables.tables[0], true, none, 0, none, true, 100))
+    var out = int_to_text(found.rows) + "x" + int_to_text(found.width)
+    for column in found.texts:
+        set out = out + "|" + text_join(column, ",")
+    for column in found.links:
+        set out = out + "|" + text_join(column, ",")
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["2x2|x|x|u|u"],
+    );
+}
+
+/// The offsets and bytes of an Arrow text column (format 118) are pure, so the browser VM answers
+/// as native does.
+#[test]
+fn browser_arrow_text_matches_native() {
+    agree(
+        "frames-arrow-text",
+        r##"fn transcript() -> Text:
+    let parts = unwrap(native_arrow_text(["ab", "é"], array_i64([1, 0, 1]), array_bool([true, true, false]), 2147483647))
+    return int_to_text(len(parts[0])) + "," + int_to_text(len(parts[1])) + "," + text_from_bytes_lossy(parts[1])
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["16,4,éab"],
+    );
+}
+
 /// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
 /// the browser VM answers as native does.
 #[test]

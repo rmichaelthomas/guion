@@ -2207,11 +2207,23 @@ const PARALLEL_DECODE_MIN_ROWS: usize = 1 << 16;
 enum Asked {
     Charge(usize, std::sync::mpsc::Sender<bool>),
     Release(usize),
+    /// The thread has nothing more to ask.
+    Done,
+}
+
+/// Says `Done` when a decoding thread ends, however it ends.
+struct Finished(std::sync::mpsc::Sender<Asked>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        let _ = self.0.send(Asked::Done);
+    }
 }
 
 /// Decodes `jobs` (a builder and the chunks of its column, one for each row group) on up to
-/// `threads` threads, each with its own handle on the file; `false` when any of them failed,
-/// with what they had charged given back. The calling thread makes every charge for them.
+/// `threads` threads of the pool, sharing the open file; `false` when any of them failed, with
+/// what they had charged given back, or when the pool had no thread to give. The calling thread
+/// makes every charge for them.
 fn decode_in_parallel(
     file: &File,
     len: u64,
@@ -2226,50 +2238,46 @@ fn decode_in_parallel(
     let queue = Mutex::new(jobs.into_iter());
     let (asks, asked) = mpsc::channel::<Asked>();
     let mut charged = 0usize;
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            let asks = asks.clone();
-            let (failed, queue) = (&failed, &queue);
-            scope.spawn(move || {
-                let (reply, answer) = mpsc::channel();
-                let mut charge = |bytes: usize| {
-                    asks.send(Asked::Charge(bytes, reply.clone())).is_ok()
-                        && answer.recv().unwrap_or(false)
-                };
-                let mut release = |bytes: usize| {
-                    let _ = asks.send(Asked::Release(bytes));
-                };
-                // No read-ahead: the threads are already busy, one with each column.
-                let mut try_charge = |_: usize| false;
-                let cancelled = || failed.load(Ordering::Relaxed);
-                let mut meter = Meter {
-                    charge: &mut charge,
-                    release: &mut release,
-                    try_charge: &mut try_charge,
-                    workers: 1,
-                    cancelled: &cancelled,
-                    decompress_limit,
-                };
-                loop {
-                    let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
-                    let Some((builder, chunks)) = next else {
-                        return;
-                    };
-                    for chunk in &chunks {
-                        // Positioned reads, so that the threads can share one open file.
-                        let mut source = Source::Shared { file, len };
-                        if failed.load(Ordering::Relaxed)
-                            || read_chunk(&mut source, chunk, builder, &mut meter, &mut None)
-                                .is_err()
-                        {
-                            failed.store(true, Ordering::Relaxed);
-                            return;
-                        }
-                    }
+    let asks = Mutex::new(asks);
+    let decode = || {
+        let asks = asks.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let _finished = Finished(asks.clone());
+        let (reply, answer) = mpsc::channel();
+        let mut charge = |bytes: usize| {
+            asks.send(Asked::Charge(bytes, reply.clone())).is_ok() && answer.recv().unwrap_or(false)
+        };
+        let mut release = |bytes: usize| {
+            let _ = asks.send(Asked::Release(bytes));
+        };
+        // No read-ahead: the threads are already busy, one with each column.
+        let mut try_charge = |_: usize| false;
+        let cancelled = || failed.load(Ordering::Relaxed);
+        let mut meter = Meter {
+            charge: &mut charge,
+            release: &mut release,
+            try_charge: &mut try_charge,
+            workers: 1,
+            cancelled: &cancelled,
+            decompress_limit,
+        };
+        loop {
+            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some((builder, chunks)) = next else {
+                return;
+            };
+            for chunk in &chunks {
+                // Positioned reads, so that the threads can share one open file.
+                let mut source = Source::Shared { file, len };
+                if failed.load(Ordering::Relaxed)
+                    || read_chunk(&mut source, chunk, builder, &mut meter, &mut None).is_err()
+                {
+                    failed.store(true, Ordering::Relaxed);
+                    return;
                 }
-            });
+            }
         }
-        drop(asks);
+    };
+    let ran = guion_vm_core::run_beside_pool(threads, &decode, |mut working| {
         for ask in &asked {
             match ask {
                 Asked::Charge(bytes, reply) => {
@@ -2283,10 +2291,16 @@ fn decode_in_parallel(
                     charged = charged.saturating_sub(bytes);
                     meter.give(bytes);
                 }
+                Asked::Done => {
+                    working -= 1;
+                    if working == 0 {
+                        return;
+                    }
+                }
             }
         }
     });
-    let failed = failed.into_inner();
+    let failed = failed.into_inner() || !ran;
     if failed {
         meter.give(charged);
     }

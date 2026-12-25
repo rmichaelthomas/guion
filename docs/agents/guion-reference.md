@@ -429,6 +429,7 @@ native_archive_zip_pack_method(List[Text], List[Bytes], List[Int], List[Int], Li
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
 native_arrow_column(List[Bytes], Array[i64], Int, Int) -> Record[ColumnParts]
+native_arrow_text(List[Text], Array[i64], Array[bool], Int) -> Result[List[Bytes], Record[StdError]]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -563,6 +564,7 @@ native_html_inner_text(Text, Text, Bool, Bool, Text, Text) -> Result[Text, Recor
 native_html_parse(Bytes) -> Result[Record[HtmlNodes], Record[StdError]]
 native_html_read(Bytes, Text, Bool, List[Int]) -> Result[Record[HtmlDocument], Record[StdError]]
 native_html_sanitize(Text, List[Text], List[Text], List[Text], Bool, Bool, Bool) -> Result[Record[HtmlSanitized], Record[StdError]]
+native_html_table(List[Text], List[Text], List[Int], List[Int], List[Int], List[Int], List[Int], List[Text], List[Text], Int, Bool, List[Int], Int, List[Int], Bool, Int) -> Result[Record[HtmlTableCells], Record[StdError]]
 native_image_encode(List[Record[ImageFrame]], Text, List[Int]) -> Result[Bytes, Record[StdError]]
 native_image_metadata(Bytes) -> Result[Record[ImageMetadata], Record[StdError]]
 native_image_probe(Bytes) -> Result[Record[ImageInfo], Record[StdError]]
@@ -2910,4 +2912,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:0c68dd839714cbcfc6a41e166bf1ec866b356c20b5e5bc9599bc6acfae40ef1e. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:c34d9675a1941b0afcf1ccd67296ef556e7d8fde7da99ea1713d2d2e861675cb. Validated by `cargo xtask agent-reference --check`. -->

@@ -63,6 +63,22 @@ pub record XlsxCells:
     values: Array[f64]
     strings: List[Text]
 
+# The cells of one table of a parsed HTML page (`native_html_table`): how many rows and columns it has once the spans
+# are copied out and the rows to skip are gone, the header rows' numbers, their texts and links padded to the width, and
+# the texts (and, when links are asked for, the links) of the data rows column by column. `tables` lists the `table`
+# elements when those were asked for.
+pub record HtmlTableCells:
+    tables: List[Int]
+    rows: Int
+    width: Int
+    header: List[Int]
+    header_texts: List[List[Text]]
+    header_links: List[List[Text]]
+    header_flags: List[List[Bool]]
+    texts: List[List[Text]]
+    links: List[List[Text]]
+    has_links: List[List[Bool]]
+
 # The rows of an XML document as the frames package's `read_xml` lists them (`native_xml_rows`): how many row elements
 # there are, the column names in the order they first appear and, for each, the cell text of every row ("" for none).
 pub record XmlRows:
