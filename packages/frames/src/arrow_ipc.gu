@@ -3784,7 +3784,10 @@ fn arw_estimate(column: Column) -> Int:
         for entry in column_dictionary(column):
             set lengths = list_push(lengths, len(entry))
         let used = array_take(array_i64(lengths), array_clip(column_codes(column), 0, len(lengths) - 1))
-        set text_bytes = array_sum(array_where(column_valid(column), used, array_i64_full([column_len(column)], 0)))
+        if column_missing(column) == 0:
+            set text_bytes = array_sum(used)
+        else:
+            set text_bytes = array_sum(array_where(column_valid(column), used, array_i64_full([column_len(column)], 0)))
     return width * column_len(column) + text_bytes
 
 fn arw_schema_message(fields: List[ArField], keys: List[Text], values: List[Text]) -> Bytes:
