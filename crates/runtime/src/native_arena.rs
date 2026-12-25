@@ -6460,7 +6460,8 @@ impl NativeListArena {
                 }
                 return self.store_value(Value::Text(text.into()));
             }
-            Op::Frames(function) => {
+            // `XmlRows` reads a document of the instance: it goes to the host with the XML operations.
+            Op::Frames(function) if *function != guion_model::FramesFunction::XmlRows => {
                 let function = *function;
                 if !native_backend::native_frames_function(function)
                     || arguments.len() != function.arity()
@@ -6520,12 +6521,17 @@ impl NativeListArena {
                 }
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.
+                // The ceiling on what a part may unpack to, as the interpreter gives it.
+                let instance = unsafe { &*runtime.instance };
+                let ceiling = runtime
+                    .budget
+                    .decompress_ceiling(instance.policy.decompress_limit_bytes as u64);
                 let tally = runtime.budget.begin_tally();
                 let outcome = guion_vm_core::frames_host::run_frames(
                     function,
                     operands,
                     &runtime.limits,
-                    0,
+                    ceiling,
                     runtime.budget.as_ref(),
                     instruction.span,
                 );
@@ -6583,7 +6589,8 @@ impl NativeListArena {
                 }
                 Value::Record(definition.name.clone(), Shared::new(values))
             }
-            Op::Xml(_)
+            Op::Frames(guion_model::FramesFunction::XmlRows)
+            | Op::Xml(_)
             | Op::Charset(_)
             | Op::JsonTryGetText
             | Op::JsonTryGetInt

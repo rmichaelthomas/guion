@@ -70,6 +70,7 @@ mod frames_orc;
 mod frames_sas;
 mod frames_text;
 mod frames_xlsx;
+mod frames_xml;
 pub use frames_text::pickle_texts_in;
 pub mod lz4;
 pub mod lz4_frame;

@@ -2242,6 +2242,7 @@ mod tests {
             FramesFunction::RoundEven,
             FramesFunction::RunningExtreme,
             FramesFunction::ArrowColumn,
+            FramesFunction::XmlRows,
         ] {
             assert_gated(Op::Frames(function), 118);
             assert_eq!(FramesFunction::from_code(function.code()), Some(function));
@@ -7475,6 +7476,12 @@ pub enum FramesFunction {
     /// float64, 2 bool, 3 utf8, 4 large utf8; `limit` is the most one buffer may unpack to. `ok` is
     /// false for anything wrong or over a limit. Pure.
     ArrowColumn,
+    /// `(document: XmlDocument, nodes: List[Int], attrs_only: Bool, elems_only: Bool,
+    /// names_given: Bool, max_cells: Int)` -> `Result[XmlRows, StdError]` (format 118): the names and
+    /// cell texts of the row elements of a parsed document, as the frames package's `read_xml` lists
+    /// them; nodes that are not elements are passed over. More cells than `max_cells` is an `Err`.
+    /// Pure.
+    XmlRows,
 }
 
 impl FramesFunction {
@@ -7542,12 +7549,13 @@ impl FramesFunction {
             | FramesFunction::ArrowColumn
             | FramesFunction::RunningExtreme
             | FramesFunction::RoundEven
-            | FramesFunction::Moments => Self::XLSX_FIRST_FORMAT,
+            | FramesFunction::Moments
+            | FramesFunction::XmlRows => Self::XLSX_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 62] = [
+    pub const ALL: [FramesFunction; 63] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7610,6 +7618,7 @@ impl FramesFunction {
         FramesFunction::RoundEven,
         FramesFunction::RunningExtreme,
         FramesFunction::ArrowColumn,
+        FramesFunction::XmlRows,
     ];
 
     pub fn code(self) -> u8 {
@@ -7681,6 +7690,7 @@ impl FramesFunction {
             FramesFunction::XlsxSheet => "XlsxSheet",
             FramesFunction::XlsxSharedStrings => "XlsxSharedStrings",
             FramesFunction::ArrowColumn => "ArrowColumn",
+            FramesFunction::XmlRows => "XmlRows",
             FramesFunction::RunningExtreme => "RunningExtreme",
             FramesFunction::RoundEven => "RoundEven",
             FramesFunction::Moments => "Moments",
@@ -7750,6 +7760,7 @@ impl FramesFunction {
                 | FramesFunction::RunningExtreme
                 | FramesFunction::RoundEven
                 | FramesFunction::Moments
+                | FramesFunction::XmlRows
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -7848,6 +7859,14 @@ impl FramesFunction {
                 Type::Int,
             ],
             FramesFunction::RuntimeLimit => vec![Type::Text],
+            FramesFunction::XmlRows => vec![
+                Type::NativeResource("XmlDocument".into()),
+                Type::List(Box::new(Type::Int)),
+                Type::Bool,
+                Type::Bool,
+                Type::Bool,
+                Type::Int,
+            ],
             FramesFunction::BytesGather => vec![
                 Type::Bytes,
                 Type::Int,
@@ -8017,6 +8036,10 @@ impl FramesFunction {
             FramesFunction::RoundEven => Type::Array(ElementType::F64),
             FramesFunction::RunningExtreme => Type::Array(ElementType::F64),
             FramesFunction::ArrowColumn => Type::Record("ColumnParts".into()),
+            FramesFunction::XmlRows => Type::Result(
+                Box::new(Type::Record("XmlRows".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
             FramesFunction::RuntimeLimit => Type::Int,
             FramesFunction::BytesGather => Type::Result(
                 Box::new(Type::Bytes),

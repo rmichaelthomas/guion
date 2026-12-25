@@ -245,6 +245,25 @@ fn event_fields(event: guion_xml::Event) -> Vec<String> {
     fields
 }
 
+/// `native_xml_rows`: the row walk of `read_xml` over a document of this instance.
+pub(crate) fn run_xml_rows(
+    operands: &[Value],
+    registry: &XmlRegistry,
+    vm: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let id = resource(&operands[0], "XmlDocument", registry.owner, span)?;
+    let Some(document) = registry.documents.get(&id) else {
+        return Err(RuntimeError::new(
+            "E_RESOURCE_CLOSED",
+            "the XmlDocument is closed",
+            span,
+        ));
+    };
+    crate::frames_xml::xml_rows(document, operands, vm, budget, span)
+}
+
 /// Runs one `Op::Xml` function over its operands (in push order).
 pub fn run_xml(
     function: XmlFunction,

@@ -428,6 +428,7 @@ native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text
 native_archive_zip_pack_method(List[Text], List[Bytes], List[Int], List[Int], List[Text], Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
+native_arrow_column(List[Bytes], Array[i64], Int, Int) -> Record[ColumnParts]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -597,6 +598,7 @@ native_math_sin(Float64) -> Float64
 native_math_sinh(Float64) -> Float64
 native_math_tan(Float64) -> Float64
 native_math_tanh(Float64) -> Float64
+native_moments(Array[f64]) -> Array[f64]
 native_net_close(Int) -> Result[Unit, List[Text]]
 native_net_local_port(Int) -> Result[Int, List[Text]]
 native_net_peer_address(Int) -> Result[Text, List[Text]]
@@ -670,7 +672,9 @@ native_regex_split(Text, Text) -> Result[List[Text], Text]
 native_regex_split_limit(Text, Int, Text, Int) -> Result[List[Text], Record[StdError]]
 native_regex_sub(Text, Int, Text, Text, Int) -> Result[Text, Record[StdError]]
 native_render_rows(List[Array[i64]], List[Array[f64]], List[Array[bool]], List[List[Text]], List[Text]) -> Text
+native_round_even(Array[f64], Float64, Bool) -> Array[f64]
 native_rtf_text(Bytes) -> Record[RtfText]
+native_running_extreme(Array[f64], Array[bool], Bool) -> Array[f64]
 native_runtime_limit(Text) -> Int
 native_sas_expand(Bytes, Array[i64], Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
 native_sas_pages(Bytes, Int, Int, Int, Int, Int, Int) -> Result[Array[i64], Record[StdError]]
@@ -766,6 +770,7 @@ native_xml_remove(XmlDocument, Int) -> Result[Unit, Record[StdError]]
 native_xml_remove_attribute(XmlDocument, Int, Text, Text) -> Result[Bool, Record[StdError]]
 native_xml_render(XmlDocument) -> Bytes
 native_xml_root(XmlDocument) -> Int
+native_xml_rows(XmlDocument, List[Int], Bool, Bool, Bool, Int) -> Result[Record[XmlRows], Record[StdError]]
 native_xml_set_attribute(XmlDocument, Int, Text, Text, Text, Text) -> Result[Unit, Record[StdError]]
 native_xml_set_text(XmlDocument, Int, Text) -> Result[Unit, Record[StdError]]
 native_xml_skip(XmlReader) -> Result[Bool, Record[StdError]]
@@ -2893,4 +2898,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:b22837c27e7552f855a2b9b9c1146b64f23894f944944280bafe5188902da341. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:9f19a7aa704474717b95a437ca84d48d6bf56e4c97c7ea952a9460bcf4530f3c. Validated by `cargo xtask agent-reference --check`. -->

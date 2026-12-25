@@ -145,6 +145,20 @@ pub fn run_pure_instruction(
                 instruction.span,
             )?);
         }
+        Op::Frames(guion_model::FramesFunction::XmlRows) => {
+            let mut operands = Vec::with_capacity(6);
+            for _ in 0..6 {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::xml_host::run_xml_rows(
+                &operands,
+                xml,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
         Op::Frames(function) if !function.needs_host() => {
             let mut operands = Vec::with_capacity(function.arity());
             for _ in 0..function.arity() {

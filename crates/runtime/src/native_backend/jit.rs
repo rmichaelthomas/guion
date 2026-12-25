@@ -6790,18 +6790,19 @@ impl NativeBackend {
                         }
                         // A list of machine code's own goes to a host operation by its type,
                         // so the runtime can read it as the interpreter's value.
-                        let list_tags: Vec<Option<i64>> =
-                            if matches!(instruction.op, Op::Xml(_) | Op::Charset(_)) {
-                                input_types[argument_start..]
-                                    .iter()
-                                    .map(|ty| {
-                                        matches!(ty, Type::List(_))
-                                            .then(|| native_list_bridge_tag(ty))
-                                    })
-                                    .collect()
-                            } else {
-                                Vec::new()
-                            };
+                        let list_tags: Vec<Option<i64>> = if matches!(
+                            instruction.op,
+                            Op::Xml(_) | Op::Charset(_) | Op::Frames(_)
+                        ) {
+                            input_types[argument_start..]
+                                .iter()
+                                .map(|ty| {
+                                    matches!(ty, Type::List(_)).then(|| native_list_bridge_tag(ty))
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let result = emit_native_direct_operation_call_with_argument_tag_overrides(
                             &mut builder,
                             ptr,
