@@ -1285,47 +1285,47 @@ Speed (Apple M1 Pro, release build, median of five calls in one process; 40,000 
 
 | Lane | Guion | pandas | pandas time / Guion time |
 | --- | --- | --- | --- |
-| `.xls` read | 126 ms | 498 ms | 4.0 |
-| `.xlsb` read | 126 ms | 953 ms | 7.6 |
-| `.sas7bdat` raw | 25 ms | 23 ms | 0.90 |
-| `.sas7bdat` RLE | 39 ms | 62 ms | 1.59 |
-| `.sas7bdat` RDC | 43 ms | 81 ms | 1.87 |
+| `.xls` read | 125 ms | 450 ms | 3.6 |
+| `.xlsb` read | 124 ms | 894 ms | 7.2 |
+| `.sas7bdat` raw | 25 ms | 22 ms | 0.87 |
+| `.sas7bdat` RLE | 38 ms | 57 ms | 1.49 |
+| `.sas7bdat` RDC | 42 ms | 72 ms | 1.72 |
 
-Every lane but the uncompressed SAS read (25 ms against 23) is faster than pandas. Measured 2026-12-24 on the fourth round of speed work, Apple M1 Pro with other work running (load average 4 to 11).
+Every lane but the uncompressed SAS read (25 ms against 22) is faster than pandas. Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7).
 
 ### A column of distinct texts (1,000,000 rows, release build, median of five, milliseconds)
 
-A frame of `id`, a `name` column of 1,000,000 distinct 20-byte texts, a `group` column of 1,000 values and `x`. "Before" is the same build without the offsets and bytes form (`evaluation/development/frames/bench_text_forms.py`; pandas 3.1.2 with PyArrow, its default string dtype). Measured 2026-12-25 on one Apple M1 Pro with other work running (load average 7 to 49); read the figures as rough.
+A frame of `id`, a `name` column of 1,000,000 distinct 20-byte texts, a `group` column of 1,000 values and `x`. "Before" is the same build without the offsets and bytes form (`evaluation/development/frames/bench_text_forms.py`; pandas 3.1.1 with PyArrow, its default string dtype). "Before" was measured 2026-12-25 on one Apple M1 Pro with other work running (load average 7 to 49); read the figures as rough.
 
 | lane | before | frames | pandas |
 |---|---|---|---|
-| read CSV | 216 | 232 | 11 |
-| read Feather (LZ4) / uncompressed / stream | 84 / 85 / 171 | 24 / 23 / 44 | 21 / 11 / 10 |
-| write Feather (LZ4) / stream | 1,651 / 96 | 105 to 221 / 19 | 52 / 6 |
-| write CSV | over 120,000 | 2,567 | 1,088 |
-| replace / slice / upper | 42 / 34 / 599 | 16 / 5 / 12 | 32 / 16 / 41 |
-| len / contains / starts with / `==` | 8 / 131 / 206 / 106 | 4 / 4 / 4 / 3 | 6 / 40 / 6 / 1 |
-| split | stopped: list over the item limit | 56 | 219 |
-| sort by the text | over 300,000 | 191 | 343 |
-| group by the text | 12 | 81 | 84 |
-| join on the text (100,000 keys) | 544 | 101 | 112 |
+| read CSV | 216 | 39 | 12 |
+| read Feather (LZ4) / uncompressed / stream | 84 / 85 / 171 | 25 / 23 / 41 | 19 / 9 / 9 |
+| write Feather (LZ4) / stream | 1,651 / 96 | 108 / 18 | 58 / 6 |
+| write CSV | over 120,000 | 718 | 1,125 |
+| replace / slice / upper | 42 / 34 / 599 | 16 / 5 / 13 | 32 / 16 / 40 |
+| len / contains / starts with / `==` | 8 / 131 / 206 / 106 | 4 / 4 / 4 / 3 | 5 / 39 / 6 / 1 |
+| split | stopped: list over the item limit | 59 | 207 |
+| sort by the text | over 300,000 | 32 | 351 |
+| group by the text | 12 | 13 | 91 |
+| join on the text (100,000 keys) | 544 | 26 | 115 |
 | filter rows | 117 | 5 | 6 |
 
-Grouping by the column is slower than before: a dictionary column carried its codes from the read, and this form numbers its texts when it is grouped. Reading CSV, JSON lines and Parquet still builds the dictionary first and packs it after. SAS string columns that repeat are looked at twice, which adds 3 to 4 ms to a 25 to 41 ms read.
+The pandas figures and the "frames" column were measured again on the sixth round (load average 4 to 6). Readers of CSV, JSON lines and Parquet put a column of mostly distinct texts into offsets and bytes as they read it; the numbering a group, join or sort needs is made from the bytes, in parallel, and kept for the next one. CSV and Parquet are written from the bytes. Reading CSV and reading and writing Arrow are still slower than pandas. The HDF5 and ORC writers cost the same from either form (about 2.9 and 2.7 seconds for this frame, against pandas' 0.22 and 0.08), so their cost is in the writers themselves.
 
 ### Speed of the document readers and writers (release build, median of three, milliseconds)
 
-A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benchmark table as SQLite and Parquet (Apple M1 Pro, pandas 3.1.1 with openpyxl, lxml, `sqlite3` and pyarrow; the two programs run in turn and the outputs are checked against each other; `evaluation/development/frames/bench_docio.py`). The `[runtime]` limits are raised as described above. Measured 2026-12-24 on the fourth round of speed work, Apple M1 Pro with other work running (load average 4 to 6).
+A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benchmark table as SQLite and Parquet (Apple M1 Pro, pandas 3.1.1 with openpyxl, lxml, `sqlite3` and pyarrow; the two programs run in turn and the outputs are checked against each other; `evaluation/development/frames/bench_docio.py`). The `[runtime]` limits are raised as described above. Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 6 to 9).
 
 | Lane | Guion | pandas | Guion / pandas |
 |---|---|---|---|
-| xlsx read | 768 | 3,901 | 0.20 |
-| xlsx write | 1,546 | 6,007 | 0.26 |
-| SQL read, 1,000,000 rows | 228 | 840 | 0.27 |
-| SQL write, 1,000,000 rows | 396 | 902 | 0.44 |
-| XML read (`read_xml`) | 564 | 1,972 | 0.29 |
-| HTML read (`read_html`) | 613 | 3,402 | 0.18 |
-| Parquet read with a filter | 23 | 15.1 | 1.5 |
+| xlsx read | 708 | 3,783 | 0.19 |
+| xlsx write | 1,514 | 5,692 | 0.27 |
+| SQL read, 1,000,000 rows | 234 | 760 | 0.31 |
+| SQL write, 1,000,000 rows | 404 | 812 | 0.50 |
+| XML read (`read_xml`) | 500 | 1,650 | 0.30 |
+| HTML read (`read_html`) | 582 | 3,296 | 0.18 |
+| Parquet read with a filter | 23 | 18.8 | 1.2 |
 
 Text cells are read as typed columns by one native function (`native_text_parse_column`) that applies the delimited-file reader's rules, so a CSV file and the cells of an HTML table, an XML document or the clipboard agree on which texts are missing, how numbers and booleans are written and which kind a column has; the older reading in Guion (`cells_column_in_guion`) is kept for the rules the native one does not take (a fixed kind, extra boolean texts, dates), and `tests_cells_native.gu` compares the two over random columns. HTML pages are parsed by a native tokenizer and tree builder (`native_html_parse`); An xlsx sheet and its shared strings are scanned natively (`native_xlsx_sheet`, `native_xlsx_shared_strings`) into a dense grid that becomes columns with array kernels; the readings in Guion are kept, and `tests_xlsx_native.gu` compares the two over random and damaged parts.
 
@@ -1359,15 +1359,15 @@ Speed of Arrow and Feather (`bench_arrow.py`, 1,000,000 rows of an integer, a te
 
 | lane | frames | pandas (`read_feather`, `to_feather`) | frames / pandas | pyarrow (table functions) | frames / pyarrow |
 |---|---|---|---|---|---|
-| `read_feather` | 21 | 10 | 2.1 | 8 | 2.6 |
-| `read_feather_zstd` | 21 | 14 | 1.5 | 12 | 1.8 |
-| `read_feather_none` | 17 | 8 | 2.1 | 5 | 3.4 |
+| `read_feather` | 21 | 11 | 1.9 | 8 | 2.6 |
+| `read_feather_zstd` | 24 | 17 | 1.4 | 14 | 1.7 |
+| `read_feather_none` | 17 | 7 | 2.4 | 5 | 3.4 |
 | `read_ipc_stream` | 16 | 4 | 4.0 | 1 | 16.0 |
-| `write_feather` | 53 | 27 | 2.0 | 26 | 2.0 |
-| `write_feather_none` | 29 | 11 | 2.6 | 9 | 3.2 |
-| `write_ipc_stream` | 31 | 13 | 2.4 | 9 | 3.4 |
+| `write_feather` | 78 | 32 | 2.4 | 27 | 2.9 |
+| `write_feather_none` | 31 | 18 | 1.7 | 10 | 3.1 |
+| `write_ipc_stream` | 31 | 16 | 1.9 | 12 | 2.6 |
 
-Measured 2026-12-24 on the fourth round of speed work, Apple M1 Pro with other work running (load average 4 to 9). The reads are 1.5 to 4 times pandas and the writes 2.0 to 2.6 times. A column of plain values (int64, float64, bool, utf8 and timestamps) is built from every batch at once by `native_arrow_column`, on several threads. Most of what is left of a read is building that column: a text column that repeats is turned into a dictionary of distinct values, where pandas and pyarrow keep the offsets and bytes of the file (a column of mostly distinct texts is kept as offsets and bytes too; see the next table). The copy of each batch body is about 1 ms of a 15 ms stream read. `frames` does not map files: a file cut short by another program while it is mapped faults the process, and a damaged or changing file is an error here, never a fault. A text column's offsets and bytes are made by `native_arrow_text`; `lz4` packs its blocks on several threads. The durable write (a temporary file, a full flush of the disk, `F_FULLFSYNC` on macOS, and a rename) is part of each write to a path; pandas does not flush.
+Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7). The reads are 1.4 to 4 times pandas and the writes 1.7 to 2.4 times. A column of plain values (int64, float64, bool, utf8 and timestamps) is built from every batch at once by `native_arrow_column`, on several threads. Most of what is left of a read is building that column: a text column that repeats is turned into a dictionary of distinct values, where pandas and pyarrow keep the offsets and bytes of the file (a column of mostly distinct texts is kept as offsets and bytes too; see the next table). The copy of each batch body is about 1 ms of a 15 ms stream read. `frames` does not map files: a file cut short by another program while it is mapped faults the process, and a damaged or changing file is an error here, never a fault. A text column's offsets and bytes are made by `native_arrow_text`; `lz4` packs its blocks on several threads. The durable write (a temporary file, a full flush of the disk, `F_FULLFSYNC` on macOS, and a rename) is part of each write to a path; pandas does not flush.
 
 ### Stata (`stata.gu`)
 
@@ -1408,11 +1408,11 @@ Tests: `tests_spss.gu` (generated by `evaluation/development/frames/expected_sps
 
 | lane | frames | pandas | frames / pandas |
 |---|---|---|---|
-| `read_sav_plain` | 61 | 945 | 0.06 |
-| `read_sav_bytecode` | 545 | 488 | 1.12 |
-| `read_zsav` | 620 | 541 | 1.15 |
+| `read_sav_plain` | 29 | 983 | 0.03 |
+| `read_sav_bytecode` | 492 | 538 | 0.91 |
+| `read_zsav` | 574 | 593 | 0.97 |
 
-The uncompressed read is 15 times faster than pandas and the two compressed reads are about 1.15 times its time (measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19)); the checksums of each lane agree.
+The uncompressed read is 34 times faster than pandas and the two compressed reads are a little under its time (measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7)); the checksums of each lane agree.
 
 ## ORC files (`orc.gu`, `orc_writer.gu`)
 
@@ -1460,15 +1460,15 @@ Reads and writes Apache ORC, as `pandas.read_orc` and `DataFrame.to_orc` do (the
 
 | lane | frames | pandas | frames / pandas |
 |---|---|---|---|
-| `read_orc` (zlib) | 103 | 112 | 0.92 |
+| `read_orc` (zlib) | 96 | 110 | 0.87 |
 | `read_orc_filtered` (zlib, 1% of the rows by an id range) | 16 | 110 | 0.15 |
-| `read_orc_zstd` | 70 | 50 | 1.40 |
-| `read_orc_none` | 46 | 32 | 1.44 |
-| `write_orc` (zlib) | 514 | 417 | 1.23 |
-| `write_orc_zstd` | 198 | 142 | 1.39 |
-| `write_orc_none` | 105 | 89 | 1.18 |
+| `read_orc_zstd` | 59 | 49 | 1.20 |
+| `read_orc_none` | 36 | 32 | 1.12 |
+| `write_orc` (zlib) | 468 | 408 | 1.15 |
+| `write_orc_zstd` | 101 | 99 | 1.02 |
+| `write_orc_none` | 66 | 70 | 0.94 |
 
-The filtered lane reads the rows with an id from 400,000 to 409,999 of the zlib file (pyarrow's row groups of 10,000 rows: one group holds them, so the other 99 are never decoded); `read_orc` has no filters, so the pandas side reads the whole file and masks it. A whole read is as fast as pandas' on the zlib file and 1.4 times its time on the others, and the writes are 1.2 to 1.4 times (measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19)).
+The filtered lane reads the rows with an id from 400,000 to 409,999 of the zlib file (pyarrow's row groups of 10,000 rows: one group holds them, so the other 99 are never decoded); `read_orc` has no filters, so the pandas side reads the whole file and masks it. A whole read takes 0.87 of pandas' time on the zlib file and 1.1 to 1.2 times its time on the others, and the writes are 0.94 to 1.15 times. Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7).
 ## HDF5 files (`hdf5_base.gu`, `hdf5_filters.gu`, `hdf5.gu`, `hdf5_columns.gu`, `hdf_pickle.gu`, `hdf_pandas.gu`, `hdf5_write.gu`, `hdf_pandas_write.gu`, `hdf_store.gu`)
 
 Reads and writes HDF5 files in the layout pandas' `read_hdf`, `to_hdf` and `HDFStore` use (PyTables underneath), and reads any HDF5 dataset. The HDF5 file format (superblocks 0 to 3, both object header versions, every group and chunk index kind, the datatypes below, the filters below) and the pandas layout are Guion's own code; the pickles pandas keeps in attributes and in the `fixed` format are read by a decoder that runs nothing and resolves only the short list of names pandas uses (anything else is an `Err` naming it).
@@ -1487,17 +1487,17 @@ Differences from pandas. A series has the column name `0` when it has no name (p
 
 Tests. `tests_hdf5.gu` (8, the file layer on h5py files of both libver settings, every chunk index kind and datatype), `tests_hdf5_pandas.gu` (54: the pandas fixed and table layouts and every filter, the expected values from pandas 3.1.1 and PyTables 3.11.1), `tests_hdf5_select.gu` (77: `where`, `columns`, `start`, `stop`, chunks, and what pandas refuses), `tests_hdf5_where.gu` (183: generated pandas answers for `where` over every dtype, with missing cells, text and datetimes), `tests_hdf5_write.gu` (45), `tests_hdf5_filters_write.gu` (19: every `complib` and level in both formats, the filter ids in the file and PyTables' own report of them) and `tests_hdf5_random.gu` (160, seeded random frames in both formats, read from a pandas file and written again with a rotating `complib`; generated by `expected_hdf5_random.py`), `tests_hdf5_store.gu` (9: modes, append, remove, atomic writes), `tests_hdf5_preserve.gu` (6: what a change leaves alone), `tests_write_permissions.gu` (22: read-only files, modes, symbolic links, the exclusive piece file of a write and what a killed or concurrent write leaves, for HDF5, CSV and JSON), `tests_wide_text.gu` (13: wide text, 100,000 rows of 300 bytes, written and read back by Stata, CSV, JSON, Feather, Arrow and HDF5 with the default limits), `tests_hdf5_big.gu` (2: a file of six keys over 64 MiB that pandas opens, and a table near the limit), `tests_hdf5_huge_fixed.gu` (1) and `tests_hdf5_huge_table.gu` (1) (8 million rows each, written, read in part, and the whole read refused naming `allocation_limit_bytes`), `tests_hdf5_huge_text.gu` (2: 1,000,000 unique texts, both formats), `tests_hdf5_hardlinks.gu` (6), `tests_hdf5_v1.gu` (3: superblock version 1, a user block, read and changed, made by h5py with `istore_k` and `sym_k` set), `tests_hdf5_szip.gu` (60: 49 datasets made by netCDF4's szip filter and 9 damaged or impossible chunks; `make_hdf5_szip.py` runs where netCDF4 is installed, the h5py in the other generators has no szip), `tests_hdf5_multi.gu` (208: `select_column`, `select_as_multiple`, `append_to_multiple` and `copy` against pandas), `tests_hdf5_nbit.gu` (102), `tests_hdf5_chunks.gu` (6), `tests_hdf5_more.gu` (36: dense attributes, user blocks, SWMR, a Blosc 2 table of many chunks, series names, encodings), `tests_hdf5_lzf.gu` (5, h5py's LZF), `tests_hdf5_damaged.gu` (16: a file cut at 60 lengths and with seeded changes to bytes and runs of bytes, link cycles, a huge fractal-heap attribute) and `tests_hdf5_hostile.gu` (20: a pickle that copies itself, huge dimensions, a fixed array and an extensible array with absurd counts, fractal-heap and B-tree cycles; each must return, as a frame or an `Err`, at once). `evaluation/development/frames/verify_hdf5_written.py` opens every file the write tests leave with pandas (`read_hdf`, `where`, a pandas append), h5py and PyTables, and `verify_hdf5_preserved.py` compares every object of a changed file with the file it came from.
 
-Speed (`bench_hdf5.py`, 1,000,000 rows of an integer, a text, two float and a boolean column, release build, median of seven calls in one process, median of three runs, milliseconds; pandas 3.1.2, PyTables 3.11.1 on free-threaded Python 3.14). Measured 2026-12-24 on the fourth round of speed work, Apple M1 Pro with other work running (load average 6 to 9).
+Speed (`bench_hdf5.py`, 1,000,000 rows of an integer, a text, two float and a boolean column, release build, median of seven calls in one process, median of three runs, milliseconds; pandas 3.1.1, PyTables 3.11.1 on free-threaded Python 3.14). Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7).
 
 | lane | frames | pandas | frames / pandas |
 |---|---|---|---|
-| `read_fixed` | 46 | 34 | 1.35 |
-| `read_table` | 40 | 196 | 0.20 |
-| `read_table_zlib` | 137 | 375 | 0.37 |
+| `read_fixed` | 51 | 71 | 0.72 |
+| `read_table` | 40 | 210 | 0.19 |
+| `read_table_zlib` | 133 | 389 | 0.34 |
 | `read_where` (10,000 of 1,000,000 rows, `id` a data column) | 25 | 21 | 1.19 |
-| `write_fixed` | 65 | 51 | 1.27 |
-| `write_table` (pandas with its default `index=True`, which builds PyTables' index) | 162 | 540 | 0.30 |
-| `write_table_noindex` (pandas with `index=False`) | 157 | 235 | 0.67 |
-| `write_table_zlib` (level 5) | 592 | 1,785 | 0.33 |
+| `write_fixed` | 54 | 133 | 0.41 |
+| `write_table` (pandas with its default `index=True`, which builds PyTables' index) | 154 | 548 | 0.28 |
+| `write_table_noindex` (pandas with `index=False`) | 154 | 249 | 0.62 |
+| `write_table_zlib` (level 5) | 595 | 1,862 | 0.32 |
 
-The worst lane is `read_fixed` at 1.35 times pandas: a profile shows the pickled text column (walking the pickle, checking the UTF-8 and building the dictionary) and copying the numeric columns out of the bytes. The blosc and lzo write lanes are not in this benchmark. The checksums of each lane agree between frames and pandas.
+The worst lane is `read_where` at 1.19 times pandas. The blosc and lzo write lanes are not in this benchmark. The checksums of each lane agree between frames and pandas.

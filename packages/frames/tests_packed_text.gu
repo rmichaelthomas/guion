@@ -1,5 +1,6 @@
 import "src/lib.gu"
 import "src/arrow_ipc.gu"
+import "std:fs"
 
 # A text column held as offsets and bytes against the same column held as a dictionary and codes: every operation gives
 # the same result, over random columns with missing rows, empty and repeated texts, characters of one to four bytes and
@@ -212,3 +213,126 @@ fn check_arrow(coded: Column, packed: Column, seed: Int) -> Unit:
 
 fn test_packed_text_is_written_to_arrow_as_the_dictionary_form() -> Unit:
     each(check_arrow)
+
+# A column the CSV reader or the JSON lines reader hands over as offsets and bytes holds what
+# the dictionary reading of the same text holds.
+fn check_read(made: Column, expected: List[Option[Text]]) -> Unit:
+    if column_text_form() != 2:
+        assert(column_packed(made))
+    let wanted = column_text_opt("t", expected)
+    assert(column_len(made) == len(expected))
+    assert(column_valid(made) == column_valid(wanted))
+    let a = column_coded(made)
+    let b = column_coded(wanted)
+    var row = 0
+    while row < len(expected):
+        if is_some(expected[row]):
+            assert(column_get_text(a, row) == column_get_text(b, row))
+        set row = row + 1
+
+fn test_readers_give_packed_text_as_they_give_a_dictionary() -> Unit:
+    var lines: List[Text] = ["t,n"]
+    var records: List[Text] = []
+    var expected: List[Option[Text]] = []
+    var row = 0
+    while row < 70000:
+        var text = "é row " + int_to_text(row)
+        var written = text
+        var encoded = "\"" + text + "\""
+        if row % 997 == 0:
+            set text = "a,\"b\" " + int_to_text(row)
+            set written = "\"a,\"\"b\"\" " + int_to_text(row) + "\""
+            set encoded = "\"a,\\\"b\\\" " + int_to_text(row) + "\""
+        if row % 1001 == 5:
+            set written = ""
+            set encoded = "null"
+            set expected = list_push(expected, None)
+        else:
+            set expected = list_push(expected, Some(text))
+        set lines = list_push(lines, written + "," + int_to_text(row))
+        set records = list_push(records, "{\"t\":" + encoded + ",\"n\":" + int_to_text(row) + "}")
+        set row = row + 1
+    let csv = unwrap(frame_read_csv_text(text_join_native(lines, "\n") + "\n", csv_read_options()))
+    check_read(unwrap(frame_column(csv, "t")), expected)
+    let json = unwrap(frame_read_json_text_with(text_join_native(records, "\n") + "\n", json_read_with_lines(json_read_options(), true)))
+    check_read(unwrap(frame_column(json, "t")), expected)
+
+fn test_parquet_gives_packed_text_as_it_gives_a_dictionary() -> Unit:
+    var values: List[Option[Text]] = []
+    var repeats: List[Text] = []
+    var row = 0
+    while row < 150000:
+        if row % 1001 == 5:
+            set values = list_push(values, None)
+        else:
+            set values = list_push(values, Some("é row " + int_to_text(row)))
+        set repeats = list_push(repeats, "g" + int_to_text(row % 100))
+        set row = row + 1
+    let frame = unwrap(frame_new([column_text_opt("t", values), column_text("g", repeats)]))
+    assert(unwrap(frame_write_parquet(frame, "temp:packed-text.parquet")) == 150000)
+    let back = unwrap(frame_read_parquet("temp:packed-text.parquet"))
+    check_read(unwrap(frame_column(back, "t")), values)
+    let g = unwrap(frame_column(back, "g"))
+    if column_text_form() == 0:
+        assert(not column_packed(g))
+    assert(len(column_dictionary(column_coded(g))) == 100)
+
+# The native rows and the rows written in Guion give the same text for a packed column.
+fn test_csv_rows_of_packed_text_are_quoted_as_each_needs() -> Unit:
+    let texts = ["plain", "with,comma", "with \"quote\"", "two\nlines", "", "é"]
+    var values: List[Option[Text]] = []
+    var expected: List[Text] = ["t,n"]
+    let written = ["plain", "\"with,comma\"", "\"with \"\"quote\"\"\"", "\"two\nlines\"", "", "é"]
+    var row = 0
+    while row < 45000:
+        let at = row % 7
+        if at == 6:
+            set values = list_push(values, None)
+            set expected = list_push(expected, "," + int_to_text(row))
+        else:
+            set values = list_push(values, Some(texts[at]))
+            set expected = list_push(expected, written[at] + "," + int_to_text(row))
+        set row = row + 1
+    let numbers = column_from_i64("n", array_i64_range(0, 45000, 1), array_bool_zeros([0]))
+    let packed = unwrap(column_as_packed(column_text_opt("t", values)))
+    let plain = frame_to_csv_text(unwrap(frame_new([packed, numbers])), csv_write_with_index(csv_write_options(), false))
+    assert(unwrap(plain) == text_join_native(expected, "\n") + "\n")
+
+# An empty text alone on a line is quoted; a missing value is not.
+fn test_csv_rows_of_one_packed_column_quote_an_empty_text() -> Unit:
+    var values: List[Option[Text]] = []
+    var expected: List[Text] = ["t"]
+    var row = 0
+    while row < 30000:
+        if row == 25000:
+            set values = list_push(values, Some(""))
+            set expected = list_push(expected, "\"\"")
+        else if row == 7:
+            set values = list_push(values, None)
+            set expected = list_push(expected, "\"\"")
+        else:
+            set values = list_push(values, Some("v" + int_to_text(row)))
+            set expected = list_push(expected, "v" + int_to_text(row))
+        set row = row + 1
+    let packed = unwrap(column_as_packed(column_text_opt("t", values)))
+    let options = csv_write_with_index(csv_write_options(), false)
+    let plain = frame_to_csv_text(unwrap(frame_new([column_text_opt("t", values)])), options)
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([packed])), options)) == unwrap(plain))
+
+# A packed column is written to Parquet byte for byte as its dictionary form is, whether its
+# texts go in a dictionary page or plain.
+fn test_parquet_writes_packed_text_as_the_dictionary_form() -> Unit:
+    for distinct in [50, 100000]:
+        var values: List[Option[Text]] = []
+        var row = 0
+        while row < 120000:
+            if row % 977 == 3:
+                set values = list_push(values, None)
+            else:
+                set values = list_push(values, Some("é value " + int_to_text(row % distinct)))
+            set row = row + 1
+        let plain = column_coded(column_text_opt("t", values))
+        let packed = unwrap(column_as_packed(plain))
+        assert(unwrap(frame_write_parquet(unwrap(frame_new([plain])), "temp:as-codes.parquet")) == 120000)
+        assert(unwrap(frame_write_parquet(unwrap(frame_new([packed])), "temp:as-bytes.parquet")) == 120000)
+        assert(unwrap(read_bytes("temp:as-codes.parquet")) == unwrap(read_bytes("temp:as-bytes.parquet")))

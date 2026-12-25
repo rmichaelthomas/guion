@@ -24,6 +24,8 @@ fn key_values(column: Column) -> Array[i64]:
         return array_factorize(column_floats(column))
     if column_kind(column) == "bool":
         return array_factorize(column_flags(column))
+    if column_packed(column):
+        return column_numbering(column)
     return array_factorize(column_codes(column))
 
 fn total(codes: Array[i64]) -> Int:

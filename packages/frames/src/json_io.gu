@@ -1067,6 +1067,8 @@ fn native_column(part: CsvColumn, nested: Bool) -> Result[Column, StdError]:
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
+    if part.kind == "packed_text":
+        return Ok(column_from_read_text(part.name, part.ints, part.dictionary, part.valid))
     return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 # `records` and JSON lines read by the runtime in one pass over the bytes.
@@ -1076,7 +1078,7 @@ fn native_frame(data: Bytes, o: JsonReadOptions, lines: Bool, path: Text) -> Res
         set options = map_set(options, "lines", "true")
     if o.nrows >= 0:
         set options = map_set(options, "nrows", int_to_text(o.nrows))
-    let read = native_json_read_columns(data, options)
+    let read = native_json_read_columns(data, column_packing_options(options))
     if not is_ok(read):
         let problem = error(read)
         if lines:

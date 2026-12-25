@@ -461,12 +461,12 @@ pub fn run_frames(
                     span,
                 ));
             };
-            let (lines, nrows) = crate::frames_json::read_options(&operands[1], span)?;
+            let (lines, nrows, pack) = crate::frames_json::read_options(&operands[1], span)?;
             let mut charge = |bytes: usize| budget.allocate(bytes);
             let mut release = |bytes: usize| budget.refund_allocation(bytes);
             let cancelled = || budget.is_cancelled();
             let mut meter = csv_meter(budget, &mut charge, &mut release, &cancelled);
-            match crate::frames_json::read_columns(data, lines, nrows, &mut meter) {
+            match crate::frames_json::read_columns(data, lines, nrows, pack, &mut meter) {
                 Ok(columns) => {
                     let value = crate::frames_json::columns_value(columns);
                     charge_allocation(budget, columns_overhead(&value), span)?;

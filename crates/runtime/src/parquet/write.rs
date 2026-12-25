@@ -203,14 +203,19 @@ fn validate(columns: &[Column<'_>]) -> Result<usize, Failure> {
     Ok(rows)
 }
 
+/// Whether a text column is given as offsets and bytes, with no codes and no dictionary.
+fn packed_text(column: &Column<'_>) -> bool {
+    column.kind == Kind::Text && column.codes.is_empty() && !column.offsets.is_empty()
+}
+
 fn validate_column(column: &Column<'_>, path: &str) -> Result<(), Failure> {
     let rows = column.valid.len();
     let held = match column.kind {
         Kind::I64 | Kind::Timestamp => column.ints.len(),
         Kind::F64 => column.floats.len(),
         Kind::Bool => column.flags.len(),
-        Kind::Text => column.codes.len(),
-        Kind::Bytes | Kind::List | Kind::Map => column.offsets.len().saturating_sub(1),
+        Kind::Text if !packed_text(column) => column.codes.len(),
+        Kind::Text | Kind::Bytes | Kind::List | Kind::Map => column.offsets.len().saturating_sub(1),
         Kind::Struct => rows,
     };
     if held != rows {
@@ -220,6 +225,22 @@ fn validate_column(column: &Column<'_>, path: &str) -> Result<(), Failure> {
         )));
     }
     match column.kind {
+        Kind::Text if packed_text(column) => {
+            offsets_ok(column, path)?;
+            let text = std::str::from_utf8(column.data).ok();
+            let whole = text.is_some_and(|text| {
+                text.len() as i64 == *column.offsets.last().unwrap_or(&0)
+                    && column
+                        .offsets
+                        .iter()
+                        .all(|offset| text.is_char_boundary(*offset as usize))
+            });
+            if !whole {
+                return Err(shape(format!(
+                    "column `{path}` has offsets and bytes that do not hold its texts"
+                )));
+            }
+        }
         Kind::Text => {
             for (row, code) in column.codes.iter().enumerate() {
                 if column.valid[row] && (*code < 0 || *code as usize >= column.dictionary.len()) {
@@ -636,7 +657,7 @@ fn gather(source: &Column<'_>, shred: &Shred) -> Owned {
                 .map(|pick| *pick != NO_ROW && source.flags[at(*pick)])
                 .collect();
         }
-        Kind::Text => {
+        Kind::Text if !packed_text(source) => {
             owned.codes = shred
                 .pick
                 .iter()
@@ -790,6 +811,114 @@ fn page_rows(width: usize) -> usize {
     (PAGE_BYTES / width.max(1)).max(1)
 }
 
+/// The chunk of a text column held as offsets and bytes: the same pages as for the dictionary
+/// form, its texts numbered only as far as a dictionary may still be written.
+fn packed_chunk(
+    column: &Column<'_>,
+    lo: usize,
+    valid: &[bool],
+    lv: &Lv<'_>,
+    codec: i32,
+    chunk: &mut Chunk,
+) {
+    let cell = |index: usize| -> &[u8] {
+        let row = lo + index;
+        &column.data[column.offsets[row] as usize..column.offsets[row + 1] as usize]
+    };
+    let mut seen: std::collections::HashMap<&[u8], u32> = std::collections::HashMap::new();
+    let mut order: Vec<&[u8]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut dictionary_bytes = 0usize;
+    let mut extremes: Option<(&[u8], &[u8])> = None;
+    for index in (0..valid.len()).filter(|index| valid[*index]) {
+        let value = cell(index);
+        extremes = Some(extremes.map_or((value, value), |(min, max)| {
+            (min.min(value), max.max(value))
+        }));
+        if dictionary_bytes <= DICTIONARY_LIMIT_BYTES {
+            let next = order.len() as u32;
+            let code = *seen.entry(value).or_insert(next);
+            if code == next {
+                order.push(value);
+                dictionary_bytes += 4 + value.len();
+            }
+            indices.push(code);
+        }
+    }
+    if let Some((min, max)) = extremes {
+        chunk.extremes = Extremes {
+            min: Some(min.to_vec()),
+            max: Some(max.to_vec()),
+        };
+    }
+    if dictionary_bytes <= DICTIONARY_LIMIT_BYTES && !order.is_empty() {
+        chunk.encodings = vec![md::PLAIN, md::RLE, md::RLE_DICTIONARY];
+        let mut dictionary = Vec::with_capacity(dictionary_bytes);
+        plain_text_values(order.iter().copied(), &mut dictionary);
+        let body = compress(codec, &dictionary);
+        chunk.dictionary = Some(Page {
+            kind: PageKind::Dictionary {
+                entries: order.len(),
+            },
+            uncompressed: dictionary.len(),
+            body,
+        });
+        let width = enc::bit_width((order.len() as u32).saturating_sub(1)).max(1);
+        let rows_per_page = (PAGE_BYTES * 8 / width as usize).max(8);
+        let mut start = 0usize;
+        let mut taken = 0usize;
+        loop {
+            let end = lv.snap((start + rows_per_page).min(valid.len()), valid.len());
+            let present = valid[start..end].iter().filter(|held| **held).count();
+            let mut values = vec![width as u8];
+            values.extend_from_slice(&enc::rle_hybrid_encode(
+                &indices[taken..taken + present],
+                width,
+            ));
+            taken += present;
+            let levels = level_blob(lv, valid, start, end);
+            chunk.pages.push(data_page(
+                codec,
+                &levels,
+                &values,
+                end - start,
+                md::RLE_DICTIONARY,
+            ));
+            start = end;
+            if start >= valid.len() {
+                break;
+            }
+        }
+    } else {
+        chunk.encodings = vec![md::PLAIN, md::RLE];
+        let mut start = 0usize;
+        loop {
+            let mut end = start;
+            let mut bytes = 0usize;
+            while end < valid.len() && bytes < PAGE_BYTES {
+                if valid[end] {
+                    bytes += 4 + cell(end).len();
+                }
+                end += 1;
+            }
+            let end = lv.snap(end, valid.len());
+            let mut values = Vec::with_capacity(bytes);
+            plain_text_values(
+                (start..end).filter(|index| valid[*index]).map(cell),
+                &mut values,
+            );
+            let levels = level_blob(lv, valid, start, end);
+            chunk
+                .pages
+                .push(data_page(codec, &levels, &values, end - start, md::PLAIN));
+            start = end;
+            if start >= valid.len() {
+                break;
+            }
+        }
+    }
+}
+
 fn build_chunk(spec: &LeafSpec<'_>, lo: usize, hi: usize, codec: i32) -> Chunk {
     let column = &spec.view;
     let valid = &column.valid[lo..hi];
@@ -909,6 +1038,9 @@ fn build_chunk(spec: &LeafSpec<'_>, lo: usize, hi: usize, codec: i32) -> Chunk {
                     break;
                 }
             }
+        }
+        Kind::Text if packed_text(column) => {
+            packed_chunk(column, lo, valid, &lv, codec, &mut chunk);
         }
         Kind::Text => {
             let codes = &column.codes[lo..hi];
@@ -1484,6 +1616,7 @@ pub fn write_columns(
                 .map(|(name, key, _)| (name.clone(), key.clone()))
                 .collect(),
             aad_prefix: encryption.aad_prefix.clone(),
+            pack_text: None,
         };
         let file = FileCrypto::new(&described, &keys)?;
         sealer = Some(Sealer {
