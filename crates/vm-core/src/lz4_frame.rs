@@ -95,6 +95,9 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     // same whatever the number.
     let blocks = data.len().div_ceil(WRITE_BLOCK);
     let threads = crate::parallel::threads_for_elements(data.len()).min(blocks.max(1));
+    // The content checksum reads the input from end to end, so one of the threads makes it
+    // while the others pack.
+    let checksum = OnceLock::new();
     let packed: Vec<Vec<u8>> = if threads <= 1 {
         data.chunks(WRITE_BLOCK).map(crate::lz4::compress).collect()
     } else {
@@ -102,10 +105,15 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
         let next = AtomicUsize::new(0);
         crate::parallel::run_on_pool(threads, &|| loop {
             let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some(block) = data.chunks(WRITE_BLOCK).nth(at) else {
+            if at == 0 {
+                let first = checksum.set(xxh32(data, 0));
+                debug_assert!(first.is_ok(), "the checksum is made once");
+                continue;
+            }
+            let Some(block) = data.chunks(WRITE_BLOCK).nth(at - 1) else {
                 return;
             };
-            let filled = slots[at].set(crate::lz4::compress(block));
+            let filled = slots[at - 1].set(crate::lz4::compress(block));
             debug_assert!(filled.is_ok(), "each block is taken once");
         });
         slots
@@ -123,7 +131,8 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
         }
     }
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&xxh32(data, 0).to_le_bytes());
+    let checksum = checksum.into_inner().unwrap_or_else(|| xxh32(data, 0));
+    out.extend_from_slice(&checksum.to_le_bytes());
     out
 }
 
