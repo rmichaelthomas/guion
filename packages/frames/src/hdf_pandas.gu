@@ -289,10 +289,31 @@ fn hp_full_mask(column: Column) -> Array[bool]:
         return array_bool_full([column_len(column)], true)
     return valid
 
-# A text column with the cells equal to `rep` made missing (PyTables writes a missing text as a stand-in string).
-fn hp_text_blank(column: Column, rep: Text) -> Result[Column, StdError]:
-    if column_kind(column) != "text":
+# A text column put together from blocks of rows is dictionary-coded block by block; the whole of it takes the form
+# `column.gu` gives a column of its shape.
+fn hp_text_form(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) != "text" or column_packed(column) or column_text_form() == 2:
         return Ok(column)
+    let rows = column_len(column)
+    if rows == 0 or (column_text_form() == 0 and (rows < 65536 or len(column_dictionary(column)) * 2 < rows)):
+        return Ok(column)
+    match column_as_packed(column):
+        Some(packed):
+            return Ok(packed)
+        None:
+            return Ok(column)
+
+# A text column with the cells equal to `rep` made missing (PyTables writes a missing text as a stand-in string).
+fn hp_text_blank(source: Column, rep: Text) -> Result[Column, StdError]:
+    if column_kind(source) != "text":
+        return Ok(source)
+    let column = hp_text_form(source)?
+    if column_packed(column):
+        # held as offsets and bytes, it stays so: the rows equal to `rep` are only marked
+        let same = array_ne_scalar(column_packed_op(column, 9, [rep], [])?.ints, 0)
+        if not array_any(same):
+            return Ok(column)
+        return Ok(column_with_valid(column, array_and(hp_full_mask(column), array_not(same))))
     let coded_column = column_coded(column)
     let names = column_dictionary(coded_column)
     var hit = 0 - 1
@@ -558,7 +579,7 @@ fn hp_text_array_columns(mapped: TextMapping, start: Int, stop: Int, name: Text)
         var cname = name
         if len(shape) == 2:
             set cname = int_to_text(c)
-        set out = list_push(out, column_from_codes(cname, picked, mapped.unique, array_ge_scalar(picked, 0))?)
+        set out = list_push(out, column_from_distinct(cname, picked, mapped.unique, array_ge_scalar(picked, 0))?)
         set c = c + 1
     return Ok(out)
 
@@ -1339,7 +1360,7 @@ fn hp_table_value(f: H5File, table: HpTable, table_node: HpNode, member: Text, c
             set use = true
         if use and rep != "":
             return hp_text_blank(named, rep)
-        return Ok(named)
+        return hp_text_form(named)
     return Ok(named)
 
 fn hp_table_category(f: H5File, table: HpTable, member: Text, column: Column, name: Text) -> Result[Column, StdError]:
