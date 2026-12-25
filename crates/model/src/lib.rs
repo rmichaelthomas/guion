@@ -4876,115 +4876,219 @@ impl<'a> IntoIterator for &'a TextMap {
 
 /// The value inside `Some`, `Ok` or `Err`.
 ///
-/// A value that is one word beside its kind (an `Int` that fits 64 bits, a `Float64`, a `Bool`,
-/// `Unit`, `None`, and every value that is one counted pointer: `Text`, `Bytes`, a list, a map,
-/// an array, JSON, a resource) is held in place, so wrapping it allocates nothing. Any other
-/// value is held in a box.
+/// It is a kind and one word. A value that is one word beside its kind (an `Int` that fits 64
+/// bits, a `Float64`, a `Bool`, `Unit`, `None`, a function, and every value that is one counted
+/// pointer: `Text`, `Bytes`, a list, a map, an array, JSON, a resource) is that word, so
+/// wrapping it allocates nothing. Any other value (a record, a closure, an error value, a wider
+/// `Int`) is the word of a box that holds it. Up to five wrappers around such a value are
+/// written in the kind too, so `Ok(Some(x))` is still one word.
 ///
-/// What a program is charged for `Some(x)` does not depend on which of the two it is.
-#[derive(Clone)]
-pub struct Held(HeldRepr);
+/// What a program is charged for `Some(x)` does not depend on how `x` is held.
+pub struct Held {
+    /// The payload: the bits of a scalar, or the pointer of a counted value or of the box.
+    word: *mut (),
+    /// The low `KIND_BITS` bits say what `word` is. Above them, two bits for each wrapper
+    /// around that value, the outermost in the lowest two.
+    tag: u16,
+}
 
-#[derive(Clone)]
-enum HeldRepr {
-    Unit,
-    None,
-    Bool(bool),
-    Int(i64),
-    Float64(Float64),
-    Function(usize),
-    Task(usize),
-    Channel(usize),
-    Text(SharedText),
-    Bytes(Shared<Vec<u8>>),
-    List(Shared<Vec<Value>>),
-    Float64List(Shared<Vec<Float64>>),
-    Array(Shared<ArrayValue>),
-    Map(Shared<TextMap>),
-    Json(Shared<SharedJson>),
-    NativeResource(Shared<NativeResourceValue>),
-    Boxed(Box<Value>),
+const KIND_BITS: u32 = 5;
+const KIND_MASK: u16 = (1 << KIND_BITS) - 1;
+/// The most wrappers written in the tag: two bits each above the kind.
+const HELD_WRAPPERS: u32 = (u16::BITS - KIND_BITS) / 2;
+const WRAP_SOME: u16 = 1;
+const WRAP_OK: u16 = 2;
+const WRAP_ERR: u16 = 3;
+
+const HELD_UNIT: u16 = 0;
+const HELD_NONE: u16 = 1;
+const HELD_BOOL: u16 = 2;
+const HELD_INT: u16 = 3;
+const HELD_FLOAT64: u16 = 4;
+const HELD_FUNCTION: u16 = 5;
+const HELD_TASK: u16 = 6;
+const HELD_CHANNEL: u16 = 7;
+/// Kinds from here on own what `word` points at.
+const HELD_FIRST_OWNING: u16 = 8;
+const HELD_TEXT: u16 = 8;
+const HELD_BYTES: u16 = 9;
+const HELD_LIST: u16 = 10;
+const HELD_FLOAT64_LIST: u16 = 11;
+const HELD_ARRAY: u16 = 12;
+const HELD_MAP: u16 = 13;
+const HELD_JSON: u16 = 14;
+const HELD_NATIVE_RESOURCE: u16 = 15;
+const HELD_BOXED: u16 = 16;
+
+// SAFETY: a `Held` owns its payload exactly as the `Value` it stands for does, and `Value` is
+// `Send` and `Sync`; the raw word only keeps a pointer's provenance.
+unsafe impl Send for Held {}
+// SAFETY: as above.
+unsafe impl Sync for Held {}
+
+/// The word of a counted pointer, which the word then owns.
+#[inline(always)]
+fn word_of<T>(pointer: T) -> *mut () {
+    const { assert!(size_of::<T>() == size_of::<*mut ()>()) };
+    let pointer = std::mem::ManuallyDrop::new(pointer);
+    // SAFETY: `T` is one of the one-pointer types below (checked to be pointer sized), so
+    // its bits are a pointer and reading them as one keeps its provenance.
+    unsafe { std::mem::transmute_copy::<T, *mut ()>(&pointer) }
+}
+
+/// The counted pointer a word was made from.
+///
+/// # Safety
+/// `word` came from `word_of::<T>`, and the caller owns it or wraps the result in
+/// `ManuallyDrop`.
+#[inline(always)]
+unsafe fn pointer_of<T>(word: *mut ()) -> T {
+    const { assert!(size_of::<T>() == size_of::<*mut ()>()) };
+    std::mem::transmute_copy::<*mut (), T>(&word)
+}
+
+#[inline(always)]
+fn word_of_bits(bits: u64) -> *mut () {
+    std::ptr::without_provenance_mut(bits as usize)
 }
 
 impl Held {
+    #[inline(always)]
+    fn kind(&self) -> u16 {
+        self.tag & KIND_MASK
+    }
+
+    /// The wrappers written in the tag, the outermost in the lowest two bits.
+    #[inline(always)]
+    fn chain(&self) -> u16 {
+        self.tag >> KIND_BITS
+    }
+
+    #[inline(always)]
+    fn bits(&self) -> u64 {
+        self.word.addr() as u64
+    }
+
+    #[inline]
     pub fn new(value: Value) -> Self {
-        Held(match value {
-            Value::Unit => HeldRepr::Unit,
-            Value::OptionNone => HeldRepr::None,
-            Value::Bool(value) => HeldRepr::Bool(value),
+        let (kind, word) = match value {
+            Value::Unit => (HELD_UNIT, word_of_bits(0)),
+            Value::OptionNone => (HELD_NONE, word_of_bits(0)),
+            Value::Bool(value) => (HELD_BOOL, word_of_bits(u64::from(value))),
             Value::Int(value) => match value.small() {
-                Some(small) => HeldRepr::Int(small),
-                None => HeldRepr::Boxed(Box::new(Value::Int(value))),
+                Some(small) => (HELD_INT, word_of_bits(small as u64)),
+                None => return Self::boxed_value(Value::Int(value)),
             },
-            Value::Float64(value) => HeldRepr::Float64(value),
-            Value::Function(index) => HeldRepr::Function(index),
-            Value::Task(index) => HeldRepr::Task(index),
-            Value::Channel(index) => HeldRepr::Channel(index),
-            Value::Text(value) => HeldRepr::Text(value),
-            Value::Bytes(value) => HeldRepr::Bytes(value),
-            Value::List(value) => HeldRepr::List(value),
-            Value::Float64List(value) => HeldRepr::Float64List(value),
-            Value::Array(value) => HeldRepr::Array(value),
-            Value::Map(value) => HeldRepr::Map(value),
-            Value::Json(value) => HeldRepr::Json(value),
-            Value::NativeResource(value) => HeldRepr::NativeResource(value),
-            other => HeldRepr::Boxed(Box::new(other)),
-        })
+            Value::Float64(value) => (HELD_FLOAT64, word_of_bits(value.0)),
+            Value::Function(index) => (HELD_FUNCTION, word_of_bits(index as u64)),
+            Value::Task(index) => (HELD_TASK, word_of_bits(index as u64)),
+            Value::Channel(index) => (HELD_CHANNEL, word_of_bits(index as u64)),
+            Value::Text(value) => (HELD_TEXT, word_of(value)),
+            Value::Bytes(value) => (HELD_BYTES, word_of(value)),
+            Value::List(value) => (HELD_LIST, word_of(value)),
+            Value::Float64List(value) => (HELD_FLOAT64_LIST, word_of(value)),
+            Value::Array(value) => (HELD_ARRAY, word_of(value)),
+            Value::Map(value) => (HELD_MAP, word_of(value)),
+            Value::Json(value) => (HELD_JSON, word_of(value)),
+            Value::NativeResource(value) => (HELD_NATIVE_RESOURCE, word_of(value)),
+            Value::SomeOf(inner) => return Self::wrapping(inner, WRAP_SOME),
+            Value::OkOf(inner) => return Self::wrapping(inner, WRAP_OK),
+            Value::ErrOf(inner) => return Self::wrapping(inner, WRAP_ERR),
+            other => return Self::boxed_value(other),
+        };
+        Held { word, tag: kind }
+    }
+
+    #[inline(never)]
+    fn boxed_value(value: Value) -> Self {
+        Held {
+            word: Box::into_raw(Box::new(value)).cast(),
+            tag: HELD_BOXED,
+        }
+    }
+
+    /// `wrapper(inner)` held: one more wrapper in the tag while there is room for it.
+    #[inline]
+    fn wrapping(inner: Held, wrapper: u16) -> Self {
+        let chain = inner.chain();
+        if chain >> (2 * (HELD_WRAPPERS - 1)) != 0 {
+            return Self::boxed_value(match wrapper {
+                WRAP_SOME => Value::SomeOf(inner),
+                WRAP_OK => Value::OkOf(inner),
+                _ => Value::ErrOf(inner),
+            });
+        }
+        let inner = std::mem::ManuallyDrop::new(inner);
+        Held {
+            word: inner.word,
+            tag: inner.kind() | (((chain << 2) | wrapper) << KIND_BITS),
+        }
+    }
+
+    /// The value this word and tag stand for, which then owns what the word owned.
+    ///
+    /// # Safety
+    /// The caller owns the payload of `word` under `tag` and gives it up, or keeps the result
+    /// from being dropped.
+    #[inline(always)]
+    unsafe fn value_of(word: *mut (), tag: u16) -> Value {
+        let chain = tag >> KIND_BITS;
+        if chain != 0 {
+            let inner = Held {
+                word,
+                tag: (tag & KIND_MASK) | ((chain >> 2) << KIND_BITS),
+            };
+            return match chain & 3 {
+                WRAP_SOME => Value::SomeOf(inner),
+                WRAP_OK => Value::OkOf(inner),
+                _ => Value::ErrOf(inner),
+            };
+        }
+        let bits = word.addr() as u64;
+        match tag {
+            HELD_UNIT => Value::Unit,
+            HELD_NONE => Value::OptionNone,
+            HELD_BOOL => Value::Bool(bits != 0),
+            HELD_INT => Value::Int(BigInt::from_i64(bits as i64)),
+            HELD_FLOAT64 => Value::Float64(Float64(bits)),
+            HELD_FUNCTION => Value::Function(bits as usize),
+            HELD_TASK => Value::Task(bits as usize),
+            HELD_CHANNEL => Value::Channel(bits as usize),
+            HELD_TEXT => Value::Text(pointer_of(word)),
+            HELD_BYTES => Value::Bytes(pointer_of(word)),
+            HELD_LIST => Value::List(pointer_of(word)),
+            HELD_FLOAT64_LIST => Value::Float64List(pointer_of(word)),
+            HELD_ARRAY => Value::Array(pointer_of(word)),
+            HELD_MAP => Value::Map(pointer_of(word)),
+            HELD_JSON => Value::Json(pointer_of(word)),
+            HELD_NATIVE_RESOURCE => Value::NativeResource(pointer_of(word)),
+            _ => *Box::from_raw(word.cast::<Value>()),
+        }
     }
 
     /// The value, taken out.
+    #[inline]
     pub fn into_value(self) -> Value {
-        match self.0 {
-            HeldRepr::Unit => Value::Unit,
-            HeldRepr::None => Value::OptionNone,
-            HeldRepr::Bool(value) => Value::Bool(value),
-            HeldRepr::Int(value) => Value::Int(BigInt::from_i64(value)),
-            HeldRepr::Float64(value) => Value::Float64(value),
-            HeldRepr::Function(index) => Value::Function(index),
-            HeldRepr::Task(index) => Value::Task(index),
-            HeldRepr::Channel(index) => Value::Channel(index),
-            HeldRepr::Text(value) => Value::Text(value),
-            HeldRepr::Bytes(value) => Value::Bytes(value),
-            HeldRepr::List(value) => Value::List(value),
-            HeldRepr::Float64List(value) => Value::Float64List(value),
-            HeldRepr::Array(value) => Value::Array(value),
-            HeldRepr::Map(value) => Value::Map(value),
-            HeldRepr::Json(value) => Value::Json(value),
-            HeldRepr::NativeResource(value) => Value::NativeResource(value),
-            HeldRepr::Boxed(value) => *value,
-        }
+        let held = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `held` owned the payload and is not dropped.
+        unsafe { Self::value_of(held.word, held.tag) }
     }
 
     /// The value, read in place. No reference count changes: a value held as a counted pointer
     /// is seen through the same pointer, with the count it has.
     #[inline]
     pub fn get(&self) -> HeldRef<'_> {
-        // SAFETY: `counted` copies the pointer of a counted value without taking a count. The
-        // copy is wrapped in `ManuallyDrop`, so the count is never given back either, and it
-        // is only lent out by shared reference for as long as `self` is borrowed, during
-        // which the original keeps the value alive.
-        unsafe fn counted<T>(value: &T) -> T {
-            std::ptr::read(value)
+        if self.tag == HELD_BOXED {
+            // SAFETY: a boxed word points at a `Value` this `Held` owns, which lives while
+            // `self` is borrowed.
+            return HeldRef(HeldRefRepr::Boxed(unsafe { &*self.word.cast::<Value>() }));
         }
-        let value = match &self.0 {
-            HeldRepr::Boxed(value) => return HeldRef(HeldRefRepr::Boxed(value)),
-            HeldRepr::Unit => Value::Unit,
-            HeldRepr::None => Value::OptionNone,
-            HeldRepr::Bool(value) => Value::Bool(*value),
-            HeldRepr::Int(value) => Value::Int(BigInt::from_i64(*value)),
-            HeldRepr::Float64(value) => Value::Float64(*value),
-            HeldRepr::Function(index) => Value::Function(*index),
-            HeldRepr::Task(index) => Value::Task(*index),
-            HeldRepr::Channel(index) => Value::Channel(*index),
-            HeldRepr::Text(value) => Value::Text(unsafe { counted(value) }),
-            HeldRepr::Bytes(value) => Value::Bytes(unsafe { counted(value) }),
-            HeldRepr::List(value) => Value::List(unsafe { counted(value) }),
-            HeldRepr::Float64List(value) => Value::Float64List(unsafe { counted(value) }),
-            HeldRepr::Array(value) => Value::Array(unsafe { counted(value) }),
-            HeldRepr::Map(value) => Value::Map(unsafe { counted(value) }),
-            HeldRepr::Json(value) => Value::Json(unsafe { counted(value) }),
-            HeldRepr::NativeResource(value) => Value::NativeResource(unsafe { counted(value) }),
-        };
+        // SAFETY: the value made here aliases the payload without owning it. It is wrapped
+        // in `ManuallyDrop`, so nothing is given back, and it is only lent out by shared
+        // reference for as long as `self` is borrowed, during which `self` keeps the payload
+        // alive. The tag is not `HELD_BOXED` alone, so no box is opened: a boxed value under
+        // wrappers comes back as a wrapper around a `Held` of the same box.
+        let value = unsafe { Self::value_of(self.word, self.tag) };
         HeldRef(HeldRefRepr::InPlace(
             std::mem::ManuallyDrop::new(value),
             std::marker::PhantomData,
@@ -4994,69 +5098,207 @@ impl Held {
     /// A copy of the value: a count for a counted value, a deep copy of a boxed one.
     #[inline]
     pub fn to_value(&self) -> Value {
-        match &self.0 {
-            HeldRepr::Boxed(value) => Value::clone(value),
-            _ => self.clone().into_value(),
-        }
+        self.clone().into_value()
     }
 
-    /// The value where it is held in a box: a record, a closure, an error value, an integer
-    /// outside 64 bits, or another `Some`, `Ok` or `Err`.
+    /// How many wrappers are written in the tag, around the value `base` gives.
+    #[inline]
+    pub fn wrappers(&self) -> usize {
+        ((u16::BITS - self.chain().leading_zeros()).div_ceil(2)) as usize
+    }
+
+    /// The value inside the wrappers written in the tag: the value itself where there are
+    /// none.
+    #[inline]
+    pub fn base(&self) -> HeldRef<'_> {
+        if self.kind() == HELD_BOXED {
+            // SAFETY: as in `get`.
+            return HeldRef(HeldRefRepr::Boxed(unsafe { &*self.word.cast::<Value>() }));
+        }
+        // SAFETY: as in `get`; the kind is not boxed.
+        let value = unsafe { Self::value_of(self.word, self.kind()) };
+        HeldRef(HeldRefRepr::InPlace(
+            std::mem::ManuallyDrop::new(value),
+            std::marker::PhantomData,
+        ))
+    }
+
+    /// The value where it is held in a box with no wrapper written in the tag: a record, a
+    /// closure, an error value or an integer outside 64 bits.
     #[inline]
     pub fn boxed(&self) -> Option<&Value> {
-        match &self.0 {
-            HeldRepr::Boxed(value) => Some(value),
-            _ => None,
+        if self.tag == HELD_BOXED {
+            // SAFETY: as in `get`.
+            Some(unsafe { &*self.word.cast::<Value>() })
+        } else {
+            None
         }
     }
 
     #[inline]
     pub fn as_json(&self) -> Option<&Shared<SharedJson>> {
-        match &self.0 {
-            HeldRepr::Json(value) => Some(value),
-            _ => None,
+        if self.tag == HELD_JSON {
+            // SAFETY: under this tag the word is the pointer of a `Shared<SharedJson>`, which
+            // has the layout of that pointer, and `self` owns it while borrowed.
+            Some(unsafe { &*(&raw const self.word).cast::<Shared<SharedJson>>() })
+        } else {
+            None
         }
     }
 
     #[inline]
     pub fn as_text(&self) -> Option<&SharedText> {
-        match &self.0 {
-            HeldRepr::Text(value) => Some(value),
-            _ => None,
+        if self.tag == HELD_TEXT {
+            // SAFETY: as in `as_json`, for `SharedText`.
+            Some(unsafe { &*(&raw const self.word).cast::<SharedText>() })
+        } else {
+            None
         }
+    }
+
+    /// What is held, for the checks that only need to know that much. Wrappers written in
+    /// the tag make it `Other`.
+    #[inline(always)]
+    pub fn class(&self) -> HeldClass<'_> {
+        match self.tag {
+            HELD_INT => HeldClass::Int(self.bits() as i64),
+            HELD_TEXT => {
+                // SAFETY: as in `as_json`, for `SharedText`.
+                HeldClass::Text(unsafe { &*(&raw const self.word).cast::<SharedText>() })
+            }
+            HELD_JSON => HeldClass::Json,
+            HELD_UNIT | HELD_NONE | HELD_BOOL | HELD_FLOAT64 | HELD_FUNCTION | HELD_TASK
+            | HELD_CHANNEL => HeldClass::Scalar,
+            _ => HeldClass::Other,
+        }
+    }
+
+    /// Whether the value inside the wrappers written in the tag is a scalar or shared data
+    /// (a text, bytes, a list, an array, a map, JSON): a value whose copy is a count or
+    /// nothing at all.
+    #[inline(always)]
+    pub fn base_is_data(&self) -> bool {
+        self.kind() < HELD_NATIVE_RESOURCE
     }
 
     /// The integer, where it fits 64 bits.
     #[inline]
     pub fn as_small_int(&self) -> Option<i64> {
-        match &self.0 {
-            HeldRepr::Int(value) => Some(*value),
-            _ => None,
-        }
+        (self.tag == HELD_INT).then(|| self.bits() as i64)
     }
 
     #[inline]
     pub fn as_record(&self) -> Option<(&RecordName, &Shared<Vec<Value>>)> {
-        match &self.0 {
-            HeldRepr::Boxed(value) => match &**value {
-                Value::Record(name, fields) => Some((name, fields)),
-                _ => None,
-            },
+        match self.boxed()? {
+            Value::Record(name, fields) => Some((name, fields)),
             _ => None,
+        }
+    }
+
+    /// Changes the value in place.
+    pub fn update<R>(&mut self, change: impl FnOnce(&mut Value) -> R) -> R {
+        if self.tag == HELD_BOXED {
+            // SAFETY: the box is this `Held`'s own, borrowed mutably with it.
+            return change(unsafe { &mut *self.word.cast::<Value>() });
+        }
+        let unit = Held {
+            word: word_of_bits(0),
+            tag: HELD_UNIT,
+        };
+        let mut value = std::mem::replace(self, unit).into_value();
+        let result = change(&mut value);
+        *self = Held::new(value);
+        result
+    }
+}
+
+/// What a [`Held`] holds, as far as [`Held::class`] tells.
+pub enum HeldClass<'a> {
+    /// `Unit`, `None`, a `Bool`, a `Float64`, a function, a task or a channel.
+    Scalar,
+    Int(i64),
+    Text(&'a SharedText),
+    Json,
+    /// Anything else, and any value under wrappers written in the tag.
+    Other,
+}
+
+impl Clone for Held {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        if self.kind() < HELD_FIRST_OWNING {
+            return Held {
+                word: self.word,
+                tag: self.tag,
+            };
+        }
+        self.clone_owning()
+    }
+}
+
+impl Held {
+    /// `clone` of a value that owns what its word points at.
+    fn clone_owning(&self) -> Self {
+        let kind = self.kind();
+        /// A second owner of the counted value behind `word`.
+        ///
+        /// # Safety
+        /// `word` is the word of a live `T`.
+        #[inline(always)]
+        unsafe fn counted<T: Clone>(word: *mut ()) -> *mut () {
+            let original = std::mem::ManuallyDrop::new(pointer_of::<T>(word));
+            word_of(T::clone(&original))
+        }
+        // SAFETY: each kind names the type its word was made from, and `self` keeps that
+        // value alive.
+        let word = unsafe {
+            match kind {
+                HELD_TEXT => counted::<SharedText>(self.word),
+                HELD_BYTES => counted::<Shared<Vec<u8>>>(self.word),
+                HELD_LIST => counted::<Shared<Vec<Value>>>(self.word),
+                HELD_FLOAT64_LIST => counted::<Shared<Vec<Float64>>>(self.word),
+                HELD_ARRAY => counted::<Shared<ArrayValue>>(self.word),
+                HELD_MAP => counted::<Shared<TextMap>>(self.word),
+                HELD_JSON => counted::<Shared<SharedJson>>(self.word),
+                HELD_NATIVE_RESOURCE => counted::<Shared<NativeResourceValue>>(self.word),
+                _ => Box::into_raw(Box::new(Value::clone(&*self.word.cast::<Value>()))).cast(),
+            }
+        };
+        Held {
+            word,
+            tag: self.tag,
+        }
+    }
+}
+
+impl Drop for Held {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.kind() >= HELD_FIRST_OWNING {
+            self.drop_owning();
         }
     }
 }
 
 impl Held {
-    /// Changes the value in place.
-    pub fn update<R>(&mut self, change: impl FnOnce(&mut Value) -> R) -> R {
-        if let HeldRepr::Boxed(value) = &mut self.0 {
-            return change(value);
+    /// `drop` of a value that owns what its word points at.
+    fn drop_owning(&mut self) {
+        let kind = self.kind();
+        // SAFETY: each kind names the type its word was made from, this `Held` owns it, and
+        // it is given up exactly once, here.
+        unsafe {
+            match kind {
+                HELD_TEXT => drop(pointer_of::<SharedText>(self.word)),
+                HELD_BYTES => drop(pointer_of::<Shared<Vec<u8>>>(self.word)),
+                HELD_LIST => drop(pointer_of::<Shared<Vec<Value>>>(self.word)),
+                HELD_FLOAT64_LIST => drop(pointer_of::<Shared<Vec<Float64>>>(self.word)),
+                HELD_ARRAY => drop(pointer_of::<Shared<ArrayValue>>(self.word)),
+                HELD_MAP => drop(pointer_of::<Shared<TextMap>>(self.word)),
+                HELD_JSON => drop(pointer_of::<Shared<SharedJson>>(self.word)),
+                HELD_NATIVE_RESOURCE => drop(pointer_of::<Shared<NativeResourceValue>>(self.word)),
+                _ => drop(Box::from_raw(self.word.cast::<Value>())),
+            }
         }
-        let mut value = std::mem::replace(self, Held(HeldRepr::Unit)).into_value();
-        let result = change(&mut value);
-        *self = Held::new(value);
-        result
     }
 }
 
@@ -5073,12 +5315,14 @@ impl ShareAcrossThreads for Held {
 }
 
 impl From<Value> for Held {
+    #[inline]
     fn from(value: Value) -> Self {
         Held::new(value)
     }
 }
 
 impl From<Box<Value>> for Held {
+    #[inline]
     fn from(value: Box<Value>) -> Self {
         Held::new(*value)
     }
@@ -15444,7 +15688,56 @@ mod held_tests {
                 Shared::new(vec![Value::Int(BigInt::from_i64(1))]),
             ),
             Value::OptionSome(Value::ResultErr(Value::Text("deep".into()))),
+            Value::ResultOk(Value::OptionSome(Value::Record(
+                RecordName::from("Point"),
+                Shared::new(vec![Value::Unit]),
+            ))),
+            nested(4, Value::OptionNone),
+            nested(5, Value::Int(BigInt::from_i64(-3))),
+            nested(6, Value::Text("six".into())),
+            nested(13, Value::List(Shared::new(vec![Value::Bool(true)]))),
         ]
+    }
+
+    /// `value` inside `depth` wrappers, of the three kinds in turn.
+    fn nested(depth: usize, value: Value) -> Value {
+        (0..depth).fold(value, |inner, level| match level % 3 {
+            0 => Value::OptionSome(inner),
+            1 => Value::ResultOk(inner),
+            _ => Value::ResultErr(inner),
+        })
+    }
+
+    /// Wrappers around a one-word value are written beside it, five at most; the sixth is
+    /// in a box. Each is still its own wrapper when read.
+    #[test]
+    fn wrappers_are_counted_and_read_one_at_a_time() {
+        let held = Held::new(nested(3, Value::Int(BigInt::from_i64(8))));
+        assert_eq!(held.wrappers(), 3);
+        assert_eq!(*held.base(), Value::Int(BigInt::from_i64(8)));
+        assert!(held.boxed().is_none());
+        // The value held is Err(Ok(Some(8))): the wrapper added last is the outermost.
+        let Value::ErrOf(second) = &*held.get() else {
+            panic!("the outermost wrapper is Err")
+        };
+        let Value::OkOf(first) = &*second.get() else {
+            panic!("the next wrapper is Ok")
+        };
+        assert_eq!(
+            *first.get(),
+            Value::OptionSome(Value::Int(BigInt::from_i64(8)))
+        );
+        assert_eq!(Held::new(nested(5, Value::Unit)).wrappers(), 5);
+        let six = Held::new(nested(6, Value::Unit));
+        assert_eq!(six.wrappers(), 0);
+        assert!(matches!(six.boxed(), Some(Value::ErrOf(_))));
+        let record = Value::Record(RecordName::from("P"), Shared::new(vec![]));
+        let wrapped = Held::new(Value::OptionSome(record.clone()));
+        assert_eq!(wrapped.wrappers(), 1);
+        assert_eq!(*wrapped.base(), record);
+        assert!(wrapped.boxed().is_none());
+        assert!(wrapped.as_record().is_none());
+        assert!(Held::new(record).as_record().is_some());
     }
 
     #[test]

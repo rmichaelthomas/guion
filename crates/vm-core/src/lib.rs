@@ -8,8 +8,9 @@
 
 use guion_model::{
     Artifact, BigInt, CodecFunction, CryptoFunction, ExternalFunction, FileErrorValue, Float64,
-    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, Op, RegexFunction, RuntimeError,
-    ShareAcrossThreads, Shared, SharedJson, SharedText, Span, TaskErrorValue, TextMap, Type, Value,
+    FsFunction, HeldClass, HttpErrorValue, JsonErrorValue, MathFunction, Op, RegexFunction,
+    RuntimeError, ShareAcrossThreads, Shared, SharedJson, SharedText, Span, TaskErrorValue,
+    TextMap, Type, Value,
 };
 use std::{
     cell::Cell,
@@ -6847,14 +6848,27 @@ pub fn cloned_value_allocation(value: &Value) -> usize {
     let mut wrappers = 0usize;
     let mut value = value;
     while let Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) = value {
-        wrappers += 1;
-        match inner.boxed() {
-            Some(boxed) => value = boxed,
-            // A value held in place is not another wrapper.
-            None => {
+        // The wrapper itself and those written beside the value it holds.
+        wrappers += 1 + inner.wrappers();
+        if inner.base_is_data() {
+            // As `cloned_payload_allocation` charges a scalar or shared data: nothing.
+            return wrappers.saturating_mul(size_of::<Value>());
+        }
+        let base = inner.base();
+        match &*base {
+            Value::SomeOf(_) | Value::OkOf(_) | Value::ErrOf(_) => {
+                // More wrappers than are written beside a value: the rest are in a box.
+                let Some(boxed) = inner.boxed() else {
+                    return wrappers
+                        .saturating_mul(size_of::<Value>())
+                        .saturating_add(cloned_value_allocation(&base));
+                };
+                value = boxed;
+            }
+            base => {
                 return wrappers
                     .saturating_mul(size_of::<Value>())
-                    .saturating_add(cloned_payload_allocation(&inner.get()))
+                    .saturating_add(cloned_payload_allocation(base))
             }
         }
     }
@@ -7300,15 +7314,15 @@ pub fn value_matches_shallow(
     match (value, ty) {
         (Value::List(_), Type::List(_)) => true,
         (Value::Map(_), Type::Map(_) | Type::IntMap(_)) => true,
-        (Value::SomeOf(inner), Type::Option(item)) => {
-            value_matches_shallow(&inner.get(), item, records)
-        }
-        (Value::OkOf(inner), Type::Result(ok, _)) => {
-            value_matches_shallow(&inner.get(), ok, records)
-        }
-        (Value::ErrOf(inner), Type::Result(_, err)) => {
-            value_matches_shallow(&inner.get(), err, records)
-        }
+        (Value::SomeOf(inner), Type::Option(item))
+        | (Value::OkOf(inner), Type::Result(item, _))
+        | (Value::ErrOf(inner), Type::Result(_, item)) => match (inner.class(), &**item) {
+            // As `value_matches` answers these, without lending the value out.
+            (HeldClass::Int(_), Type::Int)
+            | (HeldClass::Text(_), Type::Text)
+            | (HeldClass::Json, Type::Json) => true,
+            _ => value_matches_shallow(&inner.get(), item, records),
+        },
         (Value::Record(name, fields), Type::Record(expected))
             if name.as_str() == expected.as_str() =>
         {
@@ -7402,10 +7416,13 @@ pub fn value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Option
     match value {
         // This check leaves JSON payloads to the boundary check.
         Value::Json(_) => None,
-        Value::OkOf(inner) | Value::SomeOf(inner) => match &*inner.get() {
-            Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
-            Value::Text(s) if s.len() <= limits.max_text_bytes => None,
-            Value::Json(_) | Value::Bool(_) | Value::Float64(_) => None,
+        Value::OkOf(inner) | Value::SomeOf(inner) => match inner.class() {
+            HeldClass::Int(i) if !BigInt::from_i64(i).exceeds_digits(limits.max_integer_digits) => {
+                None
+            }
+            HeldClass::Text(s) if s.len() <= limits.max_text_bytes => None,
+            // `Unit` and `None` are within every limit too.
+            HeldClass::Json | HeldClass::Scalar => None,
             _ => value_limit_error_with_json(value, limits, span, false),
         },
         Value::Int(i) if !i.exceeds_digits(limits.max_integer_digits) => None,
@@ -7451,9 +7468,10 @@ fn stored_value_limit_error(value: &Value, limits: &VmLimits, span: Span) -> Opt
         Value::Record(_, fields) => fields
             .iter()
             .find_map(|field| stored_limit_error(field, limits, span)),
-        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => {
-            stored_limit_error(&inner.get(), limits, span)
-        }
+        Value::SomeOf(inner) | Value::OkOf(inner) | Value::ErrOf(inner) => match inner.class() {
+            HeldClass::Json | HeldClass::Scalar => None,
+            _ => stored_limit_error(&inner.get(), limits, span),
+        },
         _ => value_limit_error_with_json(value, limits, span, false),
     }
 }
