@@ -394,3 +394,49 @@ fn test_feather_batches_of_packed_text() -> Unit:
     assert(unwrap(frame_write_feather_with(unwrap(frame_new([plain])), "temp:as-codes.feather", options)) == 90000)
     assert(unwrap(frame_write_feather_with(unwrap(frame_new([packed])), "temp:as-bytes.feather", options)) == 90000)
     assert(unwrap(read_bytes("temp:as-codes.feather")) == unwrap(read_bytes("temp:as-bytes.feather")))
+
+# The ORC and HDF5 readers give mostly distinct text as offsets and bytes, with the texts and the missing rows written.
+fn test_orc_and_hdf_readers_give_packed_text() -> Unit:
+    var texts: List[Option[Text]] = []
+    var i = 0
+    while i < 70000:
+        if i % 997 == 5:
+            set texts = list_push(texts, None)
+        else:
+            set texts = list_push(texts, Some("row-" + int_to_text(i) + "-é"))
+        set i = i + 1
+    let column = column_text_opt("name", texts)
+    let frame = unwrap(frame_new([column]))
+    let _orc = unwrap(frame_write_orc_with(frame, "temp:read-packed.orc", orc_write_options()))
+    let _fixed = unwrap(frame_write_hdf(frame, "temp:read-packed-fixed.h5", "df"))
+    let table_options = HdfWriteOptions("table", "w", false, [], 0, "zlib", {}, "", false, true, "UTF-8", "strict", false)
+    let _table = unwrap(frame_write_hdf_with(frame, "temp:read-packed-table.h5", "df", table_options))
+    let reads = [unwrap(frame_read_orc("temp:read-packed.orc")), unwrap(frame_read_hdf("temp:read-packed-fixed.h5", "df")), unwrap(frame_read_hdf("temp:read-packed-table.h5", "df"))]
+    for back in reads:
+        let found = unwrap(frame_column(back, "name"))
+        if column_text_form() != 2:
+            assert(column_packed(found))
+        assert(column_equal(found, column))
+
+# Timestamps read from text held as offsets and bytes are those read from a dictionary, errors included.
+fn test_packed_text_parses_timestamps_as_the_dictionary_form() -> Unit:
+    var texts: List[Option[Text]] = []
+    var i = 0
+    while i < 3000:
+        if i % 97 == 3:
+            set texts = list_push(texts, None)
+        else:
+            set texts = list_push(texts, Some("2024-06-" + int_to_text(10 + i % 20) + " 12:" + int_to_text(10 + i % 50) + ":" + int_to_text(10 + i % 49)))
+        set i = i + 1
+    let plain = column_text_opt("at", texts)
+    let packed = unwrap(column_as_packed(plain))
+    for format in ["%Y-%m-%d %H:%M:%S", "", "%d/%m/%Y"]:
+        match column_parse_timestamp(plain, format):
+            Ok(want):
+                assert(column_equal(unwrap(column_parse_timestamp(packed, format)), want))
+            Err(problem):
+                match column_parse_timestamp(packed, format):
+                    Ok(found):
+                        assert(false)
+                    Err(other):
+                        assert(other.message == problem.message)

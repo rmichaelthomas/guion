@@ -461,6 +461,8 @@ fn ranks(rows: &Rows<'_>) -> Vec<i64> {
 /// - 12 the code of each row by first appearance in `ints`, the distinct texts as the column
 /// - 13 the rank of each row's text in code point order, in `ints`
 /// - 18 the code of each row by first appearance in `ints`, without the distinct texts
+/// - 21 each row read as a timestamp under the format `texts[0]`, in microseconds in `ints` (a
+///   missing row 0). An `Err` when a row does not read: the caller words the error.
 /// - 14 the column of `texts`, then of its entries at `picks` when `ints` is `[1]` (-1 an empty row)
 /// - 16 whether at least half of the first 65,536 rows are distinct texts (0 or 1 in `ints`)
 /// - 15 split on `texts[0]` at most `ints[0]` times (negative: every time): the pieces as the
@@ -685,6 +687,26 @@ pub(crate) fn packed_text(
         9 => {
             let needle = argument(0)?;
             flags(&|entry| entry == needle)
+        }
+        21 => {
+            let Ok(format) = crate::strptime::Format::compile(argument(0)?) else {
+                return Ok(refuse("E_TIME_FORMAT", "the format does not read"));
+            };
+            let bad = std::sync::atomic::AtomicBool::new(false);
+            let micros = make_ints(rows.len(), |row| {
+                if !rows.present(row) {
+                    return 0;
+                }
+                format.parse(rows.get(row)).unwrap_or_else(|_| {
+                    bad.store(true, Ordering::Relaxed);
+                    0
+                })
+            });
+            if bad.into_inner() {
+                refuse("E_TIME_PARSE", "a row is not a timestamp")
+            } else {
+                ints_out(micros)
+            }
         }
         10 => {
             let compiled = match crate::compile_regex(argument(0)?, number(0)?, false) {

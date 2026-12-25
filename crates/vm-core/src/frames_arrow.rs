@@ -169,8 +169,15 @@ fn fill_valid(batch: &Batch<'_>, valid: &mut [bool]) -> Option<()> {
         None => valid.fill(true),
         Some(buffer) => {
             let bits = buffer.open()?;
-            for (at, slot) in valid.iter_mut().enumerate() {
-                *slot = bit(&bits, at);
+            // Eight rows to a byte; most bytes have every row present.
+            for (slots, &byte) in valid.chunks_mut(8).zip(bits.iter()) {
+                if byte == u8::MAX {
+                    slots.fill(true);
+                } else {
+                    for (at, slot) in slots.iter_mut().enumerate() {
+                        *slot = byte & (1 << at) != 0;
+                    }
+                }
             }
         }
     }
@@ -233,26 +240,36 @@ const SAMPLED_ROWS: usize = 65_536;
 /// The offsets of a batch of text (checked) and its bytes.
 type BatchText<'a> = (Vec<i64>, std::borrow::Cow<'a, [u8]>);
 
+/// Rows `first..first + count` of the offsets buffer `raw` as `count + 1` numbers, checked:
+/// not negative, not decreasing and not past the `length` bytes of text.
+fn offsets_of(
+    raw: &[u8],
+    first: usize,
+    count: usize,
+    wide: bool,
+    length: usize,
+) -> Option<Vec<i64>> {
+    let width = if wide { 8 } else { 4 };
+    let raw = raw.get(first * width..(first + count + 1) * width)?;
+    let offsets: Vec<i64> = if wide {
+        raw.chunks_exact(8)
+            .map(|chunk| i64::from_le_bytes(chunk.try_into().expect("eight bytes")))
+            .collect()
+    } else {
+        raw.chunks_exact(4)
+            .map(|chunk| i64::from(i32::from_le_bytes(chunk.try_into().expect("four bytes"))))
+            .collect()
+    };
+    let ordered = offsets
+        .windows(2)
+        .fold(true, |good, pair| good & (pair[1] >= pair[0]));
+    (offsets[0] >= 0 && ordered && offsets[count] as u64 <= length as u64).then_some(offsets)
+}
+
 fn batch_text<'a>(batch: &Batch<'a>, wide: bool) -> Option<BatchText<'a>> {
     let raw = batch.values.open()?;
-    let width = if wide { 8 } else { 4 };
-    let offsets: Vec<i64> = raw[..(batch.rows + 1) * width]
-        .chunks_exact(width)
-        .map(|chunk| {
-            if wide {
-                i64::from_le_bytes(chunk.try_into().expect("eight bytes"))
-            } else {
-                i64::from(i32::from_le_bytes(chunk.try_into().expect("four bytes")))
-            }
-        })
-        .collect();
-    if offsets[0] < 0 || offsets.windows(2).any(|pair| pair[1] < pair[0]) {
-        return None;
-    }
     let data = batch.data.open()?;
-    if offsets[batch.rows] as u64 > data.len() as u64 {
-        return None;
-    }
+    let offsets = offsets_of(&raw, 0, batch.rows, wide, data.len())?;
     Some((offsets, data))
 }
 
@@ -267,8 +284,10 @@ fn mostly_distinct(batches: &[Batch<'_>], wide: bool) -> Option<bool> {
         if batch.rows == 0 {
             continue;
         }
-        let (offsets, data) = batch_text(batch, wide)?;
-        for row in 0..batch.rows.min(SAMPLED_ROWS - sampled) {
+        let (raw, data) = (batch.values.open()?, batch.data.open()?);
+        let count = batch.rows.min(SAMPLED_ROWS - sampled);
+        let offsets = offsets_of(&raw, 0, count, wide, data.len())?;
+        for row in 0..count {
             let piece = &data[offsets[row] as usize..offsets[row + 1] as usize];
             // A missing row may hold anything, and counts as one text.
             seen.code(std::str::from_utf8(piece).unwrap_or(""));
@@ -337,7 +356,7 @@ fn packed_text(
         return None;
     }
     let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
-    kept.sort_by_key(|(index, _)| *index);
+    kept.cold_sort_by_key(|(index, _)| *index);
     let total: usize = kept.iter().map(|(_, held)| held.length).sum();
     let mut offsets = vec![0i64; rows + 1];
     let mut data = vec![0u8; total];
@@ -399,6 +418,59 @@ fn packed_text(
     ok.then_some((offsets, data))
 }
 
+/// Fills the mask of every batch and opens the buffers `open` gives of each batch that has rows,
+/// on the pool.
+fn opened<'a, T: Send>(
+    batches: &[Batch<'a>],
+    rows: usize,
+    valid: &mut [bool],
+    open: impl Fn(&Batch<'a>) -> Option<T> + Sync,
+) -> Option<Vec<T>> {
+    let kept: Mutex<Vec<(usize, T)>> = Mutex::new(Vec::new());
+    let jobs = batches.iter().zip(split(valid, batches)).collect();
+    let ok = for_each_batch(jobs, rows, |index, batch, valid| {
+        fill_valid(batch, valid)?;
+        if batch.rows != 0 {
+            let held = open(batch)?;
+            kept.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((index, held));
+        }
+        Some(())
+    });
+    if !ok {
+        return None;
+    }
+    let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
+    kept.cold_sort_by_key(|(index, _)| *index);
+    Some(kept.into_iter().map(|(_, held)| held).collect())
+}
+
+/// One job for each chunk of the rows of each batch: the chunk's first row, what was opened of
+/// its batch, and its stretches of the result and of the mask.
+type Chunk<'j, 'a, H, T> = (&'j Batch<'a>, (usize, &'j H, &'j mut [T], &'j mut [bool]));
+
+fn cut<'j, 'a, H, T>(
+    batches: &'j [Batch<'a>],
+    opened: &'j [H],
+    mut out: &'j mut [T],
+    mut valid: &'j mut [bool],
+) -> Vec<Chunk<'j, 'a, H, T>> {
+    let mut jobs = Vec::new();
+    let with_rows = batches.iter().filter(|batch| batch.rows != 0);
+    for (batch, held) in with_rows.zip(opened) {
+        for first in (0..batch.rows).step_by(CHUNK_ROWS) {
+            let count = CHUNK_ROWS.min(batch.rows - first);
+            let (here, rest) = std::mem::take(&mut out).split_at_mut(count);
+            out = rest;
+            let (there, rest) = std::mem::take(&mut valid).split_at_mut(count);
+            valid = rest;
+            jobs.push((batch, (first, held, here, there)));
+        }
+    }
+    jobs
+}
+
 fn words(bytes: &[u8], rows: usize) -> impl Iterator<Item = [u8; 8]> + '_ {
     bytes[..rows * 8]
         .chunks_exact(8)
@@ -434,42 +506,23 @@ fn build(
     let ok = match kind {
         INT64 => {
             parts.ints = vec![0; rows];
-            let jobs = batches
-                .iter()
-                .zip(split(&mut parts.ints, batches))
-                .zip(split(&mut parts.valid, batches))
-                .map(|((batch, out), valid)| (batch, (out, valid)))
-                .collect();
-            for_each_batch(jobs, rows, |_, batch, (out, valid)| {
-                fill_valid(batch, valid)?;
-                if batch.rows != 0 {
-                    let bytes = batch.values.open()?;
-                    for (slot, word) in out.iter_mut().zip(words(&bytes, batch.rows)) {
-                        *slot = i64::from_le_bytes(word);
-                    }
+            let opened = opened(batches, rows, &mut parts.valid, |batch| batch.values.open())?;
+            let jobs = cut(batches, &opened, &mut parts.ints, &mut parts.valid);
+            for_each_batch(jobs, rows, |_, _, (first, bytes, out, _)| {
+                let words = words(&bytes[first * 8..], out.len());
+                for (slot, word) in out.iter_mut().zip(words) {
+                    *slot = i64::from_le_bytes(word);
                 }
                 Some(())
             })
         }
         FLOAT64 => {
             parts.floats = vec![0.0; rows];
-            let jobs = batches
-                .iter()
-                .zip(split(&mut parts.floats, batches))
-                .zip(split(&mut parts.valid, batches))
-                .map(|((batch, out), valid)| (batch, (out, valid)))
-                .collect();
-            for_each_batch(jobs, rows, |_, batch, (out, valid)| {
-                fill_valid(batch, valid)?;
-                if batch.rows == 0 {
-                    return Some(());
-                }
-                let bytes = batch.values.open()?;
-                for ((slot, there), word) in out
-                    .iter_mut()
-                    .zip(valid.iter_mut())
-                    .zip(words(&bytes, batch.rows))
-                {
+            let opened = opened(batches, rows, &mut parts.valid, |batch| batch.values.open())?;
+            let jobs = cut(batches, &opened, &mut parts.floats, &mut parts.valid);
+            for_each_batch(jobs, rows, |_, _, (first, bytes, out, valid)| {
+                let words = words(&bytes[first * 8..], out.len());
+                for ((slot, there), word) in out.iter_mut().zip(valid.iter_mut()).zip(words) {
                     let value = f64::from_le_bytes(word);
                     if value.is_finite() {
                         *slot = value;
@@ -484,19 +537,13 @@ fn build(
         }
         BOOL => {
             parts.flags = vec![false; rows];
-            let jobs = batches
-                .iter()
-                .zip(split(&mut parts.flags, batches))
-                .zip(split(&mut parts.valid, batches))
-                .map(|((batch, out), valid)| (batch, (out, valid)))
-                .collect();
-            for_each_batch(jobs, rows, |_, batch, (out, valid)| {
-                fill_valid(batch, valid)?;
-                if batch.rows != 0 {
-                    let bytes = batch.values.open()?;
-                    for (at, slot) in out.iter_mut().enumerate() {
-                        *slot = bit(&bytes, at);
-                    }
+            let opened = opened(batches, rows, &mut parts.valid, |batch| batch.values.open())?;
+            let jobs = cut(batches, &opened, &mut parts.flags, &mut parts.valid);
+            for_each_batch(jobs, rows, |_, _, (first, bytes, out, _)| {
+                // A chunk starts at a multiple of eight rows.
+                let bytes = &bytes[first / 8..];
+                for (at, slot) in out.iter_mut().enumerate() {
+                    *slot = bit(bytes, at);
                 }
                 Some(())
             })
@@ -505,43 +552,16 @@ fn build(
             parts.codes = vec![0; rows];
             let wide = kind == LARGE_UTF8;
             // Each batch's buffers are opened once; the rows are then taken a chunk at a time.
-            let opened: Mutex<Vec<(usize, BatchText<'_>)>> = Mutex::new(Vec::new());
-            let jobs = batches
-                .iter()
-                .zip(split(&mut parts.valid, batches))
-                .collect();
-            let ok = for_each_batch(jobs, rows, |index, batch, valid| {
-                fill_valid(batch, valid)?;
-                if batch.rows != 0 {
-                    let text = batch_text(batch, wide)?;
-                    opened
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push((index, text));
-                }
-                Some(())
-            });
-            if !ok {
-                return None;
-            }
-            let mut opened = opened.into_inner().unwrap_or_else(|e| e.into_inner());
-            opened.sort_by_key(|(index, _)| *index);
-            let mut texts = opened.iter();
+            let opened = opened(batches, rows, &mut parts.valid, |batch| {
+                Some((batch.values.open()?, batch.data.open()?))
+            })?;
+            let jobs = cut(batches, &opened, &mut parts.codes, &mut parts.valid);
+            let lengths: Vec<usize> = jobs.iter().map(|(_, (_, _, c, _))| c.len()).collect();
             let kept: Mutex<Vec<(usize, Dictionary)>> = Mutex::new(Vec::new());
-            let mut jobs = Vec::new();
-            let mut codes_left = parts.codes.as_mut_slice();
-            for batch in batches.iter().filter(|batch| batch.rows != 0) {
-                let (_, (offsets, data)) = texts.next()?;
-                for first in (0..batch.rows).step_by(CHUNK_ROWS) {
-                    let count = CHUNK_ROWS.min(batch.rows - first);
-                    let (codes, rest) = std::mem::take(&mut codes_left).split_at_mut(count);
-                    codes_left = rest;
-                    jobs.push((batch, (&offsets[first..first + count + 1], &**data, codes)));
-                }
-            }
-            let lengths: Vec<usize> = jobs.iter().map(|(_, (_, _, codes))| codes.len()).collect();
-            let ok = for_each_batch(jobs, rows, |index, _, (cut, data, codes)| {
-                let dictionary = text_codes(cut, data, codes, budget)?;
+            let ok = for_each_batch(jobs, rows, |index, _, (first, held, codes, _)| {
+                let (raw, data) = held;
+                let ends = offsets_of(raw, first, codes.len(), wide, data.len())?;
+                let dictionary = text_codes(&ends, data, codes, budget)?;
                 kept.lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push((index, dictionary));
@@ -556,27 +576,55 @@ fn build(
             kept.cold_sort_by_key(|(index, _)| *index);
             let distinct: usize = kept.iter().map(|(_, part)| part.ends.len()).sum();
             let mut whole = Dictionary::for_rows(distinct);
+            let remaps: Vec<Vec<i64>> = kept
+                .into_iter()
+                .map(|(_, part)| {
+                    part.hashes
+                        .iter()
+                        .enumerate()
+                        .map(|(code, hash)| whole.code_hashed(part.text(code), *hash))
+                        .collect()
+                })
+                .collect();
+            // Then each chunk's codes become the column's, on the pool.
             let mut codes_left = parts.codes.as_mut_slice();
-            for ((_, part), length) in kept.into_iter().zip(lengths) {
+            let mut jobs = Vec::with_capacity(remaps.len());
+            let chunked = batches
+                .iter()
+                .flat_map(|batch| std::iter::repeat_n(batch, batch.rows.div_ceil(CHUNK_ROWS)));
+            for ((batch, remap), length) in chunked.zip(&remaps).zip(lengths) {
                 let (codes, rest) = std::mem::take(&mut codes_left).split_at_mut(length);
                 codes_left = rest;
-                let remap: Vec<i64> = part
-                    .hashes
-                    .iter()
-                    .enumerate()
-                    .map(|(code, hash)| whole.code_hashed(part.text(code), *hash))
-                    .collect();
+                jobs.push((batch, (remap, codes)));
+            }
+            let ok = for_each_batch(jobs, rows, |_, _, (remap, codes)| {
                 for slot in codes {
                     *slot = remap[*slot as usize];
                 }
-            }
+                Some(())
+            });
             parts.dictionary = (0..whole.ends.len())
                 .map(|code| Value::Text(whole.text(code).into()))
                 .collect();
-            true
+            ok
         }
     };
     ok.then_some(parts)
+}
+
+/// How many texts `text_codes` remembers by their bytes.
+const RECENT: usize = 1 << 13;
+
+/// A text of under 16 bytes at `from..to` as one number, its length in the top byte.
+#[inline]
+fn short_key(data: &[u8], from: usize, to: usize) -> Option<u128> {
+    let length = to.checked_sub(from)?;
+    if length >= 16 {
+        return None;
+    }
+    let held = data.get(from..from + 16)?;
+    let word = u128::from_le_bytes(held.try_into().expect("sixteen bytes"));
+    Some((word & ((1u128 << (8 * length)) - 1)) | ((length as u128) << 120))
 }
 
 /// The codes of one chunk of rows, whose offsets into `data` are `cut`, and its dictionary;
@@ -586,12 +634,29 @@ fn text_codes(cut: &[i64], data: &[u8], codes: &mut [i64], budget: &Budget) -> O
     // The rows' bytes are checked as one text, and each row then only for where it is cut.
     let first = cut[0] as usize;
     let whole = std::str::from_utf8(&data[first..cut[codes.len()] as usize]).ok()?;
+    // A short text seen lately is found by its bytes, without hashing it as a text. Equal bytes
+    // of a whole text met before are a whole text here too.
+    let mut recent = vec![(u128::MAX, 0i64); RECENT];
     for (row, slot) in codes.iter_mut().enumerate() {
         if row % 4096 == 0 && budget.is_cancelled() {
             return None;
         }
-        let piece = whole.get(cut[row] as usize - first..cut[row + 1] as usize - first)?;
-        *slot = dictionary.code(piece);
+        let (from, to) = (cut[row] as usize, cut[row + 1] as usize);
+        let key = short_key(data, from, to);
+        let at = key.map(|key| {
+            let folded = (key as u64) ^ ((key >> 64) as u64);
+            (folded.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - 13)) as usize
+        });
+        if let (Some(key), Some(at)) = (key, at) {
+            if recent[at].0 == key {
+                *slot = recent[at].1;
+                continue;
+            }
+        }
+        *slot = dictionary.code(whole.get(from - first..to - first)?);
+        if let (Some(key), Some(at)) = (key, at) {
+            recent[at] = (key, *slot);
+        }
     }
     Some(dictionary)
 }
@@ -609,11 +674,11 @@ fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
         parts.codes.len(),
     );
     // No mask when every row is present.
-    let valid = if !parts.valid.contains(&false) {
-        Vec::new()
-    } else {
-        parts.valid
-    };
+    let every = parts
+        .valid
+        .chunks(4096)
+        .all(|chunk| chunk.iter().fold(true, |all, there| all & there));
+    let valid = if every { Vec::new() } else { parts.valid };
     let present = valid.len();
     let packed = (parts.offsets.len(),);
     let packed_bytes = parts.data.len();
@@ -801,5 +866,43 @@ mod tests {
         let plan = plan(2, (0, 16), (0, 0), -1);
         assert_eq!(built(body([1.0, f64::NAN]), &plan, FLOAT64), Some(2));
         assert_eq!(built(body([1.0, f64::INFINITY]), &plan, FLOAT64), None);
+    }
+
+    /// Short texts that differ only in length, in a NUL or past the eighth byte get codes of
+    /// their own, in order of first appearance.
+    #[test]
+    fn short_texts_have_codes_of_their_own() {
+        let words = [
+            "",
+            "a",
+            "a\0",
+            "abcdefgh",
+            "abcdefghi",
+            "abcdefghj",
+            "é",
+            "a",
+            "",
+            "abcdefghijklmno",
+            "abcdefghijklmnop",
+            "abcdefghijklmno",
+            "abcdefgh",
+        ];
+        let mut data = Vec::new();
+        let mut cut = vec![0i64];
+        for word in words {
+            data.extend_from_slice(word.as_bytes());
+            cut.push(data.len() as i64);
+        }
+        data.resize(data.len() + 32, b'x');
+        let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
+        let mut codes = vec![0; words.len()];
+        let dictionary = text_codes(&cut, &data, &mut codes, &budget).expect("codes");
+        for (word, &code) in words.iter().zip(&codes) {
+            assert_eq!(dictionary.text(code as usize), *word);
+        }
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 1, 0, 7, 8, 7, 3]);
+        // A row cut inside a character is wrong even when its bytes are all there.
+        let mut split = vec![0; 2];
+        assert!(text_codes(&[0, 1, 2], "é".as_bytes(), &mut split, &budget).is_none());
     }
 }

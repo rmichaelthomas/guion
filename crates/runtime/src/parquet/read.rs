@@ -647,6 +647,8 @@ pub(super) enum Out {
     Codes(Vec<i64>),
     /// The texts of a packed column: their bytes and where each ends.
     Texts(Vec<u8>, Vec<usize>),
+    /// Text already appended to a packed column's bytes: where each present value ends.
+    Appended(Vec<usize>),
     /// Values of an unannotated binary column, as they are in the file: text when they are all
     /// UTF-8, otherwise bytes.
     Blobs(Vec<Vec<u8>>),
@@ -770,6 +772,17 @@ impl Builder {
             Out::Floats(values) => scatter!(self.floats, values, 0.0),
             Out::Flags(values) => scatter!(self.flags, values, false),
             Out::Codes(values) => scatter!(self.codes, values, 0),
+            Out::Appended(ends) => {
+                // The bytes are in `data` already; a missing row ends where the last one did.
+                let mut next = ends.iter();
+                let mut last = self.offsets.last().map_or(0, |&end| end as usize);
+                for row in 0..rows {
+                    if valid.is_none_or(|valid| valid[row]) {
+                        last = *next.next().expect("one value per valid row");
+                    }
+                    self.offsets.push(last as i64);
+                }
+            }
             Out::Texts(data, ends) => {
                 let base = self.data.len();
                 self.data.extend_from_slice(&data);
@@ -857,6 +870,38 @@ impl Builder {
         }
         self.consider_packing();
         Ok(())
+    }
+
+    /// Appends the `count` values of a PLAIN page of text to the bytes of a packed column and
+    /// gives where each ends; `None`, with nothing appended, for a page that is cut short or
+    /// holds a value that is not UTF-8. [`Builder::append`] takes the ends next.
+    fn take_plain(&mut self, page: &[u8], count: usize) -> Option<Vec<usize>> {
+        // Each value takes at least its four-byte length, which bounds `count` by the data.
+        if count > page.len() / 4 {
+            return None;
+        }
+        let base = self.data.len();
+        let mut ends = Vec::with_capacity(count);
+        self.data.reserve(page.len() - count * 4);
+        let mut rest = page;
+        for _ in 0..count {
+            let value = rest.split_first_chunk::<4>().and_then(|(prefix, after)| {
+                after.split_at_checked(u32::from_le_bytes(*prefix) as usize)
+            });
+            let Some((value, after)) = value else {
+                self.data.truncate(base);
+                return None;
+            };
+            self.data.extend_from_slice(value);
+            ends.push(self.data.len());
+            rest = after;
+        }
+        let whole = std::str::from_utf8(&self.data[base..]);
+        if !whole.is_ok_and(|text| ends.iter().all(|&end| text.is_char_boundary(end - base))) {
+            self.data.truncate(base);
+            return None;
+        }
+        Some(ends)
     }
 
     /// Puts the rows read so far into offsets and bytes and lets the dictionary go.
@@ -1580,7 +1625,7 @@ impl ChunkReader<'_> {
                 Out::Micros(values, rems) => DictOut::Micros(values, rems),
                 Out::Floats(values) => DictOut::Floats(values),
                 Out::Flags(values) => DictOut::Flags(values),
-                Out::Codes(_) | Out::Texts(..) | Out::Blobs(_) => {
+                Out::Codes(_) | Out::Texts(..) | Out::Appended(_) | Out::Blobs(_) => {
                     unreachable!("scalars never give codes")
                 }
             }
@@ -1664,6 +1709,19 @@ impl ChunkReader<'_> {
                     Out::Codes(codes)
                 }
             });
+        }
+        if builder.packed
+            && encoding == md::PLAIN
+            && self.leaf.physical == md::BYTE_ARRAY
+            && self.conv != Conv::Uuid
+            && self.conv != Conv::Binary
+            && self.conv.kind() == Kind::Text
+        {
+            // Straight into the column's buffer. A page that is short or not UTF-8 is left to
+            // the general reading below, which words the error.
+            if let Some(ends) = builder.take_plain(data, count) {
+                return Ok(Out::Appended(ends));
+            }
         }
         let values = physical_values(
             self.leaf.physical,

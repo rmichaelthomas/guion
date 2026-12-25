@@ -3302,11 +3302,13 @@ impl<'a> Converter<'a> {
                         let present = !missing(field);
                         if present {
                             let bytes = field.unwrap_or_default();
-                            match std::str::from_utf8(bytes) {
-                                Ok(_) => column.data.extend_from_slice(bytes),
-                                Err(_) => column
+                            // Most fields are ASCII, which is seen without a call.
+                            if bytes.is_ascii() || std::str::from_utf8(bytes).is_ok() {
+                                column.data.extend_from_slice(bytes);
+                            } else {
+                                column
                                     .data
-                                    .extend_from_slice(String::from_utf8_lossy(bytes).as_bytes()),
+                                    .extend_from_slice(String::from_utf8_lossy(bytes).as_bytes());
                             }
                         }
                         column.valid.push(present);

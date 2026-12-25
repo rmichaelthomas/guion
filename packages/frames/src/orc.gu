@@ -1298,7 +1298,14 @@ fn orc_string_column(ctx: OrcCtx, id: Int, name: Text, valid: Array[bool], prese
             return column_from_bytes(name, offsets, bytes_slice(data, 0, total), valid)
         if present == 0:
             return column_from_codes(name, array_i64_zeros([rows]), [], valid)
-        let found = orc_text_mapping(name, bytes_slice(data, 0, total), orc_offsets_of(compact))?
+        # mostly distinct texts stay as offsets and bytes: a missing row has no bytes, so the lengths of every row cut them
+        let whole = bytes_slice(data, 0, total)
+        match column_text_cells(name, whole, orc_offsets_of(lengths), 0, "utf-8"):
+            Some(packed):
+                return Ok(column_with_valid(packed, valid))
+            None:
+                let dictionary_form = true
+        let found = orc_text_mapping(name, whole, orc_offsets_of(compact))?
         return column_from_codes(name, orc_spread_i64(found.codes, valid)?, found.unique, valid)
     if binary:
         return Err(orc_fail("a binary column `" + name + "` is dictionary encoded"))

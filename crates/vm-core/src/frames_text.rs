@@ -762,6 +762,9 @@ fn bytes_error(code: &str, message: impl Into<String>) -> Value {
 /// codes: Array[i64], valid: Array[bool], max_bytes: Int)` to `Result[List[Bytes], StdError]`.
 /// A missing row is empty. The offsets are little-endian, 32 bits each when the text ends within
 /// them and 64 bits each otherwise. A column past `max_bytes`, or with a code outside the
+/// The rows `arrow_text` lays out at a time.
+const TEXT_RUN: usize = 1 << 16;
+
 /// dictionary, is an `Err`: the caller reads it the long way, which says why.
 pub(crate) fn arrow_text(
     operands: &[Value],
@@ -781,36 +784,74 @@ pub(crate) fn arrow_text(
     }
     let refuse =
         |code: &str, message: &str| Ok(Value::ResultErr(Box::new(bytes_error(code, message))));
-    let mut total: u64 = 0;
-    for (&code, &present) in codes.iter().zip(valid.iter()) {
-        if present && !entries.is_empty() {
-            let Some(entry) = usize::try_from(code).ok().and_then(|at| entries.get(at)) else {
-                return refuse("E_BYTES_RANGE", "a code is outside the entries");
-            };
-            total = total.saturating_add(entry.len() as u64);
+    let texts: Vec<&[u8]> = entries.iter().map(|entry| entry.as_bytes()).collect();
+    // The bytes of each run of rows, which says where the run's text goes.
+    let mut totals = Vec::with_capacity(codes.len().div_ceil(TEXT_RUN));
+    for (codes, valid) in codes.chunks(TEXT_RUN).zip(valid.chunks(TEXT_RUN)) {
+        let mut length = 0usize;
+        for (&code, &present) in codes.iter().zip(valid) {
+            if present && !texts.is_empty() {
+                let Some(entry) = usize::try_from(code).ok().and_then(|at| texts.get(at)) else {
+                    return refuse("E_BYTES_RANGE", "a code is outside the entries");
+                };
+                length = length.saturating_add(entry.len());
+            }
         }
+        totals.push(length);
     }
+    let total = totals
+        .iter()
+        .fold(0u64, |sum, &length| sum.saturating_add(length as u64));
     let narrow = total <= i32::MAX as u64;
     let width = if narrow { 4 } else { 8 };
-    let held = total.saturating_add((codes.len() as u64 + 1) * width);
+    let held = total.saturating_add((codes.len() as u64 + 1) * width as u64);
     if total > max || !usize::try_from(held).is_ok_and(|held| budget.allocate(held)) {
         return refuse("E_BYTES_LIMIT", "the column holds too much text");
     }
-    let mut data = Vec::with_capacity(total as usize);
-    let mut offsets = Vec::with_capacity((codes.len() + 1) * width as usize);
-    let push = |offsets: &mut Vec<u8>, end: usize| {
-        if narrow {
-            offsets.extend_from_slice(&(end as u32).to_le_bytes());
-        } else {
-            offsets.extend_from_slice(&(end as u64).to_le_bytes());
+    let mut data = vec![0u8; total as usize];
+    let mut offsets = vec![0u8; (codes.len() + 1) * width];
+    {
+        let mut jobs = Vec::with_capacity(totals.len());
+        let mut data_left = data.as_mut_slice();
+        let mut ends_left = &mut offsets[width..];
+        let mut base = 0usize;
+        for ((codes, valid), &length) in codes
+            .chunks(TEXT_RUN)
+            .zip(valid.chunks(TEXT_RUN))
+            .zip(&totals)
+        {
+            let (out, rest) = std::mem::take(&mut data_left).split_at_mut(length);
+            data_left = rest;
+            let (ends, rest) = std::mem::take(&mut ends_left).split_at_mut(codes.len() * width);
+            ends_left = rest;
+            jobs.push((codes, valid, base, out, ends));
+            base += length;
         }
-    };
-    push(&mut offsets, 0);
-    for (&code, &present) in codes.iter().zip(valid.iter()) {
-        if present && !entries.is_empty() {
-            data.extend_from_slice(entries[code as usize].as_bytes());
-        }
-        push(&mut offsets, data.len());
+        let threads = crate::parallel::threads_for_elements(codes.len());
+        let queue = std::sync::Mutex::new(jobs.into_iter());
+        let texts = &texts;
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((codes, valid, base, out, ends)) = next else {
+                return;
+            };
+            let mut at = 0usize;
+            for ((&code, &present), end) in
+                codes.iter().zip(valid).zip(ends.chunks_exact_mut(width))
+            {
+                if present && !texts.is_empty() {
+                    let entry = texts[code as usize];
+                    out[at..at + entry.len()].copy_from_slice(entry);
+                    at += entry.len();
+                }
+                let to = (base + at) as u64;
+                if width == 4 {
+                    end.copy_from_slice(&(to as u32).to_le_bytes());
+                } else {
+                    end.copy_from_slice(&to.to_le_bytes());
+                }
+            }
+        });
     }
     Ok(Value::ResultOk(Box::new(Value::List(Shared::new(vec![
         Value::Bytes(offsets.into()),
