@@ -3814,11 +3814,15 @@ struct TextHeader {
     /// The number of Unicode scalars once counted, or `SCALARS_UNKNOWN`. Any thread that
     /// counts stores the same number, so relaxed loads and stores suffice.
     scalars: std::sync::atomic::AtomicUsize,
+    /// `TextMap::hash_key` of the bytes once computed, or `HASH_UNKNOWN`, cleared when an
+    /// append changes them.
+    hash: std::sync::atomic::AtomicU64,
 }
 
 const TEXT_HEADER_BYTES: usize = std::mem::size_of::<TextHeader>();
 const TEXT_GROWABLE: usize = 1 << (usize::BITS - 1);
 const SCALARS_UNKNOWN: usize = usize::MAX;
+const HASH_UNKNOWN: u64 = 0;
 
 // SAFETY: the bytes are mutated only through `&mut SharedText` while the count is one, and the
 // count follows the rules in the `shared` module.
@@ -3851,6 +3855,7 @@ impl SharedText {
                 len: text.len(),
                 capacity: capacity | if growable { TEXT_GROWABLE } else { 0 },
                 scalars: std::sync::atomic::AtomicUsize::new(SCALARS_UNKNOWN),
+                hash: std::sync::atomic::AtomicU64::new(HASH_UNKNOWN),
             });
             std::ptr::copy_nonoverlapping(text.as_ptr(), raw.add(TEXT_HEADER_BYTES), text.len());
         }
@@ -3898,6 +3903,24 @@ impl SharedText {
             .scalars
             .store(scalars, std::sync::atomic::Ordering::Relaxed);
         scalars
+    }
+
+    /// `TextMap::hash_key` of this text, computed once and remembered, as Python remembers a
+    /// string's hash. A text whose hash is `HASH_UNKNOWN` is hashed each time.
+    #[inline]
+    pub fn key_hash(&self) -> u64 {
+        let cached = self
+            .header()
+            .hash
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if cached != HASH_UNKNOWN {
+            return cached;
+        }
+        let hash = TextMap::hash_key(self);
+        self.header()
+            .hash
+            .store(hash, std::sync::atomic::Ordering::Relaxed);
+        hash
     }
 
     pub fn ptr_eq(left: &Self, right: &Self) -> bool {
@@ -3959,6 +3982,7 @@ impl SharedText {
             let bytes = text.0.as_ptr().cast::<u8>().add(TEXT_HEADER_BYTES);
             std::ptr::copy_nonoverlapping(more.as_ptr(), bytes.add(len), more.len());
             (*text.0.as_ptr()).len = needed;
+            *(*text.0.as_ptr()).hash.get_mut() = HASH_UNKNOWN;
             let scalars = (*text.0.as_ptr()).scalars.get_mut();
             if *scalars != SCALARS_UNKNOWN {
                 *scalars += more.chars().count();
@@ -4689,10 +4713,28 @@ impl TextMap {
         self.get(key).is_some()
     }
 
+    /// [`Self::get`] for a key that is a text value, which remembers its hash.
+    #[inline]
+    pub fn get_text(&self, key: &SharedText) -> Option<&Value> {
+        self.get_hashed(key.key_hash(), key)
+    }
+
+    /// [`Self::get_mut`] for a key that is a text value.
+    #[inline]
+    pub fn get_text_mut(&mut self, key: &SharedText) -> Option<&mut Value> {
+        self.get_mut_hashed(key.key_hash(), key)
+    }
+
+    /// [`Self::contains_key`] for a key that is a text value.
+    #[inline]
+    pub fn contains_text(&self, key: &SharedText) -> bool {
+        self.get_text(key).is_some()
+    }
+
     /// Keys are shared, so copying a map or adding a `Text` value as a key copies no key bytes.
     pub fn insert(&mut self, key: impl Into<SharedText>, value: Value) -> Option<Value> {
         let key = key.into();
-        let hash = Self::hash_key(&key);
+        let hash = key.key_hash();
         if let Some(existing) = self.get_mut_hashed(hash, &key) {
             return Some(std::mem::replace(existing, value));
         }
@@ -14856,4 +14898,19 @@ pub fn reaches_instruction(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod key_hash_tests {
+    use super::*;
+
+    /// A text remembers its map hash, and forgets it when an append changes its bytes.
+    #[test]
+    fn an_append_changes_the_remembered_hash() {
+        let mut text = SharedText::concat("ab", "c", 16, true);
+        assert_eq!(text.key_hash(), TextMap::hash_key("abc"));
+        assert_eq!(text.key_hash(), TextMap::hash_key("abc"));
+        assert!(SharedText::try_append(&mut text, "d"));
+        assert_eq!(text.key_hash(), TextMap::hash_key("abcd"));
+    }
 }

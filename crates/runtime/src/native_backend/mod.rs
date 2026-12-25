@@ -6649,6 +6649,7 @@ fn native_eligibility_report(
         })
         .collect();
     let (value_users, value_bound) = value_bound_functions(&artifact.functions);
+    let value_targets = function_value_targets(&artifact.functions);
     let mut rejected: Vec<Option<NativeFunctionRejectionProfile>> = artifact
         .functions
         .iter()
@@ -6711,6 +6712,15 @@ fn native_eligibility_report(
                     name: function.name.clone(),
                     reason_code: "function_too_large".into(),
                     reason: "the function is too long, with too many locals or calls or too deep a stack, to be analysed for machine code".into(),
+                    blocking_instruction: None,
+                    blocking_callee: None,
+                });
+            }
+            if value_targets.binary_search(&index).is_ok() && returns_an_extension(function) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "text_return_through_value".into(),
+                    reason: "a call through a function value may or may not hold the text this returns an extension of, which decides what the extension is charged, and only the interpreter can tell".into(),
                     blocking_instruction: None,
                     blocking_callee: None,
                 });
@@ -6890,6 +6900,55 @@ fn value_bound_instruction(function: &Function, users: &[bool]) -> Option<String
                     )
                 })
         })
+}
+
+/// Whether `function` returns a concatenation whose left side the interpreter may extend in
+/// place: one that is not a constant or an earlier concatenation, neither of which can grow. The
+/// interpreter lets the function's names go before making the returned text, so it extends that
+/// side when nothing else holds it.
+fn returns_an_extension(function: &Function) -> bool {
+    if function.result != Type::Text {
+        return false;
+    }
+    let Some(depths) = stack_depths(function) else {
+        return true;
+    };
+    let targets = jump_targets(function);
+    // The instruction that pushed each value on the stack, where it is known.
+    let mut producers: Vec<Option<usize>> = Vec::new();
+    for (ip, instruction) in function.code.iter().enumerate() {
+        let Some(depth) = depths[ip] else {
+            producers.clear();
+            continue;
+        };
+        if targets[ip] || producers.len() != depth {
+            producers = vec![None; depth];
+        }
+        if matches!(instruction.op, Op::Add)
+            && depth >= 2
+            && function
+                .code
+                .get(ip + 1)
+                .is_some_and(|next| matches!(next.op, Op::Return))
+        {
+            let fixed = producers[depth - 2].is_some_and(|left| {
+                matches!(
+                    function.code[left].op,
+                    Op::Const(_) | Op::Add | Op::NumberToText
+                )
+            });
+            if !fixed {
+                return true;
+            }
+        }
+        let Some((pops, pushes)) = stack_effect(&instruction.op) else {
+            producers.clear();
+            continue;
+        };
+        producers.truncate(producers.len().saturating_sub(pops));
+        producers.extend(std::iter::repeat_n(Some(ip), pushes));
+    }
+    false
 }
 
 /// The functions that reach the value bridge, and among them those left to the interpreter:
@@ -7354,7 +7413,7 @@ fn native_fn_type_ok(ty: &Type, records: &[guion_model::RecordDefinition]) -> bo
 
 /// Every function some `MakeFn` or `MakeClosure` names: the only functions a function value can
 /// call.
-pub(crate) fn function_value_targets(functions: &[Function]) -> Vec<usize> {
+fn function_value_targets(functions: &[Function]) -> Vec<usize> {
     let mut targets: Vec<usize> = functions
         .iter()
         .flat_map(|function| function.code.iter())

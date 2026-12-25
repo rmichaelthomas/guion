@@ -5,11 +5,11 @@
 //! HTTP response decoding, Unicode case folding and normalization, HMAC-SHA-256, gzip and zlib
 //! over bytes, YAML, and TOML documents.
 
-use crate::json_decode::{parse_unique_shared_json, JsonDecodeError};
+use crate::json_decode::{parse_unique_measured_json, JsonDecodeError};
 use crate::services::TomlRegistry;
 use crate::{
-    charge_allocation, encoded_json_string_len, finish_json_value, finish_shared_json,
-    json_exact_integer, Budget, HostOpContext, VmLimits,
+    charge_allocation, encoded_json_string_len, finish_json_value, finish_measured_json,
+    finish_shared_json, json_exact_integer, Budget, HostOpContext, VmLimits,
 };
 use guion_model::{
     Artifact, BigInt, FileErrorValue, Float64, HttpErrorValue, NativeResourceValue, Op,
@@ -2374,13 +2374,13 @@ pub fn http_response_json_value(
     // response's existing bytes in place, without allocating an intermediate Text.
     charge_allocation(budget, body.len(), span)?;
     let parse_started = budget.runtime_profile.as_ref().map(|_| Instant::now());
-    let parsed = parse_unique_shared_json(text);
+    let parsed = parse_unique_measured_json(text, limits.max_integer_digits);
     if let (Some(profile), Some(started)) = (&budget.runtime_profile, parse_started) {
         profile.record_json_parse(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
     }
     match parsed {
-        Ok(value) => {
-            let value = finish_shared_json(value, limits, budget, span)?;
+        Ok((value, metrics)) => {
+            let value = finish_measured_json(value, &metrics, limits, budget, span)?;
             Ok(Value::ResultOk(Box::new(value)))
         }
         Err(JsonDecodeError::Parse(error)) => {

@@ -4,6 +4,8 @@
 use guion_json::{Code, Duplicates, Parser, ValueBuilder};
 use guion_model::{SharedJson, SharedJsonBuilder};
 
+use crate::{encoded_json_string_len, JsonMetrics};
+
 /// The line and column (both 1-based) of byte `offset` in `source`.
 pub fn source_position(source: &str, offset: usize) -> (usize, usize) {
     let prefix = &source[..offset.min(source.len())];
@@ -50,4 +52,196 @@ pub fn parse_unique_shared_json(source: &str) -> Result<SharedJson, JsonDecodeEr
         .duplicates(Duplicates::Reject)
         .parse_document(&mut SharedJsonBuilder)
         .map_err(JsonDecodeError::from)
+}
+
+/// Parses `source` as [`parse_unique_shared_json`] does and measures the value as it is built, so
+/// the limits can be checked and the allocation charged without walking the finished value. The
+/// metrics equal those [`crate::shared_json_metrics`] gives for the result.
+pub fn parse_unique_measured_json(
+    source: &str,
+    max_integer_digits: usize,
+) -> Result<(SharedJson, JsonMetrics), JsonDecodeError> {
+    let mut builder = MeasuringBuilder {
+        inner: SharedJsonBuilder,
+        max_integer_digits,
+        open: 0,
+        metrics: JsonMetrics {
+            depth: 0,
+            item_count: 0,
+            oversized_integer: false,
+            allocation_bytes: 0,
+            encoded_len: 0,
+        },
+    };
+    let value = Parser::from_str(source)
+        .duplicates(Duplicates::Reject)
+        .parse_document(&mut builder)
+        .map_err(JsonDecodeError::from)?;
+    Ok((value, builder.metrics))
+}
+
+/// [`SharedJsonBuilder`] with running totals. The items and encoded bytes are sums over the nodes
+/// of the value and the depth is the most containers open at once. The allocation charge is that of
+/// the outermost node alone, which is the node finished last. A repeated key fails the parse, so no
+/// node counted here is dropped from the result.
+struct MeasuringBuilder {
+    inner: SharedJsonBuilder,
+    max_integer_digits: usize,
+    open: usize,
+    metrics: JsonMetrics,
+}
+
+impl MeasuringBuilder {
+    #[inline]
+    fn node(&mut self, extra_bytes: usize, encoded_len: usize) {
+        self.metrics.allocation_bytes =
+            std::mem::size_of::<SharedJson>().saturating_add(extra_bytes);
+        self.metrics.encoded_len = self.metrics.encoded_len.saturating_add(encoded_len);
+    }
+
+    #[inline]
+    fn enter(&mut self) {
+        self.open += 1;
+        self.metrics.depth = self.metrics.depth.max(self.open);
+    }
+
+    #[inline]
+    fn leave(&mut self, items: usize, extra_bytes: usize) {
+        self.open -= 1;
+        self.metrics.item_count = self.metrics.item_count.saturating_add(items);
+        self.node(extra_bytes, 2usize.saturating_add(items.saturating_sub(1)));
+    }
+}
+
+impl guion_json::Builder for MeasuringBuilder {
+    type Value = SharedJson;
+    type Array = <SharedJsonBuilder as guion_json::Builder>::Array;
+    /// The object and what its members are charged.
+    type Object = (<SharedJsonBuilder as guion_json::Builder>::Object, usize);
+
+    fn null(&mut self) -> SharedJson {
+        self.node(0, 4);
+        self.inner.null()
+    }
+
+    fn boolean(&mut self, value: bool) -> SharedJson {
+        self.node(0, if value { 4 } else { 5 });
+        self.inner.boolean(value)
+    }
+
+    fn number(&mut self, number: guion_json::Number) -> SharedJson {
+        let text = number.as_str();
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        if digits.len() > self.max_integer_digits
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            self.metrics.oversized_integer = true;
+        }
+        let len = text.len();
+        self.node(len, len);
+        self.inner.number(number)
+    }
+
+    fn string(&mut self, text: &str) -> SharedJson {
+        self.node(text.len(), encoded_json_string_len(text));
+        self.inner.string(text)
+    }
+
+    fn new_array(&mut self) -> Self::Array {
+        self.enter();
+        self.inner.new_array()
+    }
+
+    fn push(&mut self, array: &mut Self::Array, value: SharedJson) {
+        self.inner.push(array, value);
+    }
+
+    fn finish_array(&mut self, array: Self::Array) -> SharedJson {
+        let extra = crate::json_array_bytes(array.capacity());
+        self.leave(array.len(), extra);
+        self.inner.finish_array(array)
+    }
+
+    fn new_object(&mut self) -> Self::Object {
+        self.enter();
+        (self.inner.new_object(), 0)
+    }
+
+    fn contains(&self, object: &Self::Object, key: &str) -> bool {
+        self.inner.contains(&object.0, key)
+    }
+
+    fn insert(&mut self, object: &mut Self::Object, key: String, value: SharedJson) {
+        object.1 = object.1.saturating_add(crate::json_member_bytes(&key));
+        self.metrics.encoded_len = self
+            .metrics
+            .encoded_len
+            .saturating_add(encoded_json_string_len(&key))
+            .saturating_add(1);
+        self.inner.insert(&mut object.0, key, value);
+    }
+
+    fn finish_object(&mut self, object: Self::Object) -> SharedJson {
+        let (object, members) = object;
+        self.leave(
+            object.len(),
+            crate::json_object_bytes().saturating_add(members),
+        );
+        self.inner.finish_object(object)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The totals kept while parsing are the ones a walk of the finished value gives.
+    #[test]
+    fn a_value_measured_while_built_measures_as_walking_it_does() {
+        let deep = format!("{}1{}", "[".repeat(70), "]".repeat(70));
+        let mut documents: Vec<String> = [
+            "null",
+            "true",
+            "false",
+            "0",
+            "-0",
+            "1.10",
+            "1e400",
+            "123456789012345678901234567890",
+            "-123456",
+            "\"\"",
+            "\"a\\\"b\\\\c\\n\\u0001é\"",
+            "[]",
+            "{}",
+            "[1,2,3,[],[[{}]]]",
+            "{\"a\":{\"b\":[1,{\"c\":null}]},\"d\\n\":\"e\",\"f\":[true,false]}",
+        ]
+        .map(String::from)
+        .into();
+        documents.push(deep);
+        documents.push(format!("[{}]", vec!["[1]"; 100].join(",")));
+        for source in &documents {
+            for digits in [3, 10_000] {
+                let (value, built) = parse_unique_measured_json(source, digits).unwrap();
+                let walked = crate::shared_json_metrics(&value, digits);
+                assert_eq!(
+                    (
+                        built.depth,
+                        built.item_count,
+                        built.oversized_integer,
+                        built.allocation_bytes,
+                        built.encoded_len
+                    ),
+                    (
+                        walked.depth,
+                        walked.item_count,
+                        walked.oversized_integer,
+                        walked.allocation_bytes,
+                        walked.encoded_len
+                    ),
+                    "{source} with {digits} digits"
+                );
+            }
+        }
+    }
 }

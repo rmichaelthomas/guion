@@ -30,7 +30,8 @@ Artifact format 118; older artifacts still load.
 - More of the language has machine code: `?`, `len` of `Bytes`, and functions that end with `return map_set(m, ..)`, whose updates stay in place exactly when the interpreter's are. A loop that makes and drops maps through such a function, with arithmetic beside it, ran about 20 percent faster.
 - The XML, charset, codec, filesystem, file-error, text-parsing and converting JSON instructions have machine code too, used outside loops. A loop whose work is these stays in the interpreter, which runs it faster; `guion inspect --speed` names it `value_bound_loop`.
 - Fixed: an error raised by a runtime operation inside a compiled function left the calls above that function out of its trace.
-- Fixed: in machine code, `return a + b` with `Text` could be charged more against `allocation_limit_bytes` than the interpreter charges.
+- Fixed: in machine code, `return a + b` with `Text` could be charged more against `allocation_limit_bytes` than the interpreter charges, also through a function value. A function made into a value that returns an extension of a text now stays in the interpreter.
+- `json_parse` measures a value while building it instead of walking it again, holds a number of up to 22 bytes without an allocation of its own, and a text used as a map key is hashed once. The charges against the limits are unchanged.
 
 ## 0.16.0 — 2026-12-23
 

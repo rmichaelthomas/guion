@@ -441,26 +441,24 @@ impl<'a> Parser<'a> {
             b'.' => {
                 self.scan_decimal()?;
                 if matches!(self.peek_or_null(), b'e' | b'E') {
-                    return Ok(Number::from_text(self.scan_exponent(start)?));
+                    return Ok(Number::from_text(&self.scan_exponent(start)?));
                 }
-                return Ok(Number::from_text(
-                    self.text_between(start, self.index).to_owned(),
-                ));
+                return Ok(Number::from_text(self.text_between(start, self.index)));
             }
-            b'e' | b'E' => return Ok(Number::from_text(self.scan_exponent(start)?)),
+            b'e' | b'E' => return Ok(Number::from_text(&self.scan_exponent(start)?)),
             _ => {}
         }
         let text = self.text_between(start, integer_end);
         if text.len() <= 20 {
             if positive {
                 if text.parse::<u64>().is_ok() {
-                    return Ok(Number::from_text(text.to_owned()));
+                    return Ok(Number::from_text(text));
                 }
             } else if let Ok(integer) = text.parse::<i64>() {
-                return Ok(Number::from_text(integer.to_string()));
+                return Ok(Number::from_text(&integer.to_string()));
             }
         }
-        Ok(Number::from_text(text.to_owned()))
+        Ok(Number::from_text(text))
     }
 
     fn scan_decimal(&mut self) -> Result<()> {

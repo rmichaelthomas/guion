@@ -51,6 +51,19 @@ fn field_text(value: Json, name: Text) -> Text:
         return unwrap(found)
     return \"-\"
 
+fn join(a: Text, b: Text) -> Text:
+    return a + b
+
+fn spun(n: Int) -> Text:
+    var out = \"\"
+    for i in range(0, n):
+        set out = out + \"s\"
+    return out
+
+fn shape(i: Int) -> Text:
+    let shapes = [\"{}\", \"[]\", \"[1,[2,[3]]]\", \"{\\\"b\\\":1,\\\"a\\\":{\\\"c\\\":[true,null]}}\", \"{\\\"a\\\":1,\\\"a\\\":2}\", \"123456789012345678901234567890\", \"-0\", \"[1.10,2e5,0.000000000000000000000001]\", \"\\\"e é \\\\n\\\"\", \"[1,\", \"{\\\"s\\\":\\\"a longer text that goes past the inline size of a number\\\"}\"]
+    return shapes[i % len(shapes)]
+
 fn size(counts: Map[Text, Int]) -> Text:
     var out = \"\"
     for name in counts:
@@ -83,6 +96,15 @@ const STATEMENTS: &[&str] = &[
     "let number = text_parse_int(key)\n        if not is_ok(number):\n            set total = total + 1",
     "let q = quarter(i)\n        if is_ok(q):\n            set total = total + unwrap(q)",
     "set total = total + len(text) + len(bytes_from_text(key))",
+    "let read = json_parse(shape(i))\n        if is_ok(read):\n            set text = json_stringify(unwrap(read))",
+    "let read = json_parse(shape(i + total))\n        if is_ok(read):\n            set doc = unwrap(read)",
+    "set text = json_stringify(doc)",
+    "let read = json_parse(shape(i))\n        if not is_ok(read):\n            set total = total + len(to_text(error(read)))",
+    "let f = join\n        set text = f(spun(i), key)",
+    "let f = join\n        set text = f(text, key)",
+    "let f = join\n        set total = total + len(f(f(key, \"a\"), text))",
+    "set m = bump(m, text)",
+    "if map_has(m, key):\n            set total = total + m[key]",
     "if i % 5 == 2:\n            continue",
     "if i == stop:\n            break",
 ];

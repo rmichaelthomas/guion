@@ -1961,11 +1961,10 @@ fn runtime_profile_separates_json_parse_metrics_and_host_time() {
             .unwrap()
             > 0
     );
-    assert!(
-        profile["json_phase_nanoseconds"]["post_parse_metrics_traversal"]
-            .as_u64()
-            .unwrap()
-            > 0
+    // json_parse measures the value as it builds it, so nothing is walked after the parse.
+    assert_eq!(
+        profile["json_phase_nanoseconds"]["post_parse_metrics_traversal"].as_u64(),
+        Some(0)
     );
 }
 
