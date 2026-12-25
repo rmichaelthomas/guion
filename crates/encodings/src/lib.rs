@@ -31,7 +31,7 @@ mod cjk {
     /// Undoes the packing for a table of `N`-byte code points.
     #[inline(never)]
     fn unpack(frame: &[u8], width: usize) -> Vec<u32> {
-        let planes = guion_unicode::unpack(frame);
+        let planes = guion_zstd::unpack(frame);
         let length = planes.len() / width;
         let mut code = 0u32;
         (0..length)

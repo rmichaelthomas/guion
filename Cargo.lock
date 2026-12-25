@@ -884,7 +884,7 @@ version = "0.16.0"
 name = "guion-encodings"
 version = "0.16.0"
 dependencies = [
- "guion-unicode",
+ "guion-zstd",
 ]
 
 [[package]]
@@ -893,7 +893,7 @@ version = "0.16.0"
 dependencies = [
  "guion-encodings",
  "guion-json",
- "guion-unicode",
+ "guion-zstd",
 ]
 
 [[package]]
@@ -954,6 +954,7 @@ dependencies = [
  "guion-encodings",
  "guion-sort",
  "guion-unicode",
+ "guion-zstd",
  "sha2",
 ]
 
@@ -1010,6 +1011,7 @@ version = "0.16.0"
 dependencies = [
  "guion-sort",
  "guion-vm-core",
+ "guion-zstd",
 ]
 
 [[package]]
@@ -1017,6 +1019,7 @@ name = "guion-unicode"
 version = "0.16.0"
 dependencies = [
  "guion-sort",
+ "guion-zstd",
 ]
 
 [[package]]
@@ -1049,6 +1052,7 @@ dependencies = [
  "guion-tz",
  "guion-unicode",
  "guion-xml",
+ "guion-zstd",
  "hmac",
  "sha2",
 ]
@@ -1071,6 +1075,13 @@ version = "0.16.0"
 dependencies = [
  "guion-encodings",
  "guion-json",
+]
+
+[[package]]
+name = "guion-zstd"
+version = "0.16.0"
+dependencies = [
+ "guion-deflate",
 ]
 
 [[package]]

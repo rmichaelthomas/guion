@@ -3,7 +3,8 @@ name = "guion-unicode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Guion's own Unicode: properties, case mapping, normalization, segmentation, line breaking, width and collation, from the Unicode Character Database and CLDR. No dependencies."
+description = "Guion's own Unicode: properties, case mapping, normalization, segmentation, line breaking, width and collation, from the Unicode Character Database and CLDR."
 
 [dependencies]
+guion-zstd.workspace = true
 guion-sort.workspace = true

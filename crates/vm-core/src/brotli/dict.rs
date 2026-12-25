@@ -10,7 +10,7 @@ use super::tables_gen::{
 /// `cargo xtask packed-tables`) and read on first use.
 pub fn dictionary() -> &'static [u8] {
     static WORDS: OnceLock<Vec<u8>> = OnceLock::new();
-    WORDS.get_or_init(|| guion_unicode::unpack(include_bytes!("dictionary.bin.zst")))
+    WORDS.get_or_init(|| guion_zstd::unpack(include_bytes!("dictionary.bin.zst")))
 }
 
 pub const NUM_TRANSFORMS: usize = 121;

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 guion-sort.workspace = true
+guion-zstd.workspace = true
 guion-model.workspace = true
 guion-html.workspace = true
 guion-deflate.workspace = true

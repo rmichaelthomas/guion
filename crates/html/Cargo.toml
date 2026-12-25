@@ -7,7 +7,7 @@ description = "Guion's own HTML engine: the HTML Standard's tokenizer, tree buil
 
 [dependencies]
 guion-encodings.workspace = true
-guion-unicode.workspace = true
+guion-zstd.workspace = true
 
 [dev-dependencies]
 guion-json.workspace = true

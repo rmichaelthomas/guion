@@ -11,10 +11,8 @@ pub fn entities() -> &'static [(&'static str, &'static str)] {
     static LIST: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
     LIST.get_or_init(|| {
         let text = TEXT.get_or_init(|| {
-            String::from_utf8(guion_unicode::unpack(include_bytes!(
-                "../data/entities.zst"
-            )))
-            .expect("the entity table is text")
+            String::from_utf8(guion_zstd::unpack(include_bytes!("../data/entities.zst")))
+                .expect("the entity table is text")
         });
         let mut parts = text.split('\0');
         std::iter::from_fn(|| Some((parts.next().filter(|n| !n.is_empty())?, parts.next()?)))

@@ -11,11 +11,7 @@
 
 #![forbid(unsafe_code)]
 
-mod compress;
 mod table;
-#[path = "zstd_decoder.rs"]
-#[allow(dead_code, clippy::all)]
-mod zstd;
 
 use guion_sort::ColdSort as _;
 pub use table::TZDB_VERSION;

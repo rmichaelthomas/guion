@@ -18,7 +18,7 @@ fn glyph_list() -> &'static HashMap<&'static str, String> {
         // ZapfDingbats first, so the Adobe Glyph List's meaning stands where both name a glyph.
         static ADOBE: OnceLock<String> = OnceLock::new();
         let adobe = ADOBE.get_or_init(|| {
-            String::from_utf8(guion_unicode::unpack(include_bytes!(
+            String::from_utf8(guion_zstd::unpack(include_bytes!(
                 "../data/glyphlist.txt.zst"
             )))
             .expect("the glyph list is text")

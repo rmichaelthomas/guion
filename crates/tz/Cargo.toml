@@ -3,9 +3,10 @@ name = "guion-tz"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Guion's own time zones: the IANA time zone database, compiled by Guion's own generator into tables, with UTC offsets and local-time resolution. No dependencies."
+description = "Guion's own time zones: the IANA time zone database, compiled by Guion's own generator into tables, with UTC offsets and local-time resolution."
 
 [dependencies]
+guion-zstd.workspace = true
 guion-sort.workspace = true
 
 [dev-dependencies]

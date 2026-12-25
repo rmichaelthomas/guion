@@ -7,4 +7,4 @@ description = "Guion's own text decoders: every encoding of the WHATWG Encoding 
 build = "build.rs"
 
 [dependencies]
-guion-unicode.workspace = true
+guion-zstd.workspace = true
