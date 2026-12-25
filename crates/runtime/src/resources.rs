@@ -4,7 +4,7 @@ use guion_vm_core::csv_table::{
     ColumnData, ColumnsReader, CsvError as TableError, Meter as CsvMeter,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs::File,
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::Path,
@@ -203,7 +203,8 @@ impl ReaderResource {
 pub struct FileReaderRegistry {
     owner: u64,
     next_id: u64,
-    resources: HashMap<u64, ReaderResource>,
+    /// Sorted by handle: a program has a few readers and asks for one on every line it reads.
+    resources: BTreeMap<u64, ReaderResource>,
     writers: HashMap<u64, WriterResource>,
     columns: HashMap<u64, ColumnsReader<ColumnsSource>>,
     closed: VecDeque<u64>,
@@ -225,7 +226,7 @@ impl FileReaderRegistry {
         Self {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             next_id: 1,
-            resources: HashMap::new(),
+            resources: BTreeMap::new(),
             writers: HashMap::new(),
             columns: HashMap::new(),
             closed: VecDeque::new(),
@@ -331,6 +332,14 @@ impl FileReaderRegistry {
             return Ok(None);
         }
         let start_line = resource.physical_line;
+        if let Some(line) = whole_buffered_line(resource) {
+            return line.map(|text| {
+                Some(SourceLine {
+                    number: start_line,
+                    text,
+                })
+            });
+        }
         let mut bytes = std::mem::take(&mut resource.record);
         bytes.clear();
         read_bounded_record(resource, b'\n', &mut bytes)?;
@@ -800,10 +809,8 @@ impl FileReaderRegistry {
     }
 
     pub fn close_all(&mut self) {
-        let handles = self
-            .resources
-            .drain()
-            .map(|(id, _resource)| id)
+        let handles = std::mem::take(&mut self.resources)
+            .into_keys()
             .collect::<Vec<_>>();
         for id in handles {
             self.mark_closed(id);
@@ -830,6 +837,40 @@ impl FileReaderRegistry {
     pub fn open_count(&self) -> usize {
         self.resources.len() + self.writers.len() + self.columns.len()
     }
+}
+
+/// The common line: all of it, with its newline, already in the read buffer and within the
+/// limits. Its text is made straight from the buffer. `None` consumes nothing, and the general
+/// reader takes the line from there with the same result.
+fn whole_buffered_line(resource: &mut ReaderResource) -> Option<Result<SharedText, ReaderError>> {
+    let available = resource.reader.fill_buf().ok()?;
+    let newline = guion_bytes_search::find_byte(b'\n', available)?;
+    let take = newline + 1;
+    let next_total = resource.bytes_read.saturating_add(take);
+    if next_total > resource.max_file_bytes || take > resource.max_record_bytes {
+        return None;
+    }
+    let content = &available[..newline];
+    let content = content.strip_suffix(b"\r").unwrap_or(content);
+    let text = match SharedText::from_ascii(content) {
+        Some(text) => Ok(text),
+        None => std::str::from_utf8(content)
+            .map(SharedText::from)
+            .map_err(|error| error.valid_up_to() + 1),
+    };
+    resource.reader.consume(take);
+    resource.bytes_read = next_total;
+    let start_line = resource.physical_line;
+    resource.physical_line = start_line.saturating_add(1);
+    Some(text.map_err(|column| {
+        resource.failed = true;
+        ReaderError::new(
+            ReaderErrorKind::InvalidUtf8,
+            "line is not valid UTF-8",
+            start_line,
+            column,
+        )
+    }))
 }
 
 fn read_bounded_record(

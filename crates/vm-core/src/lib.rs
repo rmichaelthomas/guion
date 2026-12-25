@@ -7137,8 +7137,12 @@ pub(crate) fn json_array_bytes(capacity: usize) -> usize {
 /// What a shared JSON object is charged beyond its node, without its members.
 #[inline]
 pub(crate) fn json_object_bytes() -> usize {
-    size_of::<guion_json::Members<String, Shared<SharedJson>>>()
+    JSON_OBJECT_BYTES
 }
+
+/// What an object is charged for itself. The charge is part of what a program can observe at an
+/// allocation limit, so it is a number of its own and not the size of the object's layout.
+const JSON_OBJECT_BYTES: usize = 24;
 
 /// What one member of a shared JSON object is charged beyond its value.
 #[inline]
@@ -7252,8 +7256,7 @@ pub fn shared_json_set_local_allocation(value: &Shared<SharedJson>, key: &str) -
         0
     };
     if outer_shared || Shared::strong_count(fields) > 1 {
-        allocation =
-            allocation.saturating_add(size_of::<guion_json::Members<String, Shared<SharedJson>>>());
+        allocation = allocation.saturating_add(JSON_OBJECT_BYTES);
         for existing_key in fields.keys() {
             allocation = allocation
                 .saturating_add(size_of::<String>() + existing_key.len())

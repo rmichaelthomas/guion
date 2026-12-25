@@ -2,7 +2,7 @@
 //! parse `json_parse` input identically.
 
 use guion_json::{Code, Duplicates, Parser, ValueBuilder};
-use guion_model::{SharedJson, SharedJsonBuilder};
+use guion_model::{SharedJson, SharedJsonBuilder, SharedText};
 
 use crate::{encoded_json_string_len, JsonMetrics};
 
@@ -80,6 +80,45 @@ pub fn parse_unique_measured_json(
     Ok((value, builder.metrics))
 }
 
+/// The longest key [`repeated_key`] remembers.
+const REPEATED_KEY_BYTES: usize = 32;
+
+/// How many keys a thread remembers.
+const REPEATED_KEYS: usize = 64;
+
+thread_local! {
+    /// The keys this thread parsed last, one per slot.
+    static RECENT_KEYS: std::cell::RefCell<[Option<SharedText>; REPEATED_KEYS]> =
+        const { std::cell::RefCell::new([const { None }; REPEATED_KEYS]) };
+}
+
+/// The text for a member's key. The lines of a stream repeat their keys, so a short key that
+/// this thread parsed recently is that same text again and no new text is made for it. The
+/// texts are the parsing thread's own values, as the texts of its locals are.
+fn repeated_key(text: &str) -> SharedText {
+    if text.len() > REPEATED_KEY_BYTES {
+        return SharedText::from(text);
+    }
+    let mut slot = text.len();
+    for byte in text.bytes() {
+        slot = slot.wrapping_mul(31).wrapping_add(usize::from(byte));
+    }
+    RECENT_KEYS.with(|keys| {
+        let Ok(mut keys) = keys.try_borrow_mut() else {
+            return SharedText::from(text);
+        };
+        let known = &mut keys[slot % REPEATED_KEYS];
+        match known {
+            Some(key) if key.as_ref() as &str == text => SharedText::clone(key),
+            _ => {
+                let key = SharedText::from(text);
+                *known = Some(SharedText::clone(&key));
+                key
+            }
+        }
+    })
+}
+
 /// [`SharedJsonBuilder`] with running totals. The items and encoded bytes are sums over the nodes
 /// of the value and the depth is the most containers open at once. The allocation charge is that of
 /// the outermost node alone, which is the node finished last. A repeated key fails the parse, so no
@@ -118,6 +157,7 @@ impl guion_json::Builder for MeasuringBuilder {
     type Array = <SharedJsonBuilder as guion_json::Builder>::Array;
     /// The object and what its members are charged.
     type Object = (<SharedJsonBuilder as guion_json::Builder>::Object, usize);
+    type Key = SharedText;
 
     fn null(&mut self) -> SharedJson {
         self.node(0, 4);
@@ -171,7 +211,11 @@ impl guion_json::Builder for MeasuringBuilder {
         self.inner.contains(&object.0, key)
     }
 
-    fn insert(&mut self, object: &mut Self::Object, key: String, value: SharedJson) {
+    fn key(&mut self, text: &str) -> SharedText {
+        repeated_key(text)
+    }
+
+    fn insert(&mut self, object: &mut Self::Object, key: SharedText, value: SharedJson) {
         object.1 = object.1.saturating_add(crate::json_member_bytes(&key));
         self.metrics.encoded_len = self
             .metrics

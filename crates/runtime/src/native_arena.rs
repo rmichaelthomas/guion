@@ -5617,7 +5617,7 @@ impl NativeListArena {
                         );
                     (
                         fields.len(),
-                        fields.contains_key(&key),
+                        fields.contains_key(key.as_str()),
                         copied_bytes,
                         shared,
                     )
@@ -5636,7 +5636,7 @@ impl NativeListArena {
                     };
                     Shared::make_mut(object)
                         .as_object_mut()?
-                        .insert(key.clone(), value);
+                        .insert(guion_model::SharedText::from(key.as_str()), value);
                     object_handle
                 } else {
                     let Value::Json(mut object) = self
@@ -5647,7 +5647,7 @@ impl NativeListArena {
                     };
                     Shared::make_mut(&mut object)
                         .as_object_mut()?
-                        .insert(key.clone(), value);
+                        .insert(guion_model::SharedText::from(key.as_str()), value);
                     self.store_value(Value::Json(object))?
                 };
 

@@ -5,7 +5,7 @@
 //! would give them. The insertion order is extra: a key inserted for the first time goes last,
 //! replacing the value of a key keeps its place, removing a key forgets it, and
 //! [`Members::iter_in_order`] lists the members that way (how Python's `dict` lists them).
-//! Equality ignores the insertion order.
+//! Equality ignores the insertion order, and whether the object is kept as an array or a tree.
 
 use crate::value::Value;
 use std::borrow::Borrow;
@@ -31,14 +31,108 @@ impl<V: Eq> Eq for Slot<V> {}
 
 /// A JSON object. Members are kept sorted by key, so iteration and output are in key order; the
 /// order they were inserted in is remembered too.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// An object of up to [`SMALL_MEMBERS`] members is one sorted array, which is what most objects
+/// in real documents are: no tree node is made for it and a lookup is a search of a few
+/// neighbouring keys. A larger object is a sorted tree, so inserting into it stays logarithmic.
+/// The two forms list, compare and print the same.
+#[derive(Clone)]
 pub struct Members<K, V> {
     /// The orders of the members are always 0 up to `len() - 1`, each used once.
-    members: BTreeMap<K, Slot<V>>,
+    members: Repr<K, V>,
 }
+
+/// The most members an object keeps as one sorted array.
+const SMALL_MEMBERS: usize = 16;
+
+/// The room a small object takes for its first member.
+const FIRST_ROOM: usize = 8;
+
+#[derive(Clone)]
+enum Repr<K, V> {
+    /// Sorted by key, at most `SMALL_MEMBERS` long.
+    Small(Vec<(K, Slot<V>)>),
+    Large(BTreeMap<K, Slot<V>>),
+}
+
+impl<K: PartialEq, V: PartialEq> PartialEq for Members<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self
+                .raw_iter()
+                .zip(other.raw_iter())
+                .all(|(left, right)| left.0 == right.0 && left.1.value == right.1.value)
+    }
+}
+
+impl<K: Eq, V: Eq> Eq for Members<K, V> {}
 
 /// The object of a [`Value`].
 pub type Map<K = String, V = Value> = Members<K, V>;
+
+/// Either form's members in key order.
+enum Raw<S, L> {
+    Small(S),
+    Large(L),
+}
+
+impl<S, L, T> Iterator for Raw<S, L>
+where
+    S: Iterator<Item = T>,
+    L: Iterator<Item = T>,
+{
+    type Item = T;
+
+    #[inline]
+    fn next(&mut self) -> Option<T> {
+        match self {
+            Raw::Small(members) => members.next(),
+            Raw::Large(members) => members.next(),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Raw::Small(members) => members.size_hint(),
+            Raw::Large(members) => members.size_hint(),
+        }
+    }
+}
+
+impl<S, L, T> DoubleEndedIterator for Raw<S, L>
+where
+    S: DoubleEndedIterator<Item = T>,
+    L: DoubleEndedIterator<Item = T>,
+{
+    #[inline]
+    fn next_back(&mut self) -> Option<T> {
+        match self {
+            Raw::Small(members) => members.next_back(),
+            Raw::Large(members) => members.next_back(),
+        }
+    }
+}
+
+type SmallRef<'a, K, V> = std::iter::Map<
+    std::slice::Iter<'a, (K, Slot<V>)>,
+    fn(&'a (K, Slot<V>)) -> (&'a K, &'a Slot<V>),
+>;
+type SmallMut<'a, K, V> = std::iter::Map<
+    std::slice::IterMut<'a, (K, Slot<V>)>,
+    fn(&'a mut (K, Slot<V>)) -> (&'a K, &'a mut Slot<V>),
+>;
+type RawRef<'a, K, V> = Raw<SmallRef<'a, K, V>, btree_map::Iter<'a, K, Slot<V>>>;
+type RawMut<'a, K, V> = Raw<SmallMut<'a, K, V>, btree_map::IterMut<'a, K, Slot<V>>>;
+type RawOwned<K, V> = Raw<std::vec::IntoIter<(K, Slot<V>)>, btree_map::IntoIter<K, Slot<V>>>;
+
+fn pair_ref<K, V>(member: &(K, Slot<V>)) -> (&K, &Slot<V>) {
+    (&member.0, &member.1)
+}
+
+fn pair_mut<K, V>(member: &mut (K, Slot<V>)) -> (&K, &mut Slot<V>) {
+    (&member.0, &mut member.1)
+}
 
 macro_rules! iterator {
     ($(#[$meta:meta])* $name:ident<$($life:lifetime,)? $k:ident, $v:ident>($inner:ty) -> $item:ty, |$pattern:pat_param| $map:expr) => {
@@ -72,30 +166,150 @@ macro_rules! iterator {
 
 iterator!(
     /// The members in key order.
-    Iter<'a, K, V>(btree_map::Iter<'a, K, Slot<V>>) -> (&'a K, &'a V), |(key, slot)| (key, &slot.value)
+    Iter<'a, K, V>(RawRef<'a, K, V>) -> (&'a K, &'a V), |(key, slot)| (key, &slot.value)
 );
 iterator!(
-    IterMut<'a, K, V>(btree_map::IterMut<'a, K, Slot<V>>) -> (&'a K, &'a mut V), |(key, slot)| (key, &mut slot.value)
+    IterMut<'a, K, V>(RawMut<'a, K, V>) -> (&'a K, &'a mut V), |(key, slot)| (key, &mut slot.value)
 );
 iterator!(
-    Values<'a, K, V>(btree_map::Values<'a, K, Slot<V>>) -> &'a V, |slot| &slot.value
+    /// The keys in key order.
+    Keys<'a, K, V>(RawRef<'a, K, V>) -> &'a K, |(key, _)| key
 );
 iterator!(
-    ValuesMut<'a, K, V>(btree_map::ValuesMut<'a, K, Slot<V>>) -> &'a mut V, |slot| &mut slot.value
+    Values<'a, K, V>(RawRef<'a, K, V>) -> &'a V, |(_, slot)| &slot.value
 );
 iterator!(
-    IntoIter<K, V>(btree_map::IntoIter<K, Slot<V>>) -> (K, V), |(key, slot)| (key, slot.value)
+    ValuesMut<'a, K, V>(RawMut<'a, K, V>) -> &'a mut V, |(_, slot)| &mut slot.value
 );
 iterator!(
-    IntoValues<K, V>(btree_map::IntoValues<K, Slot<V>>) -> V, |slot| slot.value
+    IntoIter<K, V>(RawOwned<K, V>) -> (K, V), |(key, slot)| (key, slot.value)
+);
+iterator!(
+    IntoKeys<K, V>(RawOwned<K, V>) -> K, |(key, _)| key
+);
+iterator!(
+    IntoValues<K, V>(RawOwned<K, V>) -> V, |(_, slot)| slot.value
 );
 
 impl<K, V> Default for Members<K, V> {
     fn default() -> Self {
         Members {
-            members: BTreeMap::new(),
+            members: Repr::Small(Vec::new()),
         }
     }
+}
+
+impl<K, V> Members<K, V> {
+    pub fn len(&self) -> usize {
+        match &self.members {
+            Repr::Small(members) => members.len(),
+            Repr::Large(members) => members.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn raw_iter(&self) -> RawRef<'_, K, V> {
+        match &self.members {
+            Repr::Small(members) => Raw::Small(members.iter().map(pair_ref as fn(_) -> _)),
+            Repr::Large(members) => Raw::Large(members.iter()),
+        }
+    }
+
+    fn raw_iter_mut(&mut self) -> RawMut<'_, K, V> {
+        match &mut self.members {
+            Repr::Small(members) => Raw::Small(members.iter_mut().map(pair_mut as fn(_) -> _)),
+            Repr::Large(members) => Raw::Large(members.iter_mut()),
+        }
+    }
+
+    fn raw_into_iter(self) -> RawOwned<K, V> {
+        match self.members {
+            Repr::Small(members) => Raw::Small(members.into_iter()),
+            Repr::Large(members) => Raw::Large(members.into_iter()),
+        }
+    }
+
+    /// The members in key order.
+    pub fn iter(&self) -> Iter<'_, K, V> {
+        Iter(self.raw_iter())
+    }
+
+    pub fn iter_mut(&mut self) -> IterMut<'_, K, V> {
+        IterMut(self.raw_iter_mut())
+    }
+
+    pub fn keys(&self) -> Keys<'_, K, V> {
+        Keys(self.raw_iter())
+    }
+
+    pub fn values(&self) -> Values<'_, K, V> {
+        Values(self.raw_iter())
+    }
+
+    pub fn values_mut(&mut self) -> ValuesMut<'_, K, V> {
+        ValuesMut(self.raw_iter_mut())
+    }
+
+    pub fn into_keys(self) -> IntoKeys<K, V> {
+        IntoKeys(self.raw_into_iter())
+    }
+
+    pub fn into_values(self) -> IntoValues<K, V> {
+        IntoValues(self.raw_into_iter())
+    }
+
+    pub fn first_key_value(&self) -> Option<(&K, &V)> {
+        self.iter().next()
+    }
+
+    pub fn last_key_value(&self) -> Option<(&K, &V)> {
+        self.iter().next_back()
+    }
+
+    /// The members in the order they were inserted in (a parsed object: the order its text
+    /// writes them).
+    pub fn iter_in_order(&self) -> Vec<(&K, &V)> {
+        let mut members: Vec<(u32, &K, &V)> = self
+            .raw_iter()
+            .map(|(key, slot)| (slot.order, key, &slot.value))
+            .collect();
+        members.sort_unstable_by_key(|member| member.0);
+        members
+            .into_iter()
+            .map(|(_, key, value)| (key, value))
+            .collect()
+    }
+
+    /// The keys in insertion order.
+    pub fn keys_in_order(&self) -> Vec<&K> {
+        self.iter_in_order()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    /// The members in the order they were inserted in, consuming the object.
+    pub fn into_iter_in_order(self) -> impl Iterator<Item = (K, V)> {
+        let mut members: Vec<(u32, K, V)> = self
+            .raw_into_iter()
+            .map(|(key, slot)| (slot.order, key, slot.value))
+            .collect();
+        members.sort_unstable_by_key(|member| member.0);
+        members.into_iter().map(|(_, key, value)| (key, value))
+    }
+}
+
+/// Where `key` is in a small object's members, or where it would go.
+#[inline]
+fn small_position<K, V, Q>(members: &[(K, Slot<V>)], key: &Q) -> Result<usize, usize>
+where
+    K: Borrow<Q>,
+    Q: ?Sized + Ord,
+{
+    members.binary_search_by(|member| member.0.borrow().cmp(key))
 }
 
 impl<K: Ord, V> Members<K, V> {
@@ -104,7 +318,21 @@ impl<K: Ord, V> Members<K, V> {
     }
 
     pub fn clear(&mut self) {
-        self.members.clear();
+        self.members = Repr::Small(Vec::new());
+    }
+
+    fn slot<Q>(&self, key: &Q) -> Option<(&K, &Slot<V>)>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Ord,
+    {
+        match &self.members {
+            Repr::Small(members) => {
+                let member = &members[small_position(members, key).ok()?];
+                Some((&member.0, &member.1))
+            }
+            Repr::Large(members) => members.get_key_value(key),
+        }
     }
 
     pub fn get<Q>(&self, key: &Q) -> Option<&V>
@@ -112,7 +340,7 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        self.members.get(key).map(|slot| &slot.value)
+        self.slot(key).map(|(_, slot)| &slot.value)
     }
 
     pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&K, &V)>
@@ -120,9 +348,7 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        self.members
-            .get_key_value(key)
-            .map(|(key, slot)| (key, &slot.value))
+        self.slot(key).map(|(key, slot)| (key, &slot.value))
     }
 
     pub fn contains_key<Q>(&self, key: &Q) -> bool
@@ -130,7 +356,7 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        self.members.contains_key(key)
+        self.slot(key).is_some()
     }
 
     pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
@@ -138,14 +364,41 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        self.members.get_mut(key).map(|slot| &mut slot.value)
+        match &mut self.members {
+            Repr::Small(members) => {
+                let position = small_position(members, key).ok()?;
+                Some(&mut members[position].1.value)
+            }
+            Repr::Large(members) => members.get_mut(key).map(|slot| &mut slot.value),
+        }
     }
 
     /// Inserts a member and returns the value it replaced. A new key goes last in insertion
     /// order; replacing a key's value keeps its place.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        let next = self.members.len() as u32;
-        match self.members.entry(key) {
+        let next = self.len() as u32;
+        if let Repr::Small(members) = &mut self.members {
+            match small_position(members, &key) {
+                Ok(position) => {
+                    return Some(std::mem::replace(&mut members[position].1.value, value));
+                }
+                Err(position) if members.len() < SMALL_MEMBERS => {
+                    if members.capacity() == 0 {
+                        members.reserve_exact(FIRST_ROOM);
+                    }
+                    members.insert(position, (key, Slot { order: next, value }));
+                    return None;
+                }
+                Err(_) => {
+                    let grown = std::mem::take(members).into_iter().collect();
+                    self.members = Repr::Large(grown);
+                }
+            }
+        }
+        let Repr::Large(members) = &mut self.members else {
+            unreachable!("a full small object was just made large");
+        };
+        match members.entry(key) {
             btree_map::Entry::Occupied(mut slot) => {
                 Some(std::mem::replace(&mut slot.get_mut().value, value))
             }
@@ -161,9 +414,7 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        let slot = self.members.remove(key)?;
-        self.close_gap(slot.order);
-        Some(slot.value)
+        self.remove_entry(key).map(|(_, value)| value)
     }
 
     pub fn remove_entry<Q>(&mut self, key: &Q) -> Option<(K, V)>
@@ -171,14 +422,20 @@ impl<K: Ord, V> Members<K, V> {
         K: Borrow<Q>,
         Q: ?Sized + Ord,
     {
-        let (key, slot) = self.members.remove_entry(key)?;
+        let (key, slot) = match &mut self.members {
+            Repr::Small(members) => {
+                let position = small_position(members, key).ok()?;
+                members.remove(position)
+            }
+            Repr::Large(members) => members.remove_entry(key)?,
+        };
         self.close_gap(slot.order);
         Some((key, slot.value))
     }
 
     /// Renumbers after the member that had order `gone` was removed.
     fn close_gap(&mut self, gone: u32) {
-        for slot in self.members.values_mut() {
+        for (_, slot) in self.raw_iter_mut() {
             if slot.order > gone {
                 slot.order -= 1;
             }
@@ -202,99 +459,21 @@ impl<K: Ord, V> Members<K, V> {
         Entry { map: self, key }
     }
 
-    pub fn len(&self) -> usize {
-        self.members.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.members.is_empty()
-    }
-
-    /// The members in key order.
-    pub fn iter(&self) -> Iter<'_, K, V> {
-        Iter(self.members.iter())
-    }
-
-    pub fn iter_mut(&mut self) -> IterMut<'_, K, V> {
-        IterMut(self.members.iter_mut())
-    }
-
-    pub fn keys(&self) -> btree_map::Keys<'_, K, Slot<V>> {
-        self.members.keys()
-    }
-
-    pub fn values(&self) -> Values<'_, K, V> {
-        Values(self.members.values())
-    }
-
-    pub fn values_mut(&mut self) -> ValuesMut<'_, K, V> {
-        ValuesMut(self.members.values_mut())
-    }
-
-    pub fn into_keys(self) -> btree_map::IntoKeys<K, Slot<V>> {
-        self.members.into_keys()
-    }
-
-    pub fn into_values(self) -> IntoValues<K, V> {
-        IntoValues(self.members.into_values())
-    }
-
     pub fn retain<F>(&mut self, mut keep: F)
     where
         F: FnMut(&K, &mut V) -> bool,
     {
-        self.members.retain(|key, slot| keep(key, &mut slot.value));
-        let mut orders: Vec<u32> = self.members.values().map(|slot| slot.order).collect();
+        match &mut self.members {
+            Repr::Small(members) => {
+                members.retain_mut(|(key, slot)| keep(key, &mut slot.value));
+            }
+            Repr::Large(members) => members.retain(|key, slot| keep(key, &mut slot.value)),
+        }
+        let mut orders: Vec<u32> = self.raw_iter().map(|(_, slot)| slot.order).collect();
         orders.sort_unstable();
-        for slot in self.members.values_mut() {
+        for (_, slot) in self.raw_iter_mut() {
             slot.order = orders.partition_point(|&order| order < slot.order) as u32;
         }
-    }
-
-    pub fn first_key_value(&self) -> Option<(&K, &V)> {
-        self.members
-            .first_key_value()
-            .map(|(key, slot)| (key, &slot.value))
-    }
-
-    pub fn last_key_value(&self) -> Option<(&K, &V)> {
-        self.members
-            .last_key_value()
-            .map(|(key, slot)| (key, &slot.value))
-    }
-
-    /// The members in the order they were inserted in (a parsed object: the order its text
-    /// writes them).
-    pub fn iter_in_order(&self) -> Vec<(&K, &V)> {
-        let mut members: Vec<(u32, &K, &V)> = self
-            .members
-            .iter()
-            .map(|(key, slot)| (slot.order, key, &slot.value))
-            .collect();
-        members.sort_unstable_by_key(|member| member.0);
-        members
-            .into_iter()
-            .map(|(_, key, value)| (key, value))
-            .collect()
-    }
-
-    /// The keys in insertion order.
-    pub fn keys_in_order(&self) -> Vec<&K> {
-        self.iter_in_order()
-            .into_iter()
-            .map(|(key, _)| key)
-            .collect()
-    }
-
-    /// The members in the order they were inserted in, consuming the object.
-    pub fn into_iter_in_order(self) -> impl Iterator<Item = (K, V)> {
-        let mut members: Vec<(u32, K, V)> = self
-            .members
-            .into_iter()
-            .map(|(key, slot)| (slot.order, key, slot.value))
-            .collect();
-        members.sort_unstable_by_key(|member| member.0);
-        members.into_iter().map(|(_, key, value)| (key, value))
     }
 }
 
@@ -306,7 +485,7 @@ pub struct Entry<'a, K, V> {
 
 impl<'a, K: Ord + Clone, V> Entry<'a, K, V> {
     pub fn or_insert(self, value: V) -> &'a mut V {
-        if !self.map.members.contains_key(&self.key) {
+        if !self.map.contains_key(&self.key) {
             self.map.insert(self.key.clone(), value);
         }
         self.map
@@ -352,7 +531,7 @@ impl<K: Ord, V> IntoIterator for Members<K, V> {
     type IntoIter = IntoIter<K, V>;
 
     fn into_iter(self) -> Self::IntoIter {
-        IntoIter(self.members.into_iter())
+        IntoIter(self.raw_into_iter())
     }
 }
 
@@ -371,5 +550,124 @@ impl<'a, K: Ord, V> IntoIterator for &'a mut Members<K, V> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The object a plain sorted map and a list of keys in insertion order describe.
+    #[derive(Default)]
+    struct Model {
+        sorted: BTreeMap<String, i64>,
+        inserted: Vec<String>,
+    }
+
+    fn check(object: &Members<String, i64>, model: &Model) {
+        assert_eq!(object.len(), model.sorted.len());
+        assert_eq!(object.is_empty(), model.sorted.is_empty());
+        let listed: Vec<(String, i64)> = object.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let expected: Vec<(String, i64)> =
+            model.sorted.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        assert_eq!(listed, expected);
+        let backwards: Vec<&String> = object.keys().rev().collect();
+        assert_eq!(backwards, model.sorted.keys().rev().collect::<Vec<_>>());
+        assert_eq!(
+            object.values().copied().collect::<Vec<_>>(),
+            model.sorted.values().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            object.keys_in_order(),
+            model.inserted.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(object.first_key_value(), model.sorted.first_key_value());
+        assert_eq!(object.last_key_value(), model.sorted.last_key_value());
+        assert_eq!(object.iter().len(), model.sorted.len());
+    }
+
+    /// Small and large objects behave as one sorted map with an insertion order, through growth
+    /// past the small form, replacement, removal and `retain`.
+    #[test]
+    fn both_forms_agree_with_a_sorted_map_and_an_insertion_order() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        for round in 0..200 {
+            let keys = [3, 9, 17, 18, 40, 200][round % 6];
+            let mut object: Members<String, i64> = Members::new();
+            let mut model = Model::default();
+            for step in 0..(keys * 3) {
+                let key = format!("k{}", next(keys));
+                match next(10) {
+                    0..=5 => {
+                        let value = step as i64;
+                        let old = object.insert(key.clone(), value);
+                        assert_eq!(old, model.sorted.insert(key.clone(), value));
+                        if old.is_none() {
+                            model.inserted.push(key);
+                        }
+                    }
+                    6 | 7 => {
+                        let old = object.remove(&key);
+                        assert_eq!(old, model.sorted.remove(&key));
+                        model.inserted.retain(|known| *known != key);
+                    }
+                    8 => {
+                        assert_eq!(object.get(&key), model.sorted.get(&key));
+                        assert_eq!(object.contains_key(&key), model.sorted.contains_key(&key));
+                        if let Some(value) = object.get_mut(&key) {
+                            *value += 1;
+                            *model.sorted.get_mut(&key).unwrap() += 1;
+                        }
+                        assert_eq!(object.get_key_value(&key), model.sorted.get_key_value(&key));
+                    }
+                    _ => {
+                        let cut = next(keys) as i64;
+                        object.retain(|_, value| *value % 7 != cut % 7);
+                        model.sorted.retain(|_, value| *value % 7 != cut % 7);
+                        let kept = &model.sorted;
+                        model.inserted.retain(|known| kept.contains_key(known));
+                    }
+                }
+                check(&object, &model);
+            }
+            let copy = object.clone();
+            assert!(copy == object);
+            let rebuilt: Members<String, i64> = object
+                .iter_in_order()
+                .into_iter()
+                .rev()
+                .map(|(key, value)| (key.clone(), *value))
+                .collect();
+            assert!(rebuilt == object, "equality ignores insertion order");
+            let owned: Vec<(String, i64)> = copy.into_iter_in_order().collect();
+            assert_eq!(
+                owned.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+                model.inserted.iter().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                object.clone().into_keys().collect::<Vec<_>>(),
+                model.sorted.keys().cloned().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                object.into_values().collect::<Vec<_>>(),
+                model.sorted.values().copied().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// An object that outgrew the small form equals one of the same members that never did.
+    #[test]
+    fn a_large_object_that_shrank_equals_a_small_one() {
+        let mut large: Members<String, i64> = (0..40).map(|n| (format!("k{n:02}"), n)).collect();
+        large.retain(|_, value| *value < 5);
+        let small: Members<String, i64> = (0..5).map(|n| (format!("k{n:02}"), n)).collect();
+        assert!(large == small);
+        assert_eq!(large.keys_in_order(), small.keys_in_order());
     }
 }

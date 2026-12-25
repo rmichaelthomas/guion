@@ -229,6 +229,67 @@ struct Inline {
     after: AfterCall,
 }
 
+/// How often each inlined call of a program left for a frame of its own, as a running score.
+/// A callee that keeps leaving (it calls a function that is not inlined, say) pays for the
+/// frame anyway and then finishes in the stack interpreter, so its call stops being run inlined.
+/// Both ways give the same results; the score only chooses the faster one.
+#[derive(Debug, Default)]
+struct LeaveScores(Vec<std::sync::atomic::AtomicI32>);
+
+/// What one leave adds to a call's score; a call that stays takes one off.
+const LEAVE_COST: i32 = 16;
+/// The score at which a call is no longer run inlined.
+const LEAVE_LIMIT: i32 = 128;
+/// The lowest score kept, so a long calm run does not outweigh a change of behaviour for ever.
+const LEAVE_FLOOR: i32 = -1024;
+
+impl LeaveScores {
+    fn new(calls: usize) -> Self {
+        Self(
+            (0..calls)
+                .map(|_| std::sync::atomic::AtomicI32::new(0))
+                .collect(),
+        )
+    }
+
+    #[inline(always)]
+    fn too_often(&self, inline: u32) -> bool {
+        self.0[inline as usize - 1].load(Ordering::Relaxed) >= LEAVE_LIMIT
+    }
+
+    #[inline(always)]
+    fn stayed(&self, inline: u32) {
+        let score = &self.0[inline as usize - 1];
+        let now = score.load(Ordering::Relaxed);
+        if now > LEAVE_FLOOR {
+            score.store(now - 1, Ordering::Relaxed);
+        }
+    }
+
+    fn left(&self, inline: u32) {
+        let score = &self.0[inline as usize - 1];
+        let now = score.load(Ordering::Relaxed);
+        if now < LEAVE_LIMIT {
+            score.store(now + LEAVE_COST, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Clone for LeaveScores {
+    fn clone(&self) -> Self {
+        Self::new(self.0.len())
+    }
+}
+
+/// The scores are a tally of one run and no part of what a program is.
+impl PartialEq for LeaveScores {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+    }
+}
+
+impl Eq for LeaveScores {}
+
 /// Counts of inlined calls, kept in builds with debug assertions so tests can tell that their
 /// programs took these paths: calls entered, and calls that left for a frame of their own.
 #[cfg(debug_assertions)]
@@ -270,6 +331,7 @@ pub struct RegisterProgram {
     charges: Vec<Src>,
     recipes: Vec<Vec<Option<Src>>>,
     inlines: Vec<Inline>,
+    left: LeaveScores,
     /// The locals a frame needs here: the function's own, then room for an inlined callee's.
     locals: u32,
     required_integer_digits: usize,
@@ -1555,6 +1617,7 @@ impl<'a> Translator<'a> {
             consts: self.consts,
             charges: self.charges,
             recipes: self.recipes,
+            left: LeaveScores::new(self.inlines.len()),
             inlines: self.inlines,
             locals: self.function.local_count as u32 + self.extra_locals,
             required_integer_digits: self.required_integer_digits,
@@ -1950,7 +2013,7 @@ pub(super) fn run_registers<H: VmHost>(
                     let Value::Bool(value) = read!(instruction.a) else {
                         exit!()
                     };
-                    let value = *value != (instruction.kind == Kind::Not);
+                    let value = *value != matches!(instruction.kind, Kind::Not);
                     commit!(0);
                     finish_bool!(value)
                 }
@@ -1975,7 +2038,7 @@ pub(super) fn run_registers<H: VmHost>(
                 // Integers and floats first; text concatenation is the fallback.
                 Kind::Add | Kind::AddBeforeReturn => {
                     arithmetic!(i64::checked_add, |left, right| left + right, {
-                        if instruction.kind == Kind::AddBeforeReturn
+                        if matches!(instruction.kind, Kind::AddBeforeReturn)
                             && matches!(read!(instruction.a), Value::Text(_))
                         {
                             exit!();
@@ -2027,7 +2090,7 @@ pub(super) fn run_registers<H: VmHost>(
                 Kind::Equal | Kind::NotEqual => {
                     let equal = values_equal(read!(instruction.a), read!(instruction.b));
                     commit!(0);
-                    finish_bool!(equal == (instruction.kind == Kind::Equal))
+                    finish_bool!(equal == matches!(instruction.kind, Kind::Equal))
                 }
                 Kind::AssertValues => {
                     if !matches!(read!(instruction.c), Value::Bool(true)) {
@@ -2671,7 +2734,8 @@ pub(super) fn run_registers<H: VmHost>(
                     let arguments = call.arguments as usize;
                     // What the stack interpreter checks before it runs a callee in place, and what
                     // the callee's frame checks as it starts. Anything else is left to them.
-                    if !shared.nest_calls
+                    if program.left.too_often(inline)
+                        || !shared.nest_calls
                         || nest >= NESTED_CALL_LIMIT
                         || depth.saturating_add(1) >= limits.call_depth_limit
                         || stack.len() < arguments
@@ -2708,6 +2772,7 @@ pub(super) fn run_registers<H: VmHost>(
                 Kind::InlineReturn => {
                     let call = &program.inlines[instruction.inline as usize - 1];
                     let callee = &artifact.functions[call.function as usize];
+                    program.left.stayed(instruction.inline);
                     if returned_value_error(
                         read!(instruction.a),
                         callee,
@@ -2846,6 +2911,7 @@ pub(super) fn run_registers<H: VmHost>(
         }
         // Inside an inlined callee: its own frame takes over from here to its return.
         let call = &program.inlines[instruction.inline as usize - 1];
+        program.left.left(instruction.inline);
         let step = leave_inlined(
             host,
             call,

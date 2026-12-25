@@ -3931,6 +3931,26 @@ impl SharedText {
         text.header().count.get()
     }
 
+    pub fn as_str(&self) -> &str {
+        self
+    }
+
+    /// The text of `bytes` when every byte is ASCII, which is checked a word at a time and is
+    /// what most lines of most files are. `None` leaves the general check to the caller.
+    #[inline]
+    pub fn from_ascii(bytes: &[u8]) -> Option<Self> {
+        if !bytes.is_ascii() {
+            return None;
+        }
+        // SAFETY: ASCII bytes are UTF-8.
+        let text = unsafe { std::str::from_utf8_unchecked(bytes) };
+        let made = Self::from(text);
+        made.header()
+            .scalars
+            .store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        Some(made)
+    }
+
     /// Takes over text that another thread made, still held in one place, as this thread's own.
     #[inline]
     pub fn take_over(text: &mut Self) {
@@ -4059,9 +4079,10 @@ impl ShareAcrossThreads for SharedJson {
     }
 }
 
-impl ShareAcrossThreads for guion_json::Members<String, Shared<SharedJson>> {
+impl ShareAcrossThreads for JsonMembers {
     fn share_across_threads(&self) {
-        for value in self.values() {
+        for (key, value) in self.iter() {
+            key.share_across_threads();
             value.share_across_threads();
         }
     }
@@ -4256,8 +4277,12 @@ pub enum SharedJson {
     Number(guion_json::Number),
     String(SharedText),
     Array(Shared<Vec<Shared<SharedJson>>>),
-    Object(Shared<guion_json::Members<String, Shared<SharedJson>>>),
+    Object(Shared<JsonMembers>),
 }
+
+/// The members of a shared JSON object. A key is shared text, so the keys that every object of
+/// a stream repeats can be one text each.
+pub type JsonMembers = guion_json::Members<SharedText, Shared<SharedJson>>;
 
 /// A [`SharedJson`] written with each object's members in the order they were inserted in.
 pub struct SharedJsonInOrder<'a>(pub &'a SharedJson);
@@ -4323,7 +4348,8 @@ pub struct SharedJsonBuilder;
 impl guion_json::Builder for SharedJsonBuilder {
     type Value = SharedJson;
     type Array = Vec<Shared<SharedJson>>;
-    type Object = guion_json::Members<String, Shared<SharedJson>>;
+    type Object = JsonMembers;
+    type Key = SharedText;
 
     fn null(&mut self) -> SharedJson {
         SharedJson::Null
@@ -4361,7 +4387,11 @@ impl guion_json::Builder for SharedJsonBuilder {
         object.contains_key(key)
     }
 
-    fn insert(&mut self, object: &mut Self::Object, key: String, value: SharedJson) {
+    fn key(&mut self, text: &str) -> SharedText {
+        SharedText::from(text)
+    }
+
+    fn insert(&mut self, object: &mut Self::Object, key: SharedText, value: SharedJson) {
         object.insert(key, Shared::new(value));
     }
 
@@ -4383,7 +4413,7 @@ impl SharedJson {
             guion_json::Value::Object(values) => Self::Object(Shared::new(
                 values
                     .into_iter_in_order()
-                    .map(|(key, value)| (key, Self::from_value(value)))
+                    .map(|(key, value)| (SharedText::from(key), Self::from_value(value)))
                     .collect(),
             )),
         })
@@ -4402,7 +4432,7 @@ impl SharedJson {
                 values
                     .iter_in_order()
                     .into_iter()
-                    .map(|(key, value)| (key.clone(), value.to_value()))
+                    .map(|(key, value)| (key.to_string(), value.to_value()))
                     .collect(),
             ),
         }
@@ -4422,16 +4452,14 @@ impl SharedJson {
         }
     }
 
-    pub fn as_object(&self) -> Option<&guion_json::Members<String, Shared<SharedJson>>> {
+    pub fn as_object(&self) -> Option<&JsonMembers> {
         match self {
             Self::Object(values) => Some(values),
             _ => None,
         }
     }
 
-    pub fn as_object_mut(
-        &mut self,
-    ) -> Option<&mut guion_json::Members<String, Shared<SharedJson>>> {
+    pub fn as_object_mut(&mut self) -> Option<&mut JsonMembers> {
         match self {
             Self::Object(values) => Some(Shared::make_mut(values)),
             _ => None,
@@ -6782,6 +6810,30 @@ pub enum RegexFunction {
     AllSpansBytes,
 }
 
+/// How many operands a function of a family takes: the length of its `operand_types`, which
+/// builds the types anew, counted once for the whole family and looked up after that. Every
+/// instruction of the family asks for this each time it runs.
+macro_rules! operand_count {
+    ($function:expr) => {{
+        static COUNTS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let counts = COUNTS.get_or_init(|| {
+            let mut counts = vec![u8::MAX; Self::ALL.len()];
+            for function in Self::ALL {
+                let place = function as usize;
+                if counts.len() <= place {
+                    counts.resize(place + 1, u8::MAX);
+                }
+                counts[place] = function.operand_types().len().min(255) as u8;
+            }
+            counts
+        });
+        match counts.get($function as usize) {
+            Some(&count) if count != u8::MAX => usize::from(count),
+            _ => $function.operand_types().len(),
+        }
+    }};
+}
+
 impl RegexFunction {
     const ALL: [RegexFunction; 15] = [
         RegexFunction::IsMatch,
@@ -6866,7 +6918,7 @@ impl RegexFunction {
 
     /// Number of operands the function pops.
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     /// Whether the function is encoded in group 5 of tag 254 (artifact format 104).
@@ -7079,7 +7131,7 @@ impl XmlFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     /// The type the function pushes.
@@ -7176,7 +7228,7 @@ impl CharsetFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     pub fn result_type(self) -> Type {
@@ -7268,7 +7320,7 @@ impl ParquetFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     pub fn result_type(self) -> Type {
@@ -8012,7 +8064,7 @@ impl FramesFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     pub fn result_type(self) -> Type {
@@ -9098,7 +9150,7 @@ impl HtmlFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     /// The type the function pushes.
@@ -9218,7 +9270,7 @@ impl DocumentFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     /// The type the function pushes.
