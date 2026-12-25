@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod bmp;
+mod ccitt;
 mod exif;
 mod gif;
 mod jpeg;

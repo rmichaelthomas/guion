@@ -3,3 +3,6 @@ the pixels Pillow reads back in expected.txt.
 
 `arithmetic*.jpg` and `twelve*.jpg` were written by `cjpeg` of libjpeg-turbo 3.2.1; the CRC-32 is of
 the pixels `djpeg` gives, a 12-bit sample `v` taken as `v << 4 | v >> 8` in two bytes, high first.
+
+`fax-*.tif` are one bilevel picture written by Pillow and `tiffcp` in TIFF's compressions 2, 3 (two
+dimensions, fill bits, low bit first) and 4; the three CRC-32s are the same.

@@ -11,7 +11,8 @@
 # JPEG decodes baseline, extended and progressive files, Huffman or arithmetic coded, to the same
 # pixels as libjpeg-turbo's default ("islow") decoder; a file of 12 bits a sample gives a 16-bit
 # layout. It writes baseline files. GIF, APNG and WebP
-# frames are each the whole picture as it shows. A TIFF's pages are its frames. WebP decodes to
+# frames are each the whole picture as it shows. A TIFF's pages are its frames, and may be fax coded
+# (compressions 2, 3 and 4). WebP decodes to
 # the same pixels as libwebp. HEIC and AVIF are recognised but not decoded.
 #
 # Errors: E_IMAGE_FORMAT (damaged), E_IMAGE_UNSUPPORTED (another kind of picture),
