@@ -655,7 +655,10 @@ pub fn run_xml(
                         Ok(Pull::NeedInput) => None,
                         Ok(Pull::Event(event)) => {
                             check_text(event.text.len(), vm, span)?;
-                            check_list(event.attributes.len(), vm, span)?;
+                            // The count `Next` checks: six fields and four for each
+                            // attribute.
+                            let fields = event.attributes.len().saturating_mul(4);
+                            check_list(fields.saturating_add(6), vm, span)?;
                             Some(event)
                         }
                         Err(error) => return Ok(fallible(Err(xml_error(error)))),

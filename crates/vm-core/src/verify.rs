@@ -682,16 +682,13 @@ fn collection_result(
 /// charged nothing whatever the value is: a number, a `Bool`, `Unit`, or a text, list, map or
 /// JSON value, which share their storage. The type is the one this verifier gives the `Load`,
 /// so a local that holds a record at one `Load` and an `Int` at another is not one of them.
-/// Every local is charged in a function this cannot type.
+/// Every local is charged in a function this cannot type. The artifact is one without
+/// `Map[Int, T]`, which the verifier reads in an erased form.
 pub(crate) fn locals_copied_without_charge(
     function: &guion_model::Function,
     artifact: &Artifact,
 ) -> Vec<bool> {
     let mut free = vec![false; function.local_count];
-    // The verifier reads a program with `Map[Int, T]` in its erased form.
-    if artifact.uses_int_map() {
-        return free;
-    }
     let mut shapes = vec![None; function.code.len()];
     if verify_stack_recording(function, artifact, Some(&mut shapes)).is_err() {
         return free;

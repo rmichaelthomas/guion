@@ -371,6 +371,7 @@ pub fn build_register_programs(artifact: &Artifact) -> RegisterPrograms {
             })
             .collect(),
         programs: artifact.functions.iter().map(|_| OnceLock::new()).collect(),
+        int_maps: OnceLock::new(),
         shared: AtomicBool::new(false),
     }
 }
@@ -383,6 +384,8 @@ pub struct RegisterPrograms {
     /// For each record and field, the definition of the field's type if it is a record.
     field_records: Vec<Vec<u32>>,
     programs: Vec<OnceLock<RegisterProgram>>,
+    /// Whether the artifact uses `Map[Int, T]`, found when the first function is translated.
+    int_maps: OnceLock<bool>,
     /// Set once other threads may run these programs; constants of programs translated
     /// afterwards are shared as they are made.
     shared: AtomicBool,
@@ -393,9 +396,15 @@ impl RegisterPrograms {
         let function = artifact.functions.get(index)?;
         self.programs.get(index).map(|program| {
             program.get_or_init(|| {
-                let program =
-                    Translator::new(function, artifact, &self.constructors, &self.field_records)
-                        .translate();
+                let typed = !*self.int_maps.get_or_init(|| artifact.uses_int_map());
+                let program = Translator::new(
+                    function,
+                    artifact,
+                    typed,
+                    &self.constructors,
+                    &self.field_records,
+                )
+                .translate();
                 if self.shared.load(Ordering::Acquire) {
                     program.consts.share_across_threads();
                 }
@@ -570,6 +579,9 @@ struct Translator<'a> {
     function: &'a guion_model::Function,
     artifact: &'a Artifact,
     functions: &'a [guion_model::Function],
+    /// Whether the verifier's types are those of the artifact as it is: it has no
+    /// `Map[Int, T]`.
+    typed: bool,
     /// The function's locals whose every `Load` copies a value that is charged nothing (see
     /// `locals_copied_without_charge`): such a `Load` is left out of the charges.
     uncharged: Vec<bool>,
@@ -601,11 +613,16 @@ impl<'a> Translator<'a> {
     fn new(
         function: &'a guion_model::Function,
         artifact: &'a Artifact,
+        typed: bool,
         constructors: &'a [Option<Kind>],
         field_records: &'a [Vec<u32>],
     ) -> Self {
         let functions = &artifact.functions[..];
-        let uncharged = crate::verify::locals_copied_without_charge(function, artifact);
+        let uncharged = if typed {
+            crate::verify::locals_copied_without_charge(function, artifact)
+        } else {
+            vec![false; function.local_count]
+        };
         let code = &function.code;
         let mut is_leader = vec![false; code.len() + 1];
         for instruction in code {
@@ -648,6 +665,7 @@ impl<'a> Translator<'a> {
             function,
             artifact,
             functions,
+            typed,
             uncharged,
             base: 0,
             inline: 0,
@@ -729,8 +747,13 @@ impl<'a> Translator<'a> {
             inline: 0,
         });
         let offset = self.code.len() as u32;
-        let mut body =
-            Translator::new(callee, self.artifact, self.constructors, self.field_records);
+        let mut body = Translator::new(
+            callee,
+            self.artifact,
+            self.typed,
+            self.constructors,
+            self.field_records,
+        );
         body.base = base;
         body.inline = inline;
         body.consts = std::mem::take(&mut self.consts);

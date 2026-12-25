@@ -225,6 +225,31 @@ fn the_stream_reader_reports_events_and_skips() {
     );
 }
 
+/// An event counts against `max_collection_items` as six fields and four for each attribute:
+/// three attributes fit under a limit of 20 and four do not.
+#[test]
+fn an_event_with_too_many_attributes_meets_the_collection_limit() {
+    let scratch = Scratch::new("event-limit");
+    std::fs::write(
+        scratch.0.join("guion.toml"),
+        "[package]\nname = \"limited\"\nversion = \"0.1.0\"\n\n[runtime]\nmax_collection_items = 20\n",
+    )
+    .unwrap();
+    let read = |element: &str| {
+        let source = format!(
+            "{HEAD}fn main() -> Unit:\n    let reader = unwrap(xml_reader(utf8(\"{element}\"), xml_limits_default()))\n    let event = unwrap(xml_next(reader))\n    print(len(event.attributes))\n"
+        );
+        std::fs::write(scratch.0.join("main.gu"), source).unwrap();
+        guion(&scratch.0, &["run", "main.gu"])
+    };
+    let three = read("<e a='' b='' c=''/>");
+    assert_eq!(String::from_utf8_lossy(&three.stdout), "3\n");
+    let four = read("<e a='' b='' c='' d=''/>");
+    assert!(!four.status.success());
+    let failed = String::from_utf8_lossy(&four.stderr);
+    assert!(failed.contains("R_COLLECTION_LIMIT"), "{failed}");
+}
+
 #[test]
 fn the_file_reader_reads_as_it_goes_inside_the_grant_only() {
     let scratch = Scratch::new("file");
