@@ -1311,6 +1311,7 @@ std:image — pub fn image_encode_png(image: Image, level: Int = 6) -> Result[By
 std:image — pub fn image_encode_jpeg(image: Image, quality: Int = 85, subsample: Bool = true) -> Result[Bytes, StdError]
 std:image — pub fn image_encode_gif(frames: List[ImageFrame], loops: Int = 0) -> Result[Bytes, StdError]
 std:image — pub fn image_encode_bmp(image: Image) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_webp(image: Image) -> Result[Bytes, StdError]
 std:image — pub fn image_encode_tiff(pages: List[Image], compress: Bool = true) -> Result[Bytes, StdError]
 std:image — pub fn image_convert(image: Image, layout: Text) -> Result[Image, StdError]
 std:image — pub fn image_alpha(image: Image) -> Result[Image, StdError]
@@ -1552,6 +1553,10 @@ std:pst — pub fn pst_message_mime(message: PstMessage) -> Result[Bytes, StdErr
 std:pst — pub fn pst_contact(pst: Pst, message: PstMessage) -> Option[VCard]
 std:pst — pub fn pst_zone(name: Text) -> Text
 std:pst — pub fn pst_appointment(pst: Pst, message: PstMessage) -> Option[PstAppointment]
+std:pst — pub fn pst_task(pst: Pst, message: PstMessage) -> Option[PstTask]
+std:pst — pub fn pst_note(pst: Pst, message: PstMessage) -> Option[PstNote]
+std:pst — pub fn pst_journal_entry(pst: Pst, message: PstMessage) -> Option[PstJournalEntry]
+std:pst — pub fn pst_dist_list(pst: Pst, message: PstMessage) -> Option[PstDistList]
 std:qr — pub fn qr_encode(data: Bytes, ecc: Text) -> Result[QrCode, StdError]
 std:qr — pub fn qr_encode_with(data: Bytes, mode: Text, ecc: Text, min_version: Int, max_version: Int, mask: Int) -> Result[QrCode, StdError]
 std:qr — pub fn qr_module(code: QrCode, x: Int, y: Int) -> Bool
@@ -2904,4 +2909,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:8dd959fe7abadbd0870f157b65a8e8592855d0b263a4df7c30d7877f0b48a75f. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:661d602843b1707ca3c2f4e244b488c0e6359508f17eaf05d9a75394ba7cb84a. Validated by `cargo xtask agent-reference --check`. -->
