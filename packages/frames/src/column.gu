@@ -354,6 +354,28 @@ pub fn column_packed_window(column: Column, lo: Int, hi: Int) -> Column:
     let cut = column_packed_from(column.name, array_slice(column.offsets, lo, hi + 1), column.text_bytes, valid)
     return Column(cut.name, cut.kind, cut.ints, cut.floats, cut.flags, cut.codes, cut.dictionary, cut.valid, cut.offsets, cut.data, cut.text_bytes, cut.children, column.meta)
 
+# Rows `lo` up to `hi` of a column, as `column_take` of that range gives them. Numbers, times and booleans are cut out of
+# their arrays, which takes no list of the rows.
+pub fn column_window(column: Column, lo: Int, hi: Int) -> Column:
+    if column_packed(column):
+        return column_packed_window(column, lo, hi)
+    let numbers = kind_stores_ints(column.kind)
+    if not (numbers or column.kind == "f64" or column.kind == "bool"):
+        return column_take(column, array_i64_range(lo, hi, 1))
+    var valid = column.valid
+    if array_size(valid) > 0:
+        set valid = array_slice(column.valid, lo, hi)
+    var ints = column.ints
+    var floats = column.floats
+    var flags = column.flags
+    if numbers:
+        set ints = array_slice(column.ints, lo, hi)
+    else if column.kind == "f64":
+        set floats = array_slice(column.floats, lo, hi)
+    else:
+        set flags = array_slice(column.flags, lo, hi)
+    return Column(column.name, column.kind, ints, floats, flags, column.codes, column.dictionary, tidy_valid(valid), column.offsets, column.data, column.text_bytes, column.children, column.meta)
+
 fn packed_take(column: Column, rows: Array[i64]) -> Column:
     let count = array_size(rows)
     let size = column_len(column)

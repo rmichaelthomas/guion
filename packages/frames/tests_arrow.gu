@@ -995,3 +995,14 @@ fn test_hostile_many_fields_sharing_one_long_name_are_refused_at_once() -> Unit:
 
 fn test_hostile_many_fields_sharing_one_list_of_key_values_are_refused_at_once() -> Unit:
     assert(hs_refused(hs_stream(20000, 0, 4, 200000)))
+
+fn test_a_window_is_the_take_of_its_range() -> Unit:
+    let valid = array_bool([true, false, true, true, true, false, true])
+    let columns = [column_from_i64("a", array_i64([1, 2, 3, 4, 5, 6, 7]), valid), column_from_f64("b", array_f64([1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]), array_bool_zeros([0])), column_from_bool("c", array_bool([true, false, true, false, true, false, true]), valid), column_text("t", ["a", "b", "c", "a", "b", "c", "d"])]
+    for column in columns:
+        for bounds in [[0, 7], [0, 0], [2, 5], [6, 7], [7, 7]]:
+            let window = column_window(column, bounds[0], bounds[1])
+            let taken = column_take(column, array_i64_range(bounds[0], bounds[1], 1))
+            assert(column_kind(window) == column_kind(taken))
+            assert(column_len(window) == column_len(taken))
+            assert(column_equal(window, taken))

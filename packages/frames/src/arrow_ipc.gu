@@ -1268,7 +1268,7 @@ fn ar_as_ints(column: Column) -> Array[i64]:
 fn ar_rows(column: Column, lo: Int, hi: Int) -> Column:
     if lo == 0 and hi == column_len(column):
         return column
-    return column_take(column, ar_range(lo, hi))
+    return column_window(column, lo, hi)
 
 # After the child is read: the offsets cut to the child values they use, as a `list` or `map` column wants them.
 record ArSlice:
@@ -3770,10 +3770,7 @@ fn arw_pieces(columns: List[Column], lo: Int, hi: Int, whole: Bool) -> Result[Li
     for column in columns:
         var part = column
         if not whole:
-            if column_packed(column):
-                set part = column_packed_window(column, lo, hi)
-            else:
-                set part = column_take(column, ar_range(lo, hi))
+            set part = column_window(column, lo, hi)
         set pieces = list_push(pieces, arw_column(part, 0)?)
     return Ok(pieces)
 
