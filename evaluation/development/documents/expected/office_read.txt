@@ -1,0 +1,159 @@
+==== office/a.docx
+docx images 1 notes 0 comments 0
+The Title of Things
+Plain, bold, red italic and é — ünï 漢字 😀.
+1. first
+2. second
+1. nested
+• dot
+• dot two
+r0c0 r0c1	r0c2
+r1c0	r1c1	r1c2 r2c2
+r2c0	r2c1
+
+The end.
+header: Head text
+footer: Foot text
+title: A test document
+==== office/a.pptx
+pptx images 1 notes 0 comments 0
+First slide
+• point one
+  • sub point
+
+Say this aloud.
+
+Second slide
+0-0	0-1
+1-0	1-1
+
+no title
+==== office/a.odt
+odt images 1 notes 0 comments 0
+The Title of Things
+Plain, bold and é — ünï 漢字 😀.   x	y
+1. first
+2. second
+r0c0	r0c1
+r1c0	r1c1
+link
+title: A test document
+==== office/a.ods
+ods images 0 notes 0 comments 0
+Sheet one
+0	0	0
+0	1	2
+0	2	4
+no title
+==== office/a.odp
+odp images 0 notes 0 comments 0
+Deck title
+a body line
+no title
+==== office/t.docx
+docx images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+	1	first
+	2	second
+	•	dot
+r0c0
+r0c1
+r1c0
+r1c1
+a link
+The end.
+no title
+==== office/t.odt
+odt images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+1 first
+2 second
+• dot
+r0c0	r0c1
+r1c0	r1c1
+a link
+The end.
+no title
+==== office/t.rtf
+rtf images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+1 first
+2 second
+• dot
+r0c0	r0c1
+r1c0	r1c1
+a link
+The end.
+no title
+==== office/t.doc
+doc images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+	1	first
+	2	second
+	•	dot
+r0c0	r0c1
+r1c0	r1c1
+a link
+The end.
+no title
+==== office/marks.docx
+docx images 0 notes 1 comments 1
+Marks
+kept added site and note
+field link
+joined paragraph
+wide	tall
+a	b
+μg & <tags>
+
+The footnote.
+comment by Ada: A comment.
+insert by Ada: added 
+delete by Bob: removed 
+no title
+==== office/marks.odt
+odt images 0 notes 1 comments 1
+Marks
+kept added site and note
+wide	tall
+a	b
+
+The footnote.
+comment by Ada: A comment.
+delete by Bob: removed
+insert by Ada: added 
+no title
+==== office/poi-61586.doc
+doc images 0 notes 0 comments 0
+
+
+TEST® 
+111 μg.h/mL (AUC) and 15 μg/mL (Cmax).  
+TEST® 
+Greek muμ
+(
+
+no title
+<h2>Marks</h2>
+<p>kept added <a href="https://example.org/">site</a> and note<sup><a href="#footnote-1">footnote-1</a></sup></p>
+<p><a href="https://example.org/field">field link</a></p>
+<p>joined paragraph</p>
+<table>
+<tr><td colspan="2"><p>wide</p>
+</td><td rowspan="2"><p>tall</p>
+</td></tr>
+<tr><td><p>a</p>
+</td><td><p>b</p>
+</td></tr>
+</table>
+<p>μg &amp; &lt;tags&gt;</p>
+<div id="footnote-1"><p>The footnote.</p>
+</div>
+
+plain
+E_DOCUMENT_UNSUPPORTED
+E_DOCUMENT_LIMIT

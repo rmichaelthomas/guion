@@ -596,6 +596,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-deflate"
+version = "0.16.0"
+
+[[package]]
 name = "guion-encodings"
 version = "0.16.0"
 
@@ -614,6 +618,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-image"
+version = "0.16.0"
+dependencies = [
+ "guion-deflate",
+]
+
+[[package]]
 name = "guion-json"
 version = "0.16.0"
 
@@ -622,6 +633,25 @@ name = "guion-model"
 version = "0.16.0"
 dependencies = [
  "guion-json",
+]
+
+[[package]]
+name = "guion-office"
+version = "0.16.0"
+dependencies = [
+ "guion-encodings",
+ "guion-xml",
+]
+
+[[package]]
+name = "guion-pdf"
+version = "0.16.0"
+dependencies = [
+ "aes",
+ "guion-deflate",
+ "guion-encodings",
+ "guion-unicode",
+ "sha2",
 ]
 
 [[package]]
@@ -658,11 +688,15 @@ version = "0.16.0"
 dependencies = [
  "guion-bytes-search",
  "guion-crypto",
+ "guion-deflate",
  "guion-encodings",
  "guion-html",
  "guion-ical",
+ "guion-image",
  "guion-json",
  "guion-model",
+ "guion-office",
+ "guion-pdf",
  "guion-regex",
  "guion-toml",
  "guion-tz",

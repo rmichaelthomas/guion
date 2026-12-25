@@ -127,9 +127,9 @@ mod tests {
     use super::Shared;
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
-        CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
-        ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function, HtmlFunction,
-        Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
+        CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, DocumentFunction,
+        ExternalFunction, ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function,
+        HtmlFunction, Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
         ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
         TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
     };
@@ -1908,6 +1908,17 @@ mod tests {
                 Some(function)
             );
             assert_gated(Op::Html(function), 118);
+        }
+    }
+
+    #[test]
+    fn the_document_operations_are_gated_on_format_118() {
+        for function in DocumentFunction::ALL {
+            assert_eq!(
+                DocumentFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert_gated(Op::Document(function), 118);
         }
     }
 
@@ -8718,6 +8729,8 @@ pub enum Op {
     Xml(XmlFunction),
     /// `std:html` (format 118).
     Html(HtmlFunction),
+    /// Reading PDF files, office documents and images (format 118).
+    Document(DocumentFunction),
     /// Legacy text decoding and quoted-printable (format 105).
     Charset(CharsetFunction),
     /// `std:parquet` with keys and nested columns (format 112).
@@ -9027,6 +9040,131 @@ impl HtmlFunction {
             Self::InnerText => fallible(Type::Text),
             Self::Sanitize => fallible(Type::Record("HtmlSanitized".into())),
             Self::Decode | Self::Encode => Type::Text,
+        }
+    }
+}
+
+/// The first artifact format with `Op::Document`.
+pub const DOCUMENT_FIRST_FORMAT: u32 = 118;
+
+/// The `std:pdf` reader, `std:document` and `std:image` behind `Op::Document` (artifact format
+/// 118, written in group 26 of tag 254), run by `guion-pdf`, `guion-office` and `guion-image`.
+/// All are pure. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentFunction {
+    /// `(data: Bytes, password: Text, parts: Int, first: Int, count: Int, limits: List[Int])` ->
+    /// `Result[Record[PdfContent], Record[StdError]]`: what a PDF says. `parts` adds 1 for page
+    /// text, 2 for positioned runs and 4 for the outline; pages are counted from 0, and a count
+    /// of 0 is all of them from `first`.
+    PdfRead,
+    /// `(data: Bytes, format: Text, parts: Int, limits: List[Int])` ->
+    /// `Result[Record[Document], Record[StdError]]`: an office document as blocks. `format` is
+    /// "" to tell from the bytes; `parts` 1 lists tracked changes.
+    DocumentRead,
+    /// `(data: Bytes)` -> `Record[RtfText]`: the words of an RTF text, or the HTML inside it.
+    RtfText,
+    /// `(data: Bytes)` -> `Result[Record[ImageInfo], Record[StdError]]`: what a picture's header
+    /// says.
+    ImageProbe,
+    /// `(data: Bytes, parts: Int, max_pixels: Int)` ->
+    /// `Result[List[Record[ImageFrame]], Record[StdError]]`: a picture's pixels. `parts` adds 1
+    /// to turn it as its Exif orientation says and 2 for every frame or page; `max_pixels` 0 is
+    /// the most the instance's limits allow.
+    ImageRead,
+    /// `(data: Bytes)` -> `Result[Record[ImageMetadata], Record[StdError]]`.
+    ImageMetadata,
+    /// `(frames: List[Record[ImageFrame]], format: Text, options: List[Int])` ->
+    /// `Result[Bytes, Record[StdError]]`: a PNG, JPEG, GIF, BMP or TIFF.
+    ImageEncode,
+    /// `(image: Record[Image], operation: Text, detail: Text, arguments: List[Int])` ->
+    /// `Result[Record[Image], Record[StdError]]`: "convert", "crop", "resize", "rotate",
+    /// "flip" or "alpha".
+    ImageTransform,
+}
+
+impl DocumentFunction {
+    pub const ALL: [Self; 8] = [
+        Self::PdfRead,
+        Self::DocumentRead,
+        Self::RtfText,
+        Self::ImageProbe,
+        Self::ImageRead,
+        Self::ImageMetadata,
+        Self::ImageEncode,
+        Self::ImageTransform,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::PdfRead => "PdfRead",
+            Self::DocumentRead => "DocumentRead",
+            Self::RtfText => "RtfText",
+            Self::ImageProbe => "ImageProbe",
+            Self::ImageRead => "ImageRead",
+            Self::ImageMetadata => "ImageMetadata",
+            Self::ImageEncode => "ImageEncode",
+            Self::ImageTransform => "ImageTransform",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|function| function.op_name() == name)
+    }
+
+    /// The operand types, in push order.
+    pub fn operand_types(self) -> Vec<Type> {
+        let limits = Type::List(Box::new(Type::Int));
+        match self {
+            Self::PdfRead => vec![
+                Type::Bytes,
+                Type::Text,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                limits,
+            ],
+            Self::DocumentRead => vec![Type::Bytes, Type::Text, Type::Int, limits],
+            Self::RtfText | Self::ImageProbe | Self::ImageMetadata => vec![Type::Bytes],
+            Self::ImageRead => vec![Type::Bytes, Type::Int, Type::Int],
+            Self::ImageEncode => vec![
+                Type::List(Box::new(Type::Record("ImageFrame".into()))),
+                Type::Text,
+                limits,
+            ],
+            Self::ImageTransform => {
+                vec![Type::Record("Image".into()), Type::Text, Type::Text, limits]
+            }
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    /// The type the function pushes.
+    pub fn result_type(self) -> Type {
+        let or_error =
+            |ok: Type| Type::Result(Box::new(ok), Box::new(Type::Record("StdError".into())));
+        let fallible = |ok: &str| or_error(Type::Record(ok.into()));
+        match self {
+            Self::ImageProbe => fallible("ImageInfo"),
+            Self::ImageRead => or_error(Type::List(Box::new(Type::Record("ImageFrame".into())))),
+            Self::ImageMetadata => fallible("ImageMetadata"),
+            Self::ImageEncode => or_error(Type::Bytes),
+            Self::ImageTransform => fallible("Image"),
+            Self::PdfRead => fallible("PdfContent"),
+            Self::DocumentRead => fallible("Document"),
+            Self::RtfText => Type::Record("RtfText".into()),
         }
     }
 }
@@ -9635,6 +9773,19 @@ impl Artifact {
             })
         {
             return Err(ArtifactError::new("E_ARTIFACT_VERSION", HTML_REQUIRES_118));
+        }
+        if self.format_version < DOCUMENT_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| matches!(instruction.op, Op::Document(_)))
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                DOCUMENT_REQUIRES_118,
+            ));
         }
         if self.format_version < SHOW_FIRST_FORMAT
             && self.functions.iter().any(|function| {
@@ -10291,6 +10442,11 @@ impl Artifact {
                     Op::Html(function) => {
                         w.u8(254);
                         w.u8(25);
+                        w.u8(function.code());
+                    }
+                    Op::Document(function) => {
+                        w.u8(254);
+                        w.u8(26);
                         w.u8(function.code());
                     }
                     Op::Xml(function) => {
@@ -11600,6 +11756,22 @@ impl Artifact {
                                     HTML_REQUIRES_118,
                                 ));
                             }
+                            26 if format_version >= DOCUMENT_FIRST_FORMAT => Op::Document(
+                                DocumentFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "document instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?,
+                            ),
+                            26 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    DOCUMENT_REQUIRES_118,
+                                ));
+                            }
                             19 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
                                 Op::Format(r.string()?)
                             }
@@ -12902,6 +13074,8 @@ fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
 }
 
 const HTML_REQUIRES_118: &str = "std:html (html_parse and the rest) requires artifact format 118";
+
+const DOCUMENT_REQUIRES_118: &str = "reading PDF files, documents and images (pdf_read, document_read, image_decode and the rest) requires artifact format 118";
 
 const XML_CHARSET_REQUIRES_105: &str = "std:xml (xml_parse and the rest), encoding_decode, encoding_decode_strict, encoding_name, quoted_printable_decode and quoted_printable_encode require artifact format 105";
 

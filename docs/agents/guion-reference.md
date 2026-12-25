@@ -428,7 +428,6 @@ native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text
 native_archive_zip_pack_method(List[Text], List[Bytes], List[Int], List[Int], List[Text], Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
-native_arrow_column(List[Bytes], Array[i64], Int, Int) -> Record[ColumnParts]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -497,6 +496,7 @@ native_deflate_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_decompress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_gzip_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_zlib_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_document_read(Bytes, Text, Int, List[Int]) -> Result[Record[Document], Record[StdError]]
 native_f64_blank(Bytes, Int) -> Bytes
 native_f64_finite_flags(Bytes, Int) -> Array[bool]
 native_f64_infinite_rows(Bytes, Int) -> Array[i64]
@@ -562,6 +562,11 @@ native_html_inner_text(Text, Text, Bool, Bool, Text, Text) -> Result[Text, Recor
 native_html_parse(Bytes) -> Result[Record[HtmlNodes], Record[StdError]]
 native_html_read(Bytes, Text, Bool, List[Int]) -> Result[Record[HtmlDocument], Record[StdError]]
 native_html_sanitize(Text, List[Text], List[Text], List[Text], Bool, Bool, Bool) -> Result[Record[HtmlSanitized], Record[StdError]]
+native_image_encode(List[Record[ImageFrame]], Text, List[Int]) -> Result[Bytes, Record[StdError]]
+native_image_metadata(Bytes) -> Result[Record[ImageMetadata], Record[StdError]]
+native_image_probe(Bytes) -> Result[Record[ImageInfo], Record[StdError]]
+native_image_read(Bytes, Int, Int) -> Result[List[Record[ImageFrame]], Record[StdError]]
+native_image_transform(Record[Image], Text, Text, List[Int]) -> Result[Record[Image], Record[StdError]]
 native_json_read_columns(Bytes, Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]
 native_log_append(Text, Text) -> Result[Unit, FileError]
 native_log_default_level() -> Text
@@ -592,7 +597,6 @@ native_math_sin(Float64) -> Float64
 native_math_sinh(Float64) -> Float64
 native_math_tan(Float64) -> Float64
 native_math_tanh(Float64) -> Float64
-native_moments(Array[f64]) -> Array[f64]
 native_net_close(Int) -> Result[Unit, List[Text]]
 native_net_local_port(Int) -> Result[Int, List[Text]]
 native_net_peer_address(Int) -> Result[Text, List[Text]]
@@ -627,6 +631,7 @@ native_parquet_schema(Text) -> Result[List[Record[ParquetField]], FileError]
 native_parquet_schema_keyed(Text, Record[ParquetKeys]) -> Result[List[Record[ParquetField]], FileError]
 native_parquet_write_columns(Text, List[Record[ParquetColumn]], Text) -> Result[Int, FileError]
 native_parquet_write_columns_keyed(Text, List[Record[ParquetColumn]], Text, Record[ParquetKeys]) -> Result[Int, FileError]
+native_pdf_read(Bytes, Text, Int, Int, Int, List[Int]) -> Result[Record[PdfContent], Record[StdError]]
 native_percent_decode(Text) -> Option[Text]
 native_percent_encode(Text) -> Text
 native_pickle_texts(Bytes) -> Result[Record[TextMapping], Record[StdError]]
@@ -665,8 +670,7 @@ native_regex_split(Text, Text) -> Result[List[Text], Text]
 native_regex_split_limit(Text, Int, Text, Int) -> Result[List[Text], Record[StdError]]
 native_regex_sub(Text, Int, Text, Text, Int) -> Result[Text, Record[StdError]]
 native_render_rows(List[Array[i64]], List[Array[f64]], List[Array[bool]], List[List[Text]], List[Text]) -> Text
-native_round_even(Array[f64], Float64, Bool) -> Array[f64]
-native_running_extreme(Array[f64], Array[bool], Bool) -> Array[f64]
+native_rtf_text(Bytes) -> Record[RtfText]
 native_runtime_limit(Text) -> Int
 native_sas_expand(Bytes, Array[i64], Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
 native_sas_pages(Bytes, Int, Int, Int, Int, Int, Int) -> Result[Array[i64], Record[StdError]]
@@ -1050,6 +1054,13 @@ std:decimal — pub fn decimal_atan(x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_atan2(y: Decimal, x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_asin(x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_acos(x: Decimal) -> Result[Decimal, StdError]
+std:document — pub fn document_limits_default() -> DocumentLimits
+std:document — pub fn document_read_limited(data: Bytes, format: Text, changes: Bool, limits: DocumentLimits) -> Result[Document, StdError]
+std:document — pub fn document_read(data: Bytes, format: Text = "", changes: Bool = false) -> Result[Document, StdError]
+std:document — pub fn rtf_text(rtf: Bytes) -> RtfText
+std:document — pub fn document_blocks_text(blocks: List[DocumentBlock]) -> Text
+std:document — pub fn document_to_text(document: Document) -> Text
+std:document — pub fn document_to_html(document: Document) -> Text
 std:encoding — pub fn base64_encode(data: Bytes) -> Text
 std:encoding — pub fn base64_decode(text: Text) -> Result[Bytes, StdError]
 std:encoding — pub fn base64url_encode(data: Bytes) -> Text
@@ -1284,6 +1295,21 @@ std:hyphen — pub fn hyphen_new(lang: Text, patterns: Text, exceptions: Text, l
 std:hyphen — pub fn hyphen_load(directory: Text, lang: Text) -> Result[Hyphenator, StdError]
 std:hyphen — pub fn hyphen_points(h: Hyphenator, word: Text) -> List[Int]
 std:hyphen — pub fn hyphen_word(h: Hyphenator, word: Text, mark: Text) -> Text
+std:image — pub fn image_probe(data: Bytes) -> Result[ImageInfo, StdError]
+std:image — pub fn image_decode(data: Bytes, orient: Bool = false, max_pixels: Int = 0) -> Result[Image, StdError]
+std:image — pub fn image_decode_frames(data: Bytes, max_pixels: Int = 0) -> Result[List[ImageFrame], StdError]
+std:image — pub fn image_metadata(data: Bytes) -> Result[ImageMetadata, StdError]
+std:image — pub fn image_encode_png(image: Image, level: Int = 6) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_jpeg(image: Image, quality: Int = 85, subsample: Bool = true) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_gif(frames: List[ImageFrame], loops: Int = 0) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_bmp(image: Image) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_tiff(pages: List[Image], compress: Bool = true) -> Result[Bytes, StdError]
+std:image — pub fn image_convert(image: Image, layout: Text) -> Result[Image, StdError]
+std:image — pub fn image_alpha(image: Image) -> Result[Image, StdError]
+std:image — pub fn image_crop(image: Image, x: Int, y: Int, width: Int, height: Int) -> Result[Image, StdError]
+std:image — pub fn image_resize(image: Image, width: Int, height: Int, filter: Text = "lanczos3") -> Result[Image, StdError]
+std:image — pub fn image_rotate(image: Image, degrees: Int) -> Result[Image, StdError]
+std:image — pub fn image_flip(image: Image, horizontal: Bool = true) -> Result[Image, StdError]
 std:imap — pub fn imap_limits_default() -> ImapLimits
 std:imap — pub fn imap_new(limits: ImapLimits) -> Imap
 std:imap — pub fn imap_secured(imap: Imap) -> Imap
@@ -1490,6 +1516,13 @@ std:pdf — pub fn pdf_add_structure(w: PdfWriter, elements: List[PdfElement], p
 std:pdf — pub fn pdf_add_outline(w: PdfWriter, items: List[PdfOutlineItem]) -> Result[PdfRef, StdError]
 std:pdf — pub fn pdf_revisions(data: Bytes) -> List[Int]
 std:pdf — pub fn pdf_signatures(data: Bytes) -> Result[List[PdfSignature], StdError]
+std:pdf — pub fn pdf_limits_default() -> PdfLimits
+std:pdf — pub fn pdf_read_options_default() -> PdfReadOptions
+std:pdf — pub fn pdf_read(data: Bytes, options: PdfReadOptions) -> Result[PdfContent, StdError]
+std:pdf — pub fn pdf_info(data: Bytes, password: Text = "") -> Result[PdfContent, StdError]
+std:pdf — pub fn pdf_page_texts(data: Bytes, password: Text = "") -> Result[List[Text], StdError]
+std:pdf — pub fn pdf_page_text(data: Bytes, page: Int, password: Text = "") -> Result[Text, StdError]
+std:pdf — pub fn pdf_page_runs(data: Bytes, page: Int, password: Text = "") -> Result[List[PdfRun], StdError]
 std:process — pub fn process_run(command: Text, arguments: List[Text], stdin: Text) -> Result[ProcessResult, StdError]
 std:process — pub fn process_pid() -> Int
 std:process — pub fn process_signal_poll() -> Text
@@ -2046,6 +2079,10 @@ E_DEFAULT_ORDER
 E_DEPENDENCY_INSTALL_FAILED
 E_DEPENDENCY_RESOLUTION_FAILED
 E_DID_KEY
+E_DOCUMENT_ENCRYPTED
+E_DOCUMENT_FORMAT
+E_DOCUMENT_LIMIT
+E_DOCUMENT_UNSUPPORTED
 E_ENCODING_INVALID
 E_ENCODING_LABEL
 E_ENCODING_UNAVAILABLE
@@ -2151,6 +2188,10 @@ E_ICAL_TZID
 E_ICAL_UID
 E_ICAL_UTF8
 E_ICAL_VALUE
+E_IMAGE_ARGUMENT
+E_IMAGE_FORMAT
+E_IMAGE_LIMIT
+E_IMAGE_UNSUPPORTED
 E_IMAP_ARGUMENT
 E_IMAP_LIMIT
 E_IMAP_PROTOCOL
@@ -2261,8 +2302,11 @@ E_PARQUET_UNSUPPORTED
 E_PARQUET_VALUE
 E_PDF_ARGUMENT
 E_PDF_IMAGE
+E_PDF_LIMIT
+E_PDF_PASSWORD
 E_PDF_READ
 E_PDF_SIGNATURE
+E_PDF_UNSUPPORTED
 E_PICKLE_SHAPE
 E_PLOT_KIND
 E_PLOT_SHAPE
@@ -2849,4 +2893,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:0aca3f02418ae6943d0038d778c403c285ed8cbe05d16ea931731e6c26b67890. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:b22837c27e7552f855a2b9b9c1146b64f23894f944944280bafe5188902da341. Validated by `cargo xtask agent-reference --check`. -->

@@ -1,0 +1,12 @@
+standard: 2.0 1 612 {"Title": Tést}
+Hello from Guion
+Second line
+72 720 90.024 12 Helvetica [Hello from Guion]
+72 700 62.964 12 Helvetica [Second line]
+to-unicode: 2.0 1 612 {"Title": embedded}
+CAB BAC
+72 700 70 20 Fixture [CAB BAC]
+cmap: 2.0 1 612 {"Title": embedded}
+CAB BAC
+72 700 70 20 Fixture [CAB BAC]
+E_PDF_READ

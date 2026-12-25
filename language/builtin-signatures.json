@@ -6525,6 +6525,85 @@
       ],
       "result": "Text",
       "operation": "HtmlEncode"
+    },
+    {
+      "name": "native_pdf_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "Int",
+        "Int",
+        "List[Int]"
+      ],
+      "result": "Result[Record[PdfContent], Record[StdError]]",
+      "operation": "PdfRead"
+    },
+    {
+      "name": "native_document_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "List[Int]"
+      ],
+      "result": "Result[Record[Document], Record[StdError]]",
+      "operation": "DocumentRead"
+    },
+    {
+      "name": "native_rtf_text",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Record[RtfText]",
+      "operation": "RtfText"
+    },
+    {
+      "name": "native_image_probe",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Record[ImageInfo], Record[StdError]]",
+      "operation": "ImageProbe"
+    },
+    {
+      "name": "native_image_read",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[List[Record[ImageFrame]], Record[StdError]]",
+      "operation": "ImageRead"
+    },
+    {
+      "name": "native_image_metadata",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Record[ImageMetadata], Record[StdError]]",
+      "operation": "ImageMetadata"
+    },
+    {
+      "name": "native_image_encode",
+      "parameters": [
+        "List[Record[ImageFrame]]",
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ImageEncode"
+    },
+    {
+      "name": "native_image_transform",
+      "parameters": [
+        "Record[Image]",
+        "Text",
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Result[Record[Image], Record[StdError]]",
+      "operation": "ImageTransform"
     }
   ]
 }

@@ -1,0 +1,13 @@
+[package]
+name = "guion-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own PDF reader: objects and cross-reference tables with repair, filters, the standard security handler, fonts, and text with positions in reading order."
+
+[dependencies]
+guion-deflate.workspace = true
+guion-encodings.workspace = true
+guion-unicode.workspace = true
+aes.workspace = true
+sha2.workspace = true

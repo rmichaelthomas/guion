@@ -2,12 +2,14 @@ import "std:types"
 pub import "std:http_types"
 import "std:compress"
 import "std:encoding"
+import "std:image"
 import "std:math"
 import "std:text"
 import "std:xml"
 
-# std:pdf: a PDF 2.0 writer (ISO 32000-2:2020) and a narrow reader for incremental updates and
-# signatures. Written in Guion over std:compress; no artifact format.
+# std:pdf: a PDF 2.0 writer (ISO 32000-2:2020), a reader for what a PDF says (its text with
+# positions, pages, outline and metadata; artifact format 118), and a reader for incremental
+# updates and signatures. The writer and the signature reader are written in Guion over std:compress.
 #
 # ---- Writing -------------------------------------------------------------------------------------
 #
@@ -46,7 +48,8 @@ import "std:xml"
 #   CIDToGIDMap /Identity, /FontFile2 and /W widths, and a ToUnicode CMap from the caller's map of
 #   glyph id to the text the glyph stands for (a ligature maps to several characters).
 # - pdf_add_jpeg(w, bytes) passes a baseline or progressive JPEG through as /DCTDecode;
-#   pdf_add_png(w, bytes) re-encodes a PNG as /FlateDecode, its alpha as an /SMask.
+#   pdf_add_png(w, bytes) embeds a PNG as /FlateDecode, its transparency as an /SMask (std:image
+#   decodes one that is transparent or interlaced).
 # - pdf_add_metadata(w, xmp) stores an XMP packet (pdf_xmp builds one with std:xml).
 # - pdf_add_embedded_file(w, name, media_type, data, relationship, description) writes an embedded
 #   file stream and its file specification with /AFRelationship.
@@ -60,16 +63,50 @@ import "std:xml"
 #
 # ---- Reading -------------------------------------------------------------------------------------
 #
-# pdf_revisions(bytes) lists the byte length of each revision: the offset just past each `%%EOF` and
-# its end-of-line marker, in file order. pdf_signatures(bytes) lists every signature dictionary's
-# /ByteRange, /Contents (the DER, trailing zero padding removed) and /SubFilter, found by scanning the
-# file for /ByteRange; signature dictionaries inside compressed object streams are not found. Nothing
-# else is parsed: no content, no rendering.
+# What a file says. pdf_info(data) gives the version, the page sizes, the document information, the
+# XMP packet and the outline, and reads no page content. pdf_page_texts(data) gives the text of
+# every page, pdf_page_text(data, page) of one (pages are counted from 1), and pdf_page_runs(data,
+# page) the positioned runs of one page, so a caller can rebuild lines and tables. pdf_read(data,
+# options) asks for any of this at once; the other functions call it.
+#
+# Reading order. Glyphs on one baseline make a line; a gap between glyphs makes a space; lines read
+# from top to bottom. Where two or more columns of running text stand side by side, each column is
+# read before the next, and a heading across them divides them. Cells of a table are not columns: a
+# row of a table is one line. Text set at a quarter turn follows the upright text. Hyphenation is
+# left as written, ligatures and Arabic presentation forms become their letters, and right-to-left
+# runs are put in reading order by the runs of each line (not the whole of UAX #9).
+# Marked content with ActualText gives that text.
+#
+# Runs. A PdfRun is a stretch of one line in one font and size: x and y are its start on the
+# baseline, in points from the lower left corner of the page as shown (its crop box, rotation
+# applied); width is its length along the baseline, size the font size as it appears, and font the
+# font's name without a subset tag.
+#
+# Text comes from a font's ToUnicode map, its encoding and glyph names, the predefined CJK CMaps,
+# or the embedded TrueType, CFF or Type 1 program. A glyph nothing names is U+FFFD in a composite
+# font and nothing in a simple one. A scanned page with no text layer has no text: there is no OCR.
+#
+# Damaged files are read as far as they can be: a broken cross-reference table is rebuilt by
+# scanning the file. A file encrypted with the standard security handler (revisions 2 to 6) and an
+# empty user password reads as usual; one that needs a password is E_PDF_PASSWORD until
+# options.password gives the user or the owner password. Other handlers are E_PDF_UNSUPPORTED.
+#
+# Limits (PdfLimits; pdf_limits_default gives the values in brackets): max_bytes the file [512 MiB],
+# max_decoded_bytes all streams decoded in one read [1 GiB, and never more than the allocation
+# limit], max_objects [2,000,000], max_pages [100,000], max_glyphs [10,000,000] and max_text_bytes
+# the text returned [128 MiB]. Over a limit is E_PDF_LIMIT.
+#
+# Revisions and signatures. pdf_revisions(bytes) lists the byte length of each revision: the offset
+# just past each `%%EOF` and its end-of-line marker, in file order. pdf_signatures(bytes) lists every
+# signature dictionary's /ByteRange, /Contents (the DER, trailing zero padding removed) and
+# /SubFilter, found by scanning the file for /ByteRange; signature dictionaries inside compressed
+# object streams are not found.
 #
 # Errors: E_PDF_ARGUMENT (an object number not allocated, a slot or capacity that is out of range, a
 # slot content with a line break or too long), E_PDF_IMAGE (an image this module does not read:
-# interlaced PNG, 16-bit PNG with alpha, a JPEG with no frame header), E_PDF_SIGNATURE (no signature
-# placeholder, or DER larger than the hole) and E_PDF_READ (bytes the reader cannot follow).
+# a PNG or JPEG that is damaged, or bytes that are neither), E_PDF_SIGNATURE (no signature
+# placeholder, or DER larger than the hole), E_PDF_READ (bytes the reader cannot follow),
+# E_PDF_PASSWORD, E_PDF_UNSUPPORTED and E_PDF_LIMIT.
 
 pub record PdfObject:
     present: Bool
@@ -143,6 +180,60 @@ pub record PdfStructure:
 pub record PdfGlyphText:
     glyph: Int
     text: Text
+
+pub record PdfRun:
+    text: Text
+    x: Float64
+    y: Float64
+    width: Float64
+    size: Float64
+    font: Text
+
+pub record PdfPageContent:
+    number: Int
+    # The size of the page as shown, in points.
+    width: Float64
+    height: Float64
+    rotation: Int
+    text: Text
+    runs: List[PdfRun]
+
+pub record PdfBookmark:
+    title: Text
+    # 1 for the top level.
+    level: Int
+    # 0 when the bookmark leads to no page of this file.
+    page: Int
+
+pub record PdfContent:
+    version: Text
+    encrypted: Bool
+    page_count: Int
+    pages: List[PdfPageContent]
+    # The document information dictionary: Title, Author, Subject, Keywords, Creator, Producer,
+    # CreationDate, ModDate and any other text entry, as written.
+    info: Map[Text, Text]
+    # The XMP metadata packet, or "".
+    xmp: Text
+    outline: List[PdfBookmark]
+
+pub record PdfLimits:
+    max_bytes: Int
+    max_decoded_bytes: Int
+    max_objects: Int
+    max_pages: Int
+    max_glyphs: Int
+    max_text_bytes: Int
+
+pub record PdfReadOptions:
+    password: Text
+    text: Bool
+    runs: Bool
+    outline: Bool
+    # The first page to read, counted from 1, and how many (0 for all that follow).
+    first_page: Int
+    page_count: Int
+    limits: PdfLimits
 
 # ---- Syntax helpers -------------------------------------------------------------------------------
 
@@ -575,61 +666,28 @@ fn map_keys_sorted_numeric(m: Map[Text, Int]) -> List[Text]:
 # ---- Images ------------------------------------------------------------------------------------
 
 pub fn pdf_add_jpeg(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
-    var i = 2
-    var width = 0
-    var height = 0
-    var comps = 0
-    var adobe = false
-    if len(data) < 4 or data[0] != 0xFF or data[1] != 0xD8:
+    var info = ImageInfo("", 0, 0, 0, 0, false, 1, false)
+    match image_probe(data):
+        Ok(found):
+            set info = found
+        Err(problem):
+            return Err(std_error("E_PDF_IMAGE", problem.message))
+    if info.format != "jpeg":
         return Err(std_error("E_PDF_IMAGE", "the data is not a JPEG"))
-    while i + 4 <= len(data):
-        if data[i] != 0xFF:
-            return Err(std_error("E_PDF_IMAGE", f"a JPEG marker is missing at byte {i}"))
-        let marker = data[i + 1]
-        let size = data[i + 2] * 256 + data[i + 3]
-        if marker == 0xEE:
-            set adobe = true
-        if (marker >= 0xC0 and marker <= 0xC3) or (marker >= 0xC5 and marker <= 0xC7) or (marker >= 0xC9 and marker <= 0xCB) or (marker >= 0xCD and marker <= 0xCF):
-            if i + 10 > len(data):
-                return Err(std_error("E_PDF_IMAGE", "the JPEG frame header is cut short"))
-            set height = data[i + 5] * 256 + data[i + 6]
-            set width = data[i + 7] * 256 + data[i + 8]
-            set comps = data[i + 9]
-            break
-        set i = i + 2 + size
-    if comps == 0:
-        return Err(std_error("E_PDF_IMAGE", "the JPEG has no frame header"))
     var space = "/DeviceRGB"
     var decode = ""
-    if comps == 1:
+    if info.channels == 1:
         set space = "/DeviceGray"
-    else if comps == 4:
+    else if info.channels == 4:
         set space = "/DeviceCMYK"
-        if adobe:
+        if info.adobe:
             set decode = " /Decode [1 0 1 0 1 0 1 0]"
     let ref = pdf_alloc(w)
-    let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8{decode} /Filter /DCTDecode", data)?
+    let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {info.width} /Height {info.height} /ColorSpace {space} /BitsPerComponent 8{decode} /Filter /DCTDecode", data)?
     return Ok(PdfRef(x, ref.number))
 
 fn png_u32(data: Bytes, at: Int) -> Int:
     return ((data[at] * 256 + data[at + 1]) * 256 + data[at + 2]) * 256 + data[at + 3]
-
-fn paeth(a: Int, b: Int, c: Int) -> Int:
-    let p = a + b - c
-    var pa = p - a
-    if pa < 0:
-        set pa = -pa
-    var pb = p - b
-    if pb < 0:
-        set pb = -pb
-    var pc = p - c
-    if pc < 0:
-        set pc = -pc
-    if pa <= pb and pa <= pc:
-        return a
-    if pb <= pc:
-        return b
-    return c
 
 pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
     if len(data) < 33 or bytes_slice(data, 0, 8) != bytes_from_ints([137, 80, 78, 71, 13, 10, 26, 10]):
@@ -641,7 +699,7 @@ pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
     var ctype = 0
     var interlace = 0
     var palette = bytes_from_ints([])
-    var transparency = bytes_from_ints([])
+    var transparent = false
     var idat: List[Bytes] = []
     while at + 8 <= len(data):
         let size = png_u32(data, at)
@@ -658,74 +716,55 @@ pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
         else if kind == "PLTE":
             set palette = body
         else if kind == "tRNS":
-            set transparency = body
+            set transparent = true
         else if kind == "IDAT":
             set idat = list_push(idat, body)
         else if kind == "IEND":
             break
         set at = at + 12 + size
-    if interlace != 0:
-        return Err(std_error("E_PDF_IMAGE", "interlaced PNG is not read"))
-    let compressed = bytes_join(idat)
     var colors = 1
     var space = "/DeviceGray"
-    if ctype == 2 or ctype == 6:
+    if ctype == 2:
         set colors = 3
         set space = "/DeviceRGB"
     else if ctype == 3:
         set space = f"[/Indexed /DeviceRGB {len(palette) // 3 - 1} {pdf_hex(palette)}]"
-    if ctype == 0 or ctype == 2 or ctype == 3:
-        # No alpha channel: the zlib data passes through with the PNG predictors.
+    if interlace == 0 and not transparent and (ctype == 0 or ctype == 2 or ctype == 3):
+        # The zlib data passes through with the PNG predictors.
         let ref = pdf_alloc(w)
-        let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent {depth} /Filter /FlateDecode /DecodeParms <</Predictor 15 /Colors {colors} /BitsPerComponent {depth} /Columns {width}>>", compressed)?
+        let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent {depth} /Filter /FlateDecode /DecodeParms <</Predictor 15 /Colors {colors} /BitsPerComponent {depth} /Columns {width}>>", bytes_join(idat))?
         return Ok(PdfRef(x, ref.number))
-    if depth != 8:
-        return Err(std_error("E_PDF_IMAGE", "PNG with alpha is read at 8 bits a sample only"))
-    let channels = colors + 1
-    let stride = width * channels
-    let raw = zlib_decompress(compressed, (stride + 1) * height)?
-    var prev: List[Int] = []
-    var k = 0
-    while k < stride:
-        set prev = list_push(prev, 0)
-        set k = k + 1
-    var color: List[Int] = []
-    var alpha: List[Int] = []
-    var y = 0
-    while y < height:
-        let base = y * (stride + 1)
-        let filter = raw[base]
-        var line: List[Int] = []
-        var x = 0
-        while x < stride:
-            let v = raw[base + 1 + x]
-            var left = 0
-            var up_left = 0
-            if x >= channels:
-                set left = line[x - channels]
-                set up_left = prev[x - channels]
-            let up = prev[x]
-            var out = v
-            if filter == 1:
-                set out = (v + left) % 256
-            else if filter == 2:
-                set out = (v + up) % 256
-            else if filter == 3:
-                set out = (v + (left + up) // 2) % 256
-            else if filter == 4:
-                set out = (v + paeth(left, up, up_left)) % 256
-            set line = list_push(line, out)
-            if x % channels == channels - 1:
-                set alpha = list_push(alpha, out)
-            else:
-                set color = list_push(color, out)
-            set x = x + 1
-        set prev = line
-        set y = y + 1
-    let mask = pdf_alloc(w)
-    var wr = pdf_set_stream(mask.writer, mask.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8", bytes_from_ints(alpha), true)?
+    return pdf_add_pixels(w, data)
+
+# A picture that is interlaced or has transparency is decoded: its colour becomes one stream and
+# its alpha the /SMask.
+fn pdf_add_pixels(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
+    var image = Image(0, 0, "", bytes_from_ints([]))
+    match image_decode(data):
+        Ok(found):
+            set image = found
+        Err(problem):
+            return Err(std_error("E_PDF_IMAGE", problem.message))
+    var bits = 8
+    var suffix = "8"
+    if text_ends_with(image.layout, "16"):
+        set bits = 16
+        set suffix = "16"
+    var space = "/DeviceRGB"
+    var target = "rgb" + suffix
+    if text_starts_with(image.layout, "gray"):
+        set space = "/DeviceGray"
+        set target = "gray" + suffix
+    let color = image_convert(image, target)?
+    var extra = ""
+    var wr = w
+    if text_starts_with(image.layout, "graya") or text_starts_with(image.layout, "rgba"):
+        let alpha = image_alpha(image)?
+        let mask = pdf_alloc(wr)
+        set wr = pdf_set_stream(mask.writer, mask.number, f" /Type /XObject /Subtype /Image /Width {image.width} /Height {image.height} /ColorSpace /DeviceGray /BitsPerComponent {bits}", alpha.pixels, true)?
+        set extra = f" /SMask {pdf_ref(mask.number)}"
     let ref = pdf_alloc(wr)
-    set wr = pdf_set_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8 /SMask {pdf_ref(mask.number)}", bytes_from_ints(color), true)?
+    set wr = pdf_set_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {image.width} /Height {image.height} /ColorSpace {space} /BitsPerComponent {bits}{extra}", color.pixels, true)?
     return Ok(PdfRef(wr, ref.number))
 
 # ---- Metadata, files, structure, outline -----------------------------------------------------------
@@ -1078,3 +1117,51 @@ pub fn pdf_signatures(data: Bytes) -> Result[List[PdfSignature], StdError]:
         set out = list_push(out, PdfSignature(nums, bytes_slice(der, 0, used), sub))
         set at = find_from(data, key, at + 1)
     return Ok(out)
+
+# ---- What a file says -----------------------------------------------------------------------------
+
+pub fn pdf_limits_default() -> PdfLimits:
+    return PdfLimits(536870912, 1073741824, 2000000, 100000, 10000000, 134217728)
+
+# Text and outline of every page, no runs.
+pub fn pdf_read_options_default() -> PdfReadOptions:
+    return PdfReadOptions("", true, false, true, 1, 0, pdf_limits_default())
+
+pub fn pdf_read(data: Bytes, options: PdfReadOptions) -> Result[PdfContent, StdError]:
+    if options.first_page < 1 or options.page_count < 0:
+        return Err(std_error("E_PDF_ARGUMENT", "pages are counted from 1"))
+    var parts = 0
+    if options.text:
+        set parts = parts + 1
+    if options.runs:
+        set parts = parts + 2
+    if options.outline:
+        set parts = parts + 4
+    let limits = options.limits
+    let bounds = [limits.max_bytes, limits.max_decoded_bytes, limits.max_objects, limits.max_pages, limits.max_glyphs, limits.max_text_bytes]
+    return native_pdf_read(data, options.password, parts, options.first_page - 1, options.page_count, bounds)
+
+# Page sizes, information, XMP and outline, without reading any page's content.
+pub fn pdf_info(data: Bytes, password: Text = "") -> Result[PdfContent, StdError]:
+    return pdf_read(data, PdfReadOptions(password, false, false, true, 1, 0, pdf_limits_default()))
+
+pub fn pdf_page_texts(data: Bytes, password: Text = "") -> Result[List[Text], StdError]:
+    let content = pdf_read(data, PdfReadOptions(password, true, false, false, 1, 0, pdf_limits_default()))?
+    var out: List[Text] = []
+    for page in content.pages:
+        set out = list_push(out, page.text)
+    return Ok(out)
+
+fn pdf_one_page(data: Bytes, page: Int, password: Text, runs: Bool) -> Result[PdfPageContent, StdError]:
+    let content = pdf_read(data, PdfReadOptions(password, true, runs, false, page, 1, pdf_limits_default()))?
+    if len(content.pages) == 0:
+        return Err(std_error("E_PDF_ARGUMENT", f"page {page} is not one of the file's {content.page_count} pages"))
+    return Ok(content.pages[0])
+
+pub fn pdf_page_text(data: Bytes, page: Int, password: Text = "") -> Result[Text, StdError]:
+    let found = pdf_one_page(data, page, password, false)?
+    return Ok(found.text)
+
+pub fn pdf_page_runs(data: Bytes, page: Int, password: Text = "") -> Result[List[PdfRun], StdError]:
+    let found = pdf_one_page(data, page, password, true)?
+    return Ok(found.runs)

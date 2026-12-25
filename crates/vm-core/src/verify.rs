@@ -1569,6 +1569,17 @@ fn verify_stack_in_order(
                     }
                 }
             }
+            Op::Document(function) => {
+                for want in function.operand_types().iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(function.result_type());
+            }
             Op::Html(function) => {
                 for want in function.operand_types().iter().rev() {
                     if &pop_type(&mut state.stack, pc)? != want {

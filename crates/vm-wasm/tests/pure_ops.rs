@@ -2307,3 +2307,98 @@ fn main() -> Int:
         ],
     )
 }
+
+#[test]
+fn browser_pdf_reading_matches_native() {
+    agree(
+        "pdf-read",
+        r#"import "std:pdf"
+
+fn build() -> Result[Bytes, StdError]:
+    var w = pdf_new()
+    let font = pdf_alloc(w)
+    set w = pdf_set(font.writer, font.number, "<</Type /Font /Subtype /Type1 /BaseFont /Times-Roman>>")?
+    let stream = pdf_alloc(w)
+    set w = pdf_set_stream(stream.writer, stream.number, "", bytes_from_text("BT /F1 12 Tf 72 700 Td (first line) Tj 0 -14 Td (second) Tj ET"), true)?
+    let page = pdf_alloc(w)
+    let pages = pdf_alloc(page.writer)
+    set w = pdf_set(pages.writer, page.number, f"<</Type /Page /Parent {pdf_ref(pages.number)} /MediaBox [0 0 200 800] /Contents {pdf_ref(stream.number)} /Resources <</Font <</F1 {pdf_ref(font.number)}>>>>>>")?
+    set w = pdf_set(w, pages.number, f"<</Type /Pages /Kids [{pdf_ref(page.number)}] /Count 1>>")?
+    let catalog = pdf_alloc(w)
+    set w = pdf_set(catalog.writer, catalog.number, f"<</Type /Catalog /Pages {pdf_ref(pages.number)}>>")?
+    let file = pdf_finish(w, catalog.number, 0, bytes_from_text("0123456789abcdef"))?
+    return Ok(file.bytes)
+
+fn problem() -> Text:
+    match pdf_info(bytes_from_text("junk")):
+        Err(e):
+            return e.code
+        Ok(c):
+            return c.version
+
+fn transcript() -> Text:
+    let data = unwrap(build())
+    let runs = unwrap(pdf_page_runs(data, 1))
+    return f"{unwrap(pdf_page_texts(data))}|{runs[1].y}|{runs[0].font}|{problem()}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["first line\nsecond", "|686|Times-Roman|E_PDF_READ"],
+    )
+}
+
+#[test]
+fn browser_document_reading_matches_native() {
+    agree(
+        "document-read",
+        r#"import "std:document"
+import "std:types"
+
+fn transcript() -> Text:
+    let rtf = bytes_from_text("{\\rtf1\\ansi One \\b two\\b0\\par Three\\cell Four\\cell\\row}")
+    let found = unwrap(document_read(rtf))
+    var problem = ""
+    match document_read(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(d):
+            set problem = d.format
+    return f"{document_to_html(found)}|{problem}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["<p>One <strong>two</strong></p>\n<table>\n<tr><td><p>Three</p>\n</td><td><p>Four</p>\n</td></tr>\n</table>\n", "|E_DOCUMENT_UNSUPPORTED"],
+    )
+}
+
+#[test]
+fn browser_image_work_matches_native() {
+    agree(
+        "image-work",
+        r#"import "std:image"
+import "std:types"
+
+fn transcript() -> Text:
+    let image = Image(2, 2, "rgb8", bytes_from_text("abcdefghijkl"))
+    let jpeg = unwrap(image_encode_jpeg(image, 100, false))
+    let back = unwrap(image_decode(unwrap(image_encode_png(unwrap(image_resize(image, 4, 4, "nearest"))))))
+    let info = unwrap(image_probe(jpeg))
+    var problem = ""
+    match image_decode(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(found):
+            set problem = found.layout
+    return f"{info.format} {info.width} {back.width} {len(back.pixels)}|{problem}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["jpeg 2 4 48|E_IMAGE_UNSUPPORTED"],
+    )
+}

@@ -366,6 +366,13 @@ fn execute_http_bytes(
                 let next_url = url
                     .join(location)
                     .map_err(|_| http_error("R_HTTP_REDIRECT", "HTTP redirect URL is invalid"))?;
+                // Said before the grant check, which would blame the host for this.
+                if !next_url.username().is_empty() || next_url.password().is_some() {
+                    return Err(http_error(
+                        "R_HTTP_REDIRECT",
+                        "redirect URL carries credentials; it was not followed",
+                    ));
+                }
                 let next_host = validate_http_url(&next_url, policy)
                     .map_err(|_| http_error("R_HTTP_REDIRECT", "redirect host is not granted"))?;
                 if next_host != initial_host || next_url.origin() != initial_origin {

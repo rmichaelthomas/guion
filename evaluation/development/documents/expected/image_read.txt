@@ -1,0 +1,46 @@
+png 32x32 8 4 false
+32x32 rgba8 4096
+3x4 gray8 12
+png round trip true
+tiff pages 2
+gif frames 2 60
+jpeg jpeg 32x32 rgb8 3072
+bmp 8x6 rgba8 192
+metadata -1 false
+done
+jpeg 37x29 8 3 false
+37x29 rgb8 3219
+3x4 gray8 12
+png round trip true
+tiff pages 2
+gif frames 2 60
+jpeg jpeg 37x29 rgb8 3219
+bmp 8x6 rgb8 144
+metadata -1 false
+done
+gif 37x29 8 3 false
+37x29 rgba8 4292
+3x4 gray8 12
+png round trip true
+tiff pages 2
+gif frames 2 60
+jpeg jpeg 37x29 rgb8 3219
+bmp 8x6 rgba8 192
+metadata -1 false
+done
+tiff 37x29 8 3 false
+37x29 rgb8 3219
+3x4 gray8 12
+png round trip true
+tiff pages 2
+gif frames 2 60
+jpeg jpeg 37x29 rgb8 3219
+bmp 8x6 rgb8 144
+metadata -1 false
+done
+pdf image object 2
+E_IMAGE_UNSUPPORTED
+E_IMAGE_ARGUMENT
+E_IMAGE_LIMIT
+E_IMAGE_ARGUMENT
+2x2 rgb8 12

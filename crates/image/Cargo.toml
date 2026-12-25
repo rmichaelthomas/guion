@@ -1,0 +1,9 @@
+[package]
+name = "guion-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own image codecs: PNG, JPEG, GIF, BMP and TIFF, and the operations on them."
+
+[dependencies]
+guion-deflate.workspace = true
