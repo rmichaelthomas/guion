@@ -574,27 +574,84 @@ fn full<T: Element>(
     new_array(shape, T::wrap(vec![value; size]))
 }
 
-fn convert<S: Element, D: Element>(
+/// How many elements `convert` carries from one type to the other at a time.
+const CONVERT_RUN: usize = 256;
+
+/// A run of source elements in the widest form of their kind: one buffer on the stack.
+#[allow(clippy::large_enum_variant)]
+enum Run {
+    Ints([i128; CONVERT_RUN]),
+    Floats([f64; CONVERT_RUN]),
+}
+
+/// How one source type is read: `load` fills `run` with the elements from `start` on and says how
+/// many; `value` is one element, for an error to name. There is one `load` per source type and one
+/// store per destination type, not a loop for every pair.
+struct Source {
+    length: usize,
+    load: fn(&ArrayData, usize, &mut Run) -> usize,
+    value: fn(&ArrayData, usize) -> Value,
+}
+
+fn source_of<S: Element>(data: &ArrayData) -> Source {
+    Source {
+        length: S::items(data).len(),
+        load: |data, start, run| {
+            let items = &S::items(data)[start..];
+            let items = &items[..items.len().min(CONVERT_RUN)];
+            if S::TYPE.is_float() {
+                let mut floats = [0.0; CONVERT_RUN];
+                for (slot, item) in floats.iter_mut().zip(items) {
+                    *slot = item.to_f64();
+                }
+                *run = Run::Floats(floats);
+            } else {
+                let mut ints = [0; CONVERT_RUN];
+                for (slot, item) in ints.iter_mut().zip(items) {
+                    *slot = item.to_int().expect("an integer element");
+                }
+                *run = Run::Ints(ints);
+            }
+            items.len()
+        },
+        value: |data, index| S::items(data)[index].to_value(),
+    }
+}
+
+fn convert<D: Element>(
     array: &ArrayValue,
+    source: Source,
     charge: &mut Charge<'_>,
 ) -> Result<Value, ArrayError> {
-    let source = S::items(&array.data);
-    let mut data = alloc::<D>(charge, array.shape.len(), source.len())?;
-    for (index, item) in source.iter().enumerate() {
-        let converted = match item.to_int() {
-            Some(int) => D::from_int(int),
-            None => D::from_float(item.to_f64()),
+    let mut data = alloc::<D>(charge, array.shape.len(), source.length)?;
+    let mut run = Run::Ints([0; CONVERT_RUN]);
+    let mut start = 0;
+    while start < source.length {
+        let count = (source.load)(&array.data, start, &mut run);
+        let failed = match &run {
+            Run::Ints(ints) => ints[..count].iter().position(|&int| {
+                D::from_int(int)
+                    .map(|converted| data.push(converted))
+                    .is_none()
+            }),
+            Run::Floats(floats) => floats[..count].iter().position(|&float| {
+                D::from_float(float)
+                    .map(|converted| data.push(converted))
+                    .is_none()
+            }),
         };
-        data.push(converted.ok_or_else(|| {
-            (
+        if let Some(at) = failed {
+            let index = start + at;
+            return Err((
                 "R_ARRAY_CONVERSION",
                 format!(
                     "element {index} ({}) does not fit in {}",
-                    item.to_value(),
+                    (source.value)(&array.data, index),
                     D::TYPE.name()
                 ),
-            )
-        })?);
+            ));
+        }
+        start += count;
     }
     new_array(array.shape.clone(), D::wrap(data))
 }
@@ -871,7 +928,8 @@ pub fn apply(
         }
         Convert => {
             let array = array_arg(args, 0)?;
-            with_element!(array.element(), S => with_element!(element, D => convert::<S, D>(array, charge)))
+            let source = with_element!(array.element(), S => source_of::<S>(&array.data));
+            with_element!(element, D => convert::<D>(array, source, charge))
         }
         FromBytes => match &args[0] {
             Value::Bytes(bytes) => with_element!(element, T => from_bytes::<T>(bytes, charge)),

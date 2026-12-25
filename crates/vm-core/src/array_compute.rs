@@ -1,6 +1,7 @@
 //! Arithmetic, comparison, logic, math, reduction, ordering, linear-algebra and generator
 //! kernels for `Op::Array`.
 
+use guion_sort::ColdSort as _;
 use std::borrow::Cow;
 
 use guion_model::{
@@ -1276,8 +1277,10 @@ fn order<T: Numeric>(
     }
     hold(charge, held, items.len().saturating_mul(size_of::<usize>()))?;
     let mut indices: Vec<usize> = (0..items.len()).collect();
-    // Elements are finite, so `partial_cmp` is total here; `sort_by` is stable.
-    indices.sort_by(|a, b| items[*a].partial_cmp(&items[*b]).expect("finite elements"));
+    // Elements are finite, so their keys order as the values do, the two zeros of a float
+    // together; the sort is stable.
+    let keys: Vec<u64> = items.iter().map(|item| item.radix_key()).collect();
+    indices.cold_sort_by_key(|&index| keys[index]);
     if function == Argsort {
         charge(array_bytes(ElementType::I64, 1, items.len()))?;
         let out: Vec<i64> = indices.into_iter().map(|index| index as i64).collect();
