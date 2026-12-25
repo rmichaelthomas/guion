@@ -7,6 +7,7 @@
 
 mod image;
 mod office;
+mod workbook;
 
 use crate::{Budget, VmLimits};
 use guion_model::{BigInt, DocumentFunction, Float64, RuntimeError, Shared, Span, TextMap, Value};
@@ -142,6 +143,8 @@ pub fn run_document(
         DocumentFunction::ImageMetadata => image::metadata(&operands, vm, budget),
         DocumentFunction::ImageEncode => image::encode(&operands, vm, budget),
         DocumentFunction::ImageTransform => image::transform(&operands, vm, budget),
+        DocumentFunction::WorkbookRead => workbook::read(&operands, vm, budget),
+        DocumentFunction::WorkbookWrite => workbook::write(&operands, vm, budget),
     }
 }
 

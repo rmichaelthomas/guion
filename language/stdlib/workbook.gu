@@ -1,0 +1,544 @@
+# Spreadsheet workbooks as workbooks: sheets of cells with values, formulas and styles, read from
+# `.xlsx`, `.xlsm` and `.ods` and written to `.xlsx` and `.ods` (artifact format 118; pure, and
+# the same in the browser VM). For a sheet as a table of columns, use the `frames` package.
+#
+# A formula is text, without the leading "=", and is never worked out here: it is read as written
+# and written as given. A formula read from a file keeps the value the file held beside it, and a
+# cell you give a formula and `EmptyCell` is written without a value, for the program that opens
+# the file to work out. (`std:formula` is a separate engine for formulas over records.)
+#
+# Rows and columns are counted from 0. A sheet's `cells` hold only the cells that say something,
+# in row order and then column order. A date or time is a `DateCell` holding "YYYY-MM-DD",
+# "YYYY-MM-DDTHH:MM:SS" (or with ".fff") or "HH:MM:SS"; a number is one when its number format
+# shows a date. `number_format` is an Excel format code and "" is General. Colours are "#rrggbb"
+# or "" for the default; a `font_name` of "" and a `font_size` of 0.0 are the workbook's defaults.
+# `horizontal` is "", "left", "center", "right", "fill", "justify" or "centerContinuous";
+# `vertical` is "" (bottom), "top", "center" or "justify"; a border's `line` is "" (none), "thin",
+# "medium", "thick", "dashed", "dotted", "double", "hair", "mediumDashed", "dashDot",
+# "mediumDashDot", "dashDotDot", "mediumDashDotDot" or "slantDashDot".
+#
+# Errors: E_WORKBOOK_FORMAT (damaged), E_WORKBOOK_UNSUPPORTED (another kind of file, `.xls` and
+# `.xlsb` among them), E_WORKBOOK_ENCRYPTED, E_WORKBOOK_LIMIT, and E_WORKBOOK_INVALID for a
+# workbook that cannot be written.
+
+import "std:types"
+pub import "std:http_types"
+
+import "std:text"
+
+pub enum CellValue:
+    EmptyCell
+    NumberCell(number: Float64)
+    TextCell(text: Text)
+    BoolCell(flag: Bool)
+    DateCell(date: Text)
+    # "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A" or "#GETTING_DATA".
+    ErrorCell(error: Text)
+
+pub record CellBorder:
+    line: Text
+    color: Text
+
+pub record CellStyle:
+    number_format: Text
+    bold: Bool
+    italic: Bool
+    underline: Bool
+    font_name: Text
+    font_size: Float64
+    font_color: Text
+    fill_color: Text
+    horizontal: Text
+    vertical: Text
+    wrap: Bool
+    left: CellBorder
+    right: CellBorder
+    top: CellBorder
+    bottom: CellBorder
+
+pub record Cell:
+    row: Int
+    column: Int
+    value: CellValue
+    formula: Text
+    style: CellStyle
+
+pub record CellPosition:
+    row: Int
+    column: Int
+
+pub record CellRange:
+    first_row: Int
+    first_column: Int
+    last_row: Int
+    last_column: Int
+
+# A width in characters of the default font.
+pub record ColumnWidth:
+    column: Int
+    width: Float64
+
+# A height in points.
+pub record RowHeight:
+    row: Int
+    height: Float64
+
+# `visibility` is "visible", "hidden" or "very-hidden".
+pub record Sheet:
+    name: Text
+    cells: List[Cell]
+    column_widths: List[ColumnWidth]
+    row_heights: List[RowHeight]
+    frozen_rows: Int
+    frozen_columns: Int
+    merged: List[CellRange]
+    autofilter: Option[CellRange]
+    visibility: Text
+
+# `sheet` is the sheet a local name belongs to, or "" for a name of the workbook.
+pub record DefinedName:
+    name: Text
+    refers_to: Text
+    sheet: Text
+
+# `format` is "xlsx", "xlsm" or "ods" for a workbook that was read. `properties` may hold title,
+# subject, creator, keywords, description, last_modified_by, created and modified; the two times
+# are yours to give ("2026-01-31T12:00:00Z"), so that the same workbook writes the same bytes.
+# `has_macros` says the file held macros, which are not read and not written.
+pub record Workbook:
+    format: Text
+    sheets: List[Sheet]
+    names: List[DefinedName]
+    date_1904: Bool
+    properties: Map[Text, Text]
+    has_macros: Bool
+
+pub record WorkbookLimits:
+    max_bytes: Int
+    # All parts of the package decompressed.
+    max_part_bytes: Int
+    max_cells: Int
+    max_sheets: Int
+    # Cell formats the file declares.
+    max_styles: Int
+    # The text of all cells and formulas, a shared string counted at every use.
+    max_text_bytes: Int
+
+pub fn workbook_limits_default() -> WorkbookLimits:
+    return WorkbookLimits(268435456, 536870912, 2000000, 1024, 65536, 134217728)
+
+pub fn workbook_read_limited(data: Bytes, limits: WorkbookLimits) -> Result[Workbook, StdError]:
+    return native_workbook_read(data, [limits.max_bytes, limits.max_part_bytes, limits.max_cells, limits.max_sheets, limits.max_styles, limits.max_text_bytes])
+
+# Reads an `.xlsx`, `.xlsm` or `.ods` file, told apart by what is in it.
+pub fn workbook_read(data: Bytes) -> Result[Workbook, StdError]:
+    return workbook_read_limited(data, workbook_limits_default())
+
+# An `.xlsx` file of the workbook.
+pub fn workbook_write(workbook: Workbook) -> Result[Bytes, StdError]:
+    return native_workbook_write(workbook, "xlsx")
+
+# An `.ods` file of the workbook. The very-hidden state is written as hidden, the "fill" and
+# "centerContinuous" alignments are left out, border line styles become the nearest OpenDocument
+# has, and a number format keeps its first section without colours or conditions.
+pub fn workbook_write_ods(workbook: Workbook) -> Result[Bytes, StdError]:
+    return native_workbook_write(workbook, "ods")
+
+# ---- Making one ----------------------------------------------------------------------------------
+
+pub fn cell_border(line: Text = "", color: Text = "") -> CellBorder:
+    return CellBorder(line, color)
+
+# The plain style: General, the default font, no fill, no borders.
+pub fn cell_style() -> CellStyle:
+    let none = cell_border()
+    return CellStyle("", false, false, false, "", 0.0, "", "", "", "", false, none, none, none, none)
+
+pub fn cell_new(row: Int, column: Int, value: CellValue) -> Cell:
+    return Cell(row, column, value, "", cell_style())
+
+# A cell that holds a formula and no value.
+pub fn cell_formula(row: Int, column: Int, formula: Text) -> Cell:
+    return Cell(row, column, EmptyCell, formula, cell_style())
+
+pub fn sheet_new(name: Text, cells: List[Cell] = []) -> Sheet:
+    return Sheet(name, cells, [], [], 0, 0, [], None, "visible")
+
+pub fn workbook_new(sheets: List[Sheet]) -> Workbook:
+    let properties: Map[Text, Text] = {}
+    return Workbook("", sheets, [], false, properties, false)
+
+# ---- Addresses -----------------------------------------------------------------------------------
+
+# "A" for column 0, "Z" for 25, "AA" for 26.
+pub fn column_letters(column: Int) -> Text:
+    var n = column + 1
+    var out = ""
+    while n > 0:
+        set n = n - 1
+        set out = text_slice("ABCDEFGHIJKLMNOPQRSTUVWXYZ", n % 26, n % 26 + 1) + out
+        set n = n / 26
+    return out
+
+# "B3" for row 2, column 1.
+pub fn cell_address(row: Int, column: Int) -> Text:
+    return column_letters(column) + int_to_text(row + 1)
+
+fn address_error(address: Text) -> StdError:
+    return std_error("E_WORKBOOK_FORMAT", f"`{address}` is not a cell address")
+
+# The row and column of "B3" or "$B$3".
+pub fn cell_position(address: Text) -> Result[CellPosition, StdError]:
+    let codes = bytes_to_ints(bytes_from_text(address))
+    var at = 0
+    if at < len(codes) and codes[at] == 36:
+        set at = at + 1
+    var column = 0
+    var letters = 0
+    while at < len(codes) and (codes[at] >= 65 and codes[at] <= 90 or codes[at] >= 97 and codes[at] <= 122) and letters < 4:
+        var code = codes[at]
+        if code > 90:
+            set code = code - 32
+        set column = column * 26 + code - 64
+        set at = at + 1
+        set letters = letters + 1
+    if at < len(codes) and codes[at] == 36:
+        set at = at + 1
+    var row = 0
+    var digits = 0
+    while at < len(codes) and codes[at] >= 48 and codes[at] <= 57 and digits < 8:
+        set row = row * 10 + codes[at] - 48
+        set at = at + 1
+        set digits = digits + 1
+    if at != len(codes) or letters == 0 or digits == 0 or row < 1 or row > 1048576 or column > 16384:
+        return Err(address_error(address))
+    return Ok(CellPosition(row - 1, column - 1))
+
+# "A1:C4".
+pub fn range_address(range: CellRange) -> Text:
+    return cell_address(range.first_row, range.first_column) + ":" + cell_address(range.last_row, range.last_column)
+
+# The range of "A1:C4", or of one address.
+pub fn range_parse(address: Text) -> Result[CellRange, StdError]:
+    let ends = text_split(address, ":")
+    if len(ends) > 2 or len(ends) == 0:
+        return Err(address_error(address))
+    let a = cell_position(ends[0])?
+    let b = cell_position(ends[len(ends) - 1])?
+    var rows = [a.row, b.row]
+    if a.row > b.row:
+        set rows = [b.row, a.row]
+    var columns = [a.column, b.column]
+    if a.column > b.column:
+        set columns = [b.column, a.column]
+    return Ok(CellRange(rows[0], columns[0], rows[1], columns[1]))
+
+# Every position of a range, a row at a time: `for position in range_cells(range):`.
+pub fn range_cells(range: CellRange) -> List[CellPosition]:
+    var out: List[CellPosition] = []
+    var row = range.first_row
+    while row <= range.last_row:
+        var column = range.first_column
+        while column <= range.last_column:
+            set out = list_push(out, CellPosition(row, column))
+            set column = column + 1
+        set row = row + 1
+    return out
+
+# ---- Cells ---------------------------------------------------------------------------------------
+
+# Where a cell is, or would be put, among a sheet's sorted cells.
+fn cell_index(cells: List[Cell], row: Int, column: Int) -> Int:
+    var low = 0
+    var high = len(cells)
+    while low < high:
+        let middle = (low + high) / 2
+        let found = cells[middle]
+        if found.row < row or found.row == row and found.column < column:
+            set low = middle + 1
+        else:
+            set high = middle
+    return low
+
+pub fn sheet_cell(sheet: Sheet, row: Int, column: Int) -> Option[Cell]:
+    let at = cell_index(sheet.cells, row, column)
+    if at < len(sheet.cells):
+        let found = sheet.cells[at]
+        if found.row == row and found.column == column:
+            return Some(found)
+    return None
+
+# The value at a position: `EmptyCell` where the sheet has no cell.
+pub fn sheet_value(sheet: Sheet, row: Int, column: Int) -> CellValue:
+    match sheet_cell(sheet, row, column):
+        Some(cell):
+            return cell.value
+        None:
+            return EmptyCell
+
+# The sheet with the cell put in its place, replacing any that was there. It copies the cells, so
+# a sheet of many cells is better made from a list built in order.
+pub fn sheet_set_cell(sheet: Sheet, cell: Cell) -> Sheet:
+    let at = cell_index(sheet.cells, cell.row, cell.column)
+    var rest = at
+    if at < len(sheet.cells):
+        let found = sheet.cells[at]
+        if found.row == cell.row and found.column == cell.column:
+            set rest = at + 1
+    var cells = list_slice(sheet.cells, 0, at)
+    set cells = list_push(cells, cell)
+    while rest < len(sheet.cells):
+        set cells = list_push(cells, sheet.cells[rest])
+        set rest = rest + 1
+    return Sheet(sheet.name, cells, sheet.column_widths, sheet.row_heights, sheet.frozen_rows, sheet.frozen_columns, sheet.merged, sheet.autofilter, sheet.visibility)
+
+# The smallest range that holds every cell of the sheet.
+pub fn sheet_used_range(sheet: Sheet) -> Option[CellRange]:
+    if len(sheet.cells) == 0:
+        return None
+    var first_row = sheet.cells[0].row
+    var last_row = first_row
+    var first_column = sheet.cells[0].column
+    var last_column = first_column
+    for cell in sheet.cells:
+        if cell.row > last_row:
+            set last_row = cell.row
+        if cell.column < first_column:
+            set first_column = cell.column
+        if cell.column > last_column:
+            set last_column = cell.column
+    return Some(CellRange(first_row, first_column, last_row, last_column))
+
+# The values from A1 to the last row and column that are used, each row as long as the widest.
+# A sheet that would need more than `max_values` places is refused.
+pub fn sheet_to_rows(sheet: Sheet, max_values: Int = 4000000) -> Result[List[List[CellValue]], StdError]:
+    var out: List[List[CellValue]] = []
+    match sheet_used_range(sheet):
+        None:
+            return Ok(out)
+        Some(range):
+            let rows = range.last_row + 1
+            let columns = range.last_column + 1
+            if rows * columns > max_values:
+                return Err(std_error("E_WORKBOOK_LIMIT", f"the sheet's rows would hold {rows * columns} values, more than {max_values}"))
+            var at = 0
+            var row = 0
+            while row < rows:
+                var values: List[CellValue] = []
+                var column = 0
+                while column < columns:
+                    var value = EmptyCell
+                    if at < len(sheet.cells):
+                        let cell = sheet.cells[at]
+                        if cell.row == row and cell.column == column:
+                            set value = cell.value
+                            set at = at + 1
+                    set values = list_push(values, value)
+                    set column = column + 1
+                set out = list_push(out, values)
+                set row = row + 1
+            return Ok(out)
+
+pub fn cell_is_empty(value: CellValue) -> Bool:
+    match value:
+        EmptyCell:
+            return true
+        NumberCell(_):
+            return false
+        TextCell(_):
+            return false
+        BoolCell(_):
+            return false
+        DateCell(_):
+            return false
+        ErrorCell(_):
+            return false
+
+# A sheet holding the values from A1. `EmptyCell` leaves the place empty.
+pub fn rows_to_sheet(name: Text, rows: List[List[CellValue]]) -> Sheet:
+    var cells: List[Cell] = []
+    var row = 0
+    while row < len(rows):
+        let values = rows[row]
+        var column = 0
+        while column < len(values):
+            let value = values[column]
+            if not cell_is_empty(value):
+                set cells = list_push(cells, cell_new(row, column, value))
+            set column = column + 1
+        set row = row + 1
+    return sheet_new(name, cells)
+
+# What a value says, as plain text: "" for an empty cell, "TRUE" or "FALSE" for a flag.
+pub fn cell_value_text(value: CellValue) -> Text:
+    match value:
+        EmptyCell:
+            return ""
+        NumberCell(number):
+            return to_text(number)
+        TextCell(text):
+            return text
+        BoolCell(flag):
+            if flag:
+                return "TRUE"
+            return "FALSE"
+        DateCell(date):
+            return date
+        ErrorCell(error):
+            return error
+
+# ---- Serial numbers ------------------------------------------------------------------------------
+
+# Days from 1970-01-01, for years from 1.
+fn civil_days(year: Int, month: Int, day: Int) -> Int:
+    var y = year
+    if month <= 2:
+        set y = y - 1
+    let era = y / 400
+    let of_era = y - era * 400
+    var shifted = month - 3
+    if month <= 2:
+        set shifted = month + 9
+    let of_year = (153 * shifted + 2) / 5 + day - 1
+    return era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+
+fn civil_text(days: Int) -> Text:
+    let z = days + 719468
+    let era = z / 146097
+    let of_era = z - era * 146097
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let shifted = (5 * of_year + 2) / 153
+    let day = of_year - (153 * shifted + 2) / 5 + 1
+    var month = shifted - 9
+    if shifted < 10:
+        set month = shifted + 3
+    var year = year_of_era + era * 400
+    if month <= 2:
+        set year = year + 1
+    return int_to_text(year) + "-" + two_digits(month) + "-" + two_digits(day)
+
+fn two_digits(n: Int) -> Text:
+    if n < 10:
+        return "0" + int_to_text(n)
+    return int_to_text(n)
+
+fn time_text(millis: Int) -> Text:
+    let seconds = millis / 1000
+    var out = two_digits(seconds / 3600) + ":" + two_digits(seconds / 60 % 60) + ":" + two_digits(seconds % 60)
+    let rest = millis % 1000
+    if rest != 0:
+        set out = out + "." + text_slice(int_to_text(1000 + rest), 1, 4)
+    return out
+
+# The text of a serial number: "YYYY-MM-DD", "YYYY-MM-DDTHH:MM:SS" when it has a time of day, and
+# for a serial below 1 in the 1900 system the time alone. In the 1900 system serial 60 is
+# "1900-02-29", the day spreadsheets count and the calendar does not have.
+pub fn serial_to_date(serial: Float64, date_1904: Bool = false) -> Result[Text, StdError]:
+    var last = 2958465
+    if date_1904:
+        set last = 2957003
+    let refused = std_error("E_WORKBOOK_INVALID", f"{serial} is not the serial number of a date")
+    if not (serial >= 0.0 and serial < int_to_float(last + 1)):
+        return Err(refused)
+    let total = float_to_int(serial * 86400000.0 + 0.5)
+    let day = total / 86400000
+    let millis = total % 86400000
+    if day > last:
+        return Err(refused)
+    var date = ""
+    if date_1904:
+        set date = civil_text(civil_days(1904, 1, 1) + day)
+    else if day == 0:
+        return Ok(time_text(millis))
+    else if day == 60:
+        set date = "1900-02-29"
+    else if day < 60:
+        set date = civil_text(civil_days(1899, 12, 31) + day)
+    else:
+        set date = civil_text(civil_days(1899, 12, 30) + day)
+    if millis == 0:
+        return Ok(date)
+    return Ok(date + "T" + time_text(millis))
+
+# The number that `count` digits from `at` make, or -1.
+fn digits_at(codes: List[Int], at: Int, count: Int) -> Int:
+    if at + count > len(codes):
+        return -1
+    var n = 0
+    var i = at
+    while i < at + count:
+        if codes[i] < 48 or codes[i] > 57:
+            return -1
+        set n = n * 10 + codes[i] - 48
+        set i = i + 1
+    return n
+
+# Milliseconds of "HH:MM[:SS[.fff]]" from `at` to the end, or -1.
+fn day_millis(codes: List[Int], at: Int) -> Int:
+    let hour = digits_at(codes, at, 2)
+    let minute = digits_at(codes, at + 3, 2)
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 or codes[at + 2] != 58:
+        return -1
+    var next = at + 5
+    var millis = (hour * 3600 + minute * 60) * 1000
+    if next < len(codes):
+        let second = digits_at(codes, next + 1, 2)
+        if codes[next] != 58 or second < 0 or second > 59:
+            return -1
+        set millis = millis + second * 1000
+        set next = next + 3
+    if next < len(codes):
+        if codes[next] != 46 or next + 1 == len(codes):
+            return -1
+        set next = next + 1
+        var place = 100
+        while next < len(codes):
+            let digit = digits_at(codes, next, 1)
+            if digit < 0:
+                return -1
+            set millis = millis + digit * place
+            set place = place / 10
+            set next = next + 1
+    return millis
+
+# The serial number of "YYYY-MM-DD", "YYYY-MM-DDTHH:MM[:SS[.fff]]" or "HH:MM[:SS[.fff]]".
+pub fn date_to_serial(date: Text, date_1904: Bool = false) -> Result[Float64, StdError]:
+    let refused = std_error("E_WORKBOOK_INVALID", f"`{date}` is not a date or a time of this date system")
+    let codes = bytes_to_ints(bytes_from_text(date))
+    if len(codes) >= 5 and codes[2] == 58:
+        let alone = day_millis(codes, 0)
+        if alone < 0:
+            return Err(refused)
+        return Ok(int_to_float(alone) / 86400000.0)
+    let year = digits_at(codes, 0, 4)
+    let month = digits_at(codes, 5, 2)
+    let day = digits_at(codes, 8, 2)
+    if year < 1 or month < 1 or month > 12 or day < 1 or day > 31 or codes[4] != 45 or codes[7] != 45:
+        return Err(refused)
+    var millis = 0
+    if len(codes) > 10:
+        if len(codes) < 16 or codes[10] != 84 and codes[10] != 32:
+            return Err(refused)
+        set millis = day_millis(codes, 11)
+        if millis < 0:
+            return Err(refused)
+    let days = civil_days(year, month, day)
+    var serial = 0
+    if not date_1904 and year == 1900 and month == 2 and day == 29:
+        set serial = 60
+    else:
+        if civil_text(days) != text_slice(date, 0, 10):
+            return Err(refused)
+        if date_1904:
+            set serial = days - civil_days(1904, 1, 1)
+        else if days >= civil_days(1900, 3, 1):
+            set serial = days - civil_days(1899, 12, 30)
+        else:
+            set serial = days - civil_days(1899, 12, 31)
+    var first = 1
+    if date_1904:
+        set first = 0
+    if serial < first:
+        return Err(refused)
+    return Ok(int_to_float(serial) + int_to_float(millis) / 86400000.0)

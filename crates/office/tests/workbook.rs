@@ -201,7 +201,7 @@ fn workbook(random: &mut Random, open: bool) -> Workbook {
             if random.one_in(5) {
                 sheet.column_widths.push((
                     column,
-                    [0.0, 8.43, 12.5, 40.0, 3.14][random.below(5) as usize],
+                    [0.0, 8.43, 12.5, 40.0, 3.25][random.below(5) as usize],
                 ));
             }
         }
@@ -593,7 +593,7 @@ fn damage(seed: u64, count: u64, until: Option<std::time::Instant>) -> (u64, u64
     };
     let (mut tried, mut read) = (0, 0);
     loop {
-        if tried >= count && until.map_or(true, |end| std::time::Instant::now() >= end) {
+        if tried >= count && until.is_none_or(|end| std::time::Instant::now() >= end) {
             return (tried, read);
         }
         let mut parts = base[random.below(base.len() as u64) as usize].clone();

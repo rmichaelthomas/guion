@@ -6691,6 +6691,24 @@
       ],
       "result": "Result[Record[Image], Record[StdError]]",
       "operation": "ImageTransform"
+    },
+    {
+      "name": "native_workbook_read",
+      "parameters": [
+        "Bytes",
+        "List[Int]"
+      ],
+      "result": "Result[Record[Workbook], Record[StdError]]",
+      "operation": "WorkbookRead"
+    },
+    {
+      "name": "native_workbook_write",
+      "parameters": [
+        "Record[Workbook]",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "WorkbookWrite"
     }
   ]
 }
