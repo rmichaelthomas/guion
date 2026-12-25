@@ -255,3 +255,23 @@ fn test_readers_give_packed_text_as_they_give_a_dictionary() -> Unit:
     check_read(unwrap(frame_column(csv, "t")), expected)
     let json = unwrap(frame_read_json_text_with(text_join_native(records, "\n") + "\n", json_read_with_lines(json_read_options(), true)))
     check_read(unwrap(frame_column(json, "t")), expected)
+
+fn test_parquet_gives_packed_text_as_it_gives_a_dictionary() -> Unit:
+    var values: List[Option[Text]] = []
+    var repeats: List[Text] = []
+    var row = 0
+    while row < 150000:
+        if row % 1001 == 5:
+            set values = list_push(values, None)
+        else:
+            set values = list_push(values, Some("é row " + int_to_text(row)))
+        set repeats = list_push(repeats, "g" + int_to_text(row % 100))
+        set row = row + 1
+    let frame = unwrap(frame_new([column_text_opt("t", values), column_text("g", repeats)]))
+    assert(unwrap(frame_write_parquet(frame, "temp:packed-text.parquet")) == 150000)
+    let back = unwrap(frame_read_parquet("temp:packed-text.parquet"))
+    check_read(unwrap(frame_column(back, "t")), values)
+    let g = unwrap(frame_column(back, "g"))
+    if column_text_form() == 0:
+        assert(not column_packed(g))
+    assert(len(column_dictionary(column_coded(g))) == 100)

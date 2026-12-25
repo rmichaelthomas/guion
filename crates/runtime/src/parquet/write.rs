@@ -1484,6 +1484,7 @@ pub fn write_columns(
                 .map(|(name, key, _)| (name.clone(), key.clone()))
                 .collect(),
             aad_prefix: encryption.aad_prefix.clone(),
+            pack_text: None,
         };
         let file = FileCrypto::new(&described, &keys)?;
         sealer = Some(Sealer {

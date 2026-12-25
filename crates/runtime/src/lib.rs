@@ -2299,7 +2299,18 @@ fn parquet_keys(
         columns.push((name.to_string(), key.to_vec()));
         encrypt_columns.push((name.to_string(), key.to_vec(), meta.to_vec()));
     }
-    let ctr = match algorithm.as_ref() {
+    // `frames` asks for packed text after the algorithm (`gcm+frames.pack_text=rule:N`): a
+    // reading ignores the algorithm, so nothing else is changed by it.
+    let (algorithm, pack_text) = match algorithm.split_once("+frames.pack_text=") {
+        Some((algorithm, asked)) => {
+            let pack = asked
+                .split_once(':')
+                .and_then(|(mode, max)| Some((mode == "always", max.parse().ok()?)));
+            (algorithm, pack)
+        }
+        None => (algorithm.as_ref(), None),
+    };
+    let ctr = match algorithm {
         "gcm" => false,
         "gcm_ctr" => true,
         other => {
@@ -2311,6 +2322,7 @@ fn parquet_keys(
         }
     };
     let read = parquet::Keys {
+        pack_text,
         footer: footer.to_vec(),
         columns,
         aad_prefix: aad.to_vec(),

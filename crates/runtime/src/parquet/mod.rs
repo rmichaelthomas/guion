@@ -209,6 +209,9 @@ pub struct Keys {
     pub footer: Vec<u8>,
     pub columns: Vec<(String, Vec<u8>)>,
     pub aad_prefix: Vec<u8>,
+    /// Asked for by `frames`, never a part of `std:parquet`: a text column of mostly distinct
+    /// values comes as offsets and bytes. It is `(every text column, the most bytes of text)`.
+    pub pack_text: Option<(bool, usize)>,
 }
 
 impl Keys {

@@ -645,6 +645,8 @@ pub(super) enum Out {
     Flags(Vec<bool>),
     /// Codes into the column's dictionary.
     Codes(Vec<i64>),
+    /// The texts of a packed column: their bytes and where each ends.
+    Texts(Vec<u8>, Vec<usize>),
     /// Values of an unannotated binary column, as they are in the file: text when they are all
     /// UTF-8, otherwise bytes.
     Blobs(Vec<Vec<u8>>),
@@ -682,6 +684,10 @@ pub(super) struct Builder {
     codes: Vec<i64>,
     dictionary: Dictionary,
     valid: Vec<bool>,
+    /// Set when this text column may be read as offsets and bytes (see [`Keys::pack_text`]).
+    pub(super) pack_text: Option<(bool, usize)>,
+    /// The column has turned to offsets and bytes: `offsets` and `data` hold every value.
+    packed: bool,
     /// What the dictionary has been charged so far.
     dictionary_charged: usize,
     /// A leaf of a nested column does not stop at an infinity: it notes the position (among its present values) of the first
@@ -706,6 +712,8 @@ impl Builder {
             codes: Vec::new(),
             dictionary: Dictionary::new(),
             valid: Vec::with_capacity(rows),
+            pack_text: None,
+            packed: false,
             dictionary_charged: 0,
             defer_infinity: false,
             first_infinity: None,
@@ -762,12 +770,25 @@ impl Builder {
             Out::Floats(values) => scatter!(self.floats, values, 0.0),
             Out::Flags(values) => scatter!(self.flags, values, false),
             Out::Codes(values) => scatter!(self.codes, values, 0),
+            Out::Texts(data, ends) => {
+                let base = self.data.len();
+                self.data.extend_from_slice(&data);
+                let mut next = ends.iter();
+                let mut last = base;
+                for row in 0..rows {
+                    if valid.is_none_or(|valid| valid[row]) {
+                        last = base + *next.next().expect("one value per valid row");
+                    }
+                    self.offsets.push(last as i64);
+                }
+            }
             Out::Blobs(values) => {
                 if !self.bytes_mode
                     && values
                         .iter()
                         .all(|value| std::str::from_utf8(value).is_ok())
                 {
+                    self.unpack();
                     let codes: Vec<i64> = values
                         .iter()
                         .map(|value| {
@@ -834,7 +855,58 @@ impl Builder {
                 ));
             }
         }
+        self.consider_packing();
         Ok(())
+    }
+
+    /// Puts the rows read so far into offsets and bytes and lets the dictionary go.
+    fn pack(&mut self) {
+        self.offsets = Vec::with_capacity(self.codes.capacity() + 1);
+        self.offsets.push(0);
+        for (row, code) in self.codes.iter().enumerate() {
+            if self.valid.get(row).copied().unwrap_or(true) {
+                self.data
+                    .extend_from_slice(self.dictionary.values[*code as usize].as_bytes());
+            }
+            self.offsets.push(self.data.len() as i64);
+        }
+        self.codes = Vec::new();
+        self.dictionary = Dictionary::new();
+    }
+
+    /// Numbers a packed column into a dictionary again.
+    fn unpack(&mut self) {
+        if !self.packed {
+            return;
+        }
+        self.packed = false;
+        let offsets = std::mem::take(&mut self.offsets);
+        let data = std::mem::take(&mut self.data);
+        for (row, ends) in offsets.windows(2).enumerate() {
+            let code = if self.valid.get(row).copied().unwrap_or(true) {
+                let text = String::from_utf8_lossy(&data[ends[0] as usize..ends[1] as usize]);
+                self.dictionary.code(&text) as i64
+            } else {
+                0
+            };
+            self.codes.push(code);
+        }
+    }
+
+    /// Turns a column that is proving mostly distinct into offsets and bytes, so its later
+    /// pages are not numbered.
+    fn consider_packing(&mut self) {
+        let Some((always, _)) = self.pack_text else {
+            return;
+        };
+        if self.packed || self.bytes_mode || self.kind != Kind::Text {
+            return;
+        }
+        let rows = self.valid.len();
+        if always || (rows >= 4096 && self.dictionary.values.len() * 2 >= rows) {
+            self.pack();
+            self.packed = true;
+        }
     }
 
     /// Turns what was read as text into bytes: a value that is not UTF-8 was found.
@@ -843,6 +915,11 @@ impl Builder {
             return;
         }
         self.bytes_mode = true;
+        if self.packed {
+            // `offsets` and `data` hold every row already.
+            self.packed = false;
+            return;
+        }
         self.offsets = Vec::with_capacity(self.codes.len() + 1);
         self.offsets.push(0);
         for (row, code) in self.codes.iter().enumerate() {
@@ -866,7 +943,17 @@ impl Builder {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> Column {
+    pub(super) fn finish(mut self) -> Column {
+        if self.packed {
+            let rows = self.valid.len();
+            let (always, max) = self.pack_text.unwrap_or((false, 0));
+            // The first pages looked distinct; the whole column must be as `frames` asks.
+            let keep = self.data.len() <= max
+                && (always || (rows >= 65_536 && distinct_half(&self.offsets, &self.data)));
+            if !keep {
+                self.unpack();
+            }
+        }
         Column {
             name: self.name,
             kind: if self.bytes_mode {
@@ -893,6 +980,22 @@ impl Builder {
             children: Vec::new(),
         }
     }
+}
+
+/// Whether at least half of the first 65,536 rows of a packed column are distinct.
+fn distinct_half(offsets: &[i64], data: &[u8]) -> bool {
+    let sampled = (offsets.len() - 1).min(65_536);
+    let mut seen = std::collections::HashSet::with_capacity(sampled);
+    let mut repeats = 0;
+    for ends in offsets[..sampled + 1].windows(2) {
+        if !seen.insert(&data[ends[0] as usize..ends[1] as usize]) {
+            repeats += 1;
+            if repeats > sampled / 2 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 // ---- conversion -------------------------------------------------------------------------
@@ -1472,7 +1575,9 @@ impl ChunkReader<'_> {
                 Out::Micros(values, rems) => DictOut::Micros(values, rems),
                 Out::Floats(values) => DictOut::Floats(values),
                 Out::Flags(values) => DictOut::Flags(values),
-                Out::Codes(_) | Out::Blobs(_) => unreachable!("scalars never give codes"),
+                Out::Codes(_) | Out::Texts(..) | Out::Blobs(_) => {
+                    unreachable!("scalars never give codes")
+                }
             }
         });
         Ok(())
@@ -1529,6 +1634,16 @@ impl ChunkReader<'_> {
                     }
                     Out::Blobs(out)
                 }
+                DictOut::Texts { strings, .. } if builder.packed => {
+                    let mut data = Vec::new();
+                    let mut ends = Vec::with_capacity(indices.len());
+                    for index in &indices {
+                        let text = strings.get(*index as usize).ok_or_else(outside)?;
+                        data.extend_from_slice(text.as_bytes());
+                        ends.push(data.len());
+                    }
+                    Out::Texts(data, ends)
+                }
                 DictOut::Texts { strings, remap } => {
                     let mut codes = Vec::with_capacity(indices.len());
                     for index in &indices {
@@ -1570,6 +1685,16 @@ impl ChunkReader<'_> {
                     "column `{column}`: the page values do not match the column's type"
                 )));
             };
+            if builder.packed {
+                let mut data = Vec::new();
+                let mut ends = Vec::with_capacity(bytes.len());
+                for index in 0..bytes.len() {
+                    let text = converter.text(bytes.get(index), index)?;
+                    data.extend_from_slice(text.as_bytes());
+                    ends.push(data.len());
+                }
+                return Ok(Out::Texts(data, ends));
+            }
             let mut codes = Vec::with_capacity(bytes.len());
             for index in 0..bytes.len() {
                 let text = converter.text(bytes.get(index), index)?;
@@ -2443,6 +2568,12 @@ fn read_columns_in(
                 ) {
                     builder.unit = unit;
                 }
+            }
+            if !pandas
+                .categorical
+                .contains(layout.tops[index].name.as_str())
+            {
+                builder.pack_text = keys.pack_text;
             }
             builders.push(Some(builder));
         }
