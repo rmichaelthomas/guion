@@ -3,45 +3,45 @@
   "runs": 3,
   "lanes": {
     "xlsx_read": {
-      "guion_ms": 715.0,
-      "pandas_ms": 3914.267166983336,
-      "guion_over_pandas": 0.18266509910999232,
+      "guion_ms": 768.0,
+      "pandas_ms": 3900.7574999704957,
+      "guion_over_pandas": 0.19688483583145297,
       "checksum": 50090494887.999
     },
     "xlsx_write": {
-      "guion_ms": 1545.0,
-      "pandas_ms": 6024.97545897495,
-      "guion_over_pandas": 0.2564325797706828,
+      "guion_ms": 1546.0,
+      "pandas_ms": 6006.573374965228,
+      "guion_over_pandas": 0.25738468565847655,
       "checksum": 100000.0
     },
     "sql_read": {
       "guion_ms": 228.0,
-      "pandas_ms": 848.9744170801714,
-      "guion_over_pandas": 0.2685593292482796,
+      "pandas_ms": 840.1755000231788,
+      "guion_over_pandas": 0.2713718740831052,
       "checksum": 1494764.345556
     },
     "sql_write": {
-      "guion_ms": 428.0,
-      "pandas_ms": 907.3363339994103,
-      "guion_over_pandas": 0.4717104164818756,
+      "guion_ms": 396.0,
+      "pandas_ms": 901.9987079082057,
+      "guion_over_pandas": 0.4390250191359476,
       "checksum": 1000000.0
     },
     "xml_read": {
-      "guion_ms": 576.0,
-      "pandas_ms": 1942.3556659603491,
-      "guion_over_pandas": 0.2965471309371197,
+      "guion_ms": 564.0,
+      "pandas_ms": 1972.2592079779133,
+      "guion_over_pandas": 0.2859664681592482,
       "checksum": 50090494887.999
     },
     "html_read": {
-      "guion_ms": 599.0,
-      "pandas_ms": 3393.103666952811,
-      "guion_over_pandas": 0.17653454146832304,
+      "guion_ms": 613.0,
+      "pandas_ms": 3401.8083750270307,
+      "guion_over_pandas": 0.18019827468827637,
       "checksum": 50090494887.999
     },
     "parquet_filtered": {
-      "guion_ms": 28.0,
-      "pandas_ms": 15.237458050251007,
-      "guion_over_pandas": 1.8375768391066223,
+      "guion_ms": 23.0,
+      "pandas_ms": 15.112374909222126,
+      "guion_over_pandas": 1.5219315387659258,
       "checksum": 150778.024578
     }
   }

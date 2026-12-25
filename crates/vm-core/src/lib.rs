@@ -95,7 +95,7 @@ pub mod json_try;
 mod matmul;
 pub mod ordering;
 pub mod parallel;
-pub use parallel::run_on_pool;
+pub use parallel::{run_beside_pool, run_on_pool};
 pub mod calendar_host;
 pub mod document_host;
 pub mod html_host;
