@@ -1930,7 +1930,13 @@ mod tests {
                     XmlFunction::from_op_name(function.op_name()),
                     Some(function)
                 );
-                assert_gated(Op::Xml(function), 105);
+                assert_gated(
+                    Op::Xml(function),
+                    match function {
+                        XmlFunction::NextEvent => 118,
+                        _ => 105,
+                    },
+                );
             }
             if let Some(function) = CharsetFunction::from_code(code) {
                 assert_eq!(
@@ -4403,6 +4409,20 @@ impl guion_json::Builder for SharedJsonBuilder {
 
     fn insert(&mut self, object: &mut Self::Object, key: SharedText, value: SharedJson) {
         object.insert(key, Shared::new(value));
+    }
+
+    fn vacancy(&self, object: &Self::Object, key: &str) -> Option<usize> {
+        object.vacancy(key)
+    }
+
+    fn insert_new(
+        &mut self,
+        object: &mut Self::Object,
+        place: usize,
+        key: SharedText,
+        value: SharedJson,
+    ) {
+        object.insert_vacant(place, key, Shared::new(value));
     }
 
     fn finish_object(&mut self, object: Self::Object) -> SharedJson {
@@ -7014,10 +7034,13 @@ pub enum XmlFunction {
     EscapeText,
     /// `(text)` -> `Text`.
     EscapeAttribute,
+    /// `(reader)` -> `Result[XmlEvent, StdError]`: the next event as the record `std:xml`
+    /// declares, its `kind` `"more"` when input is needed (format 118).
+    NextEvent,
 }
 
 impl XmlFunction {
-    const ALL: [XmlFunction; 33] = [
+    const ALL: [XmlFunction; 34] = [
         XmlFunction::Parse,
         XmlFunction::New,
         XmlFunction::Root,
@@ -7051,6 +7074,7 @@ impl XmlFunction {
         XmlFunction::WriterFinish,
         XmlFunction::EscapeText,
         XmlFunction::EscapeAttribute,
+        XmlFunction::NextEvent,
     ];
 
     pub fn code(self) -> u8 {
@@ -7099,6 +7123,7 @@ impl XmlFunction {
             XmlFunction::WriterFinish => "XmlWriterFinish",
             XmlFunction::EscapeText => "XmlEscapeText",
             XmlFunction::EscapeAttribute => "XmlEscapeAttribute",
+            XmlFunction::NextEvent => "XmlNextEvent",
         }
     }
 
@@ -7132,7 +7157,7 @@ impl XmlFunction {
             X::SetText | X::AppendText => vec![document, i, t],
             X::AppendElement | X::InsertElementBefore => vec![document, i, t.clone(), t.clone(), t],
             X::ReaderFile => vec![t, ints],
-            X::Next | X::ReaderSource | X::Skip => vec![reader],
+            X::Next | X::NextEvent | X::ReaderSource | X::Skip => vec![reader],
             X::Feed => vec![reader, b, Type::Bool],
             X::Writer => vec![],
             X::WriteDeclaration | X::WriteEnd | X::WriterFinish => vec![writer],
@@ -7174,6 +7199,7 @@ impl XmlFunction {
             X::AppendElement | X::InsertElementBefore | X::AppendText => fallible(Type::Int),
             X::Render => Type::Bytes,
             X::Next => fallible(texts),
+            X::NextEvent => fallible(Type::Record("XmlEvent".into())),
             X::WriterFinish => fallible(Type::Bytes),
         }
     }
@@ -10099,6 +10125,19 @@ impl Artifact {
                 PARQUET_KEYED_REQUIRES_112,
             ));
         }
+        if self.format_version < XML_EVENT_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| instruction.op == Op::Xml(XmlFunction::NextEvent))
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                XML_EVENT_REQUIRES_118,
+            ));
+        }
         if self.format_version < 105 && artifact_uses_xml_or_charset(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -11949,6 +11988,14 @@ impl Artifact {
                                 ));
                             }
                             6 if format_version >= 105 => match XmlFunction::from_code(code) {
+                                Some(XmlFunction::NextEvent)
+                                    if format_version < XML_EVENT_FIRST_FORMAT =>
+                                {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_VERSION",
+                                        XML_EVENT_REQUIRES_118,
+                                    ));
+                                }
                                 Some(function) => Op::Xml(function),
                                 None => {
                                     return Err(ArtifactError::new(
@@ -13320,6 +13367,12 @@ fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
 const HTML_REQUIRES_118: &str = "std:html (html_parse and the rest) requires artifact format 118";
 
 const DOCUMENT_REQUIRES_118: &str = "reading PDF files, documents and images (pdf_read, document_read, image_decode and the rest) requires artifact format 118";
+
+/// The first format with `XmlFunction::NextEvent`.
+pub const XML_EVENT_FIRST_FORMAT: u32 = 118;
+
+const XML_EVENT_REQUIRES_118: &str =
+    "reading an XML event as a record (native_xml_next_event) requires artifact format 118";
 
 const XML_CHARSET_REQUIRES_105: &str = "std:xml (xml_parse and the rest), encoding_decode, encoding_decode_strict, encoding_name, quoted_printable_decode and quoted_printable_encode require artifact format 105";
 

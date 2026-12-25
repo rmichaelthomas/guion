@@ -35,6 +35,23 @@ pub trait Builder {
     fn key(&mut self, text: &str) -> Self::Key;
     /// Adds a member. When the key is already present the later value replaces the earlier.
     fn insert(&mut self, object: &mut Self::Object, key: Self::Key, value: Self::Value);
+    /// Where a member whose key reads `key` would be added, or `None` when the key is already
+    /// a member; asked only when the parser rejects duplicate keys. The answer goes to
+    /// [`Builder::insert_new`] with the member, so a builder that can use it searches once.
+    fn vacancy(&self, object: &Self::Object, key: &str) -> Option<usize> {
+        (!self.contains(object, key)).then_some(usize::MAX)
+    }
+    /// Adds a member that [`Builder::vacancy`] answered `place` for.
+    fn insert_new(
+        &mut self,
+        object: &mut Self::Object,
+        place: usize,
+        key: Self::Key,
+        value: Self::Value,
+    ) {
+        let _ = place;
+        self.insert(object, key, value);
+    }
     fn finish_object(&mut self, object: Self::Object) -> Self::Value;
 }
 
@@ -416,9 +433,13 @@ impl<'a> Parser<'a> {
                 Text::Input(start, end) => self.str_at(start, end),
                 Text::Scratch => self.scratch_str(),
             };
-            if self.duplicates == Duplicates::Reject && builder.contains(&object, text) {
-                return Err(self.duplicate_error(text.to_owned(), key_start));
-            }
+            let place = match self.duplicates {
+                Duplicates::Reject => match builder.vacancy(&object, text) {
+                    Some(place) => Some(place),
+                    None => return Err(self.duplicate_error(text.to_owned(), key_start)),
+                },
+                _ => None,
+            };
             let key = builder.key(text);
             match self.parse_whitespace() {
                 Some(b':') => self.discard(),
@@ -426,7 +447,10 @@ impl<'a> Parser<'a> {
                 None => return Err(self.peek_error(Code::EofWhileParsingObject)),
             }
             let value = self.parse_value(builder)?;
-            builder.insert(&mut object, key, value);
+            match place {
+                Some(place) => builder.insert_new(&mut object, place, key, value),
+                None => builder.insert(&mut object, key, value),
+            }
         }
     }
 

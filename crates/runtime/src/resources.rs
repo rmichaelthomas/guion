@@ -211,9 +211,29 @@ pub struct FileReaderRegistry {
     max_file_bytes: usize,
     max_record_bytes: usize,
     buffer_bytes: usize,
+    /// The name of the record a line is handed back as, once it was looked up.
+    line_record: Option<guion_model::RecordName>,
 }
 
 impl FileReaderRegistry {
+    /// The name of the record a line is: the one `records` declares `SourceLine` with, so a
+    /// line is a record of the program's by the pointer of its name and reading a field of it
+    /// compares no text. A program that declares none gets the name by its text.
+    pub fn line_record_name(
+        &mut self,
+        records: &[guion_model::RecordDefinition],
+    ) -> guion_model::RecordName {
+        self.line_record
+            .get_or_insert_with(|| {
+                records
+                    .iter()
+                    .find(|record| record.name.as_str() == "SourceLine")
+                    .map(|record| record.name.clone())
+                    .unwrap_or_else(|| guion_model::RecordName::immortal("SourceLine"))
+            })
+            .clone()
+    }
+
     pub fn new(max_file_bytes: usize, max_record_bytes: usize) -> Self {
         Self::with_buffer(max_file_bytes, max_record_bytes, 8192)
     }
@@ -233,6 +253,7 @@ impl FileReaderRegistry {
             max_file_bytes,
             max_record_bytes,
             buffer_bytes: buffer_bytes.max(1),
+            line_record: None,
         }
     }
 

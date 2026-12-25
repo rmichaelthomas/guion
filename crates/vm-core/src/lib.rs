@@ -6750,6 +6750,24 @@ pub fn cloned_value_allocation_fast(value: &Value) -> usize {
         Value::Json(_) | Value::Map(_) | Value::List(_) | Value::Text(_) => 0,
         // As `cloned_payload_allocation` charges a record.
         Value::Record(name, _) => size_of::<String>().saturating_add(name.len()),
+        // As `cloned_value_allocation` charges one wrapper around a scalar or shared data:
+        // the wrapper.
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner)
+            if matches!(
+                **inner,
+                Value::Int(_)
+                    | Value::Bool(_)
+                    | Value::Float64(_)
+                    | Value::Unit
+                    | Value::OptionNone
+                    | Value::Json(_)
+                    | Value::Map(_)
+                    | Value::List(_)
+                    | Value::Text(_)
+            ) =>
+        {
+            size_of::<Value>()
+        }
         _ => cloned_value_allocation(value),
     }
 }

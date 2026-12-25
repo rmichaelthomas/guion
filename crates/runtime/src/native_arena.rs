@@ -6938,13 +6938,14 @@ impl NativeListArena {
         // arena pressure cannot force a VM retry after consuming a line.
         self.values.try_reserve(1).ok()?;
         self.ensure_tagged_capacity_for(2)?;
-        let line = unsafe { runtime.instance.as_mut()? }
-            .readers
-            .next_line(handle);
+        let instance = unsafe { runtime.instance.as_mut()? };
+        let line = instance.readers.next_line(handle);
         let result = match line {
             Ok(Some(line)) => {
                 Value::ResultOk(Box::new(Value::OptionSome(Box::new(Value::Record(
-                    source_line_record_name(),
+                    instance
+                        .readers
+                        .line_record_name(&instance.artifact.records),
                     Shared::new(vec![
                         Value::Int(BigInt::from_usize(line.number)),
                         Value::Text(line.text),

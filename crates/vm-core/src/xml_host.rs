@@ -11,8 +11,8 @@
 use crate::services::ServiceError;
 use crate::{charge_allocation, new_value_allocation, Budget, VmLimits};
 use guion_model::{
-    BigInt, CharsetFunction, NativeResourceValue, RuntimeError, Shared, SharedText, Span, Value,
-    XmlFunction,
+    BigInt, CharsetFunction, NativeResourceValue, RecordName, RuntimeError, Shared, SharedText,
+    Span, Value, XmlFunction,
 };
 use guion_xml::{Document, Limits, Name, Pull, Reader, Writer, XmlError};
 use std::collections::HashMap;
@@ -30,6 +30,9 @@ pub struct XmlRegistry {
     documents: HashMap<u64, Document>,
     readers: HashMap<u64, XmlReaderState>,
     writers: HashMap<u64, Writer>,
+    /// The names of the records an event is made of, as the program's own definitions hold
+    /// them; found on the first event.
+    event_names: Option<EventNames>,
 }
 
 impl Default for XmlRegistry {
@@ -58,6 +61,7 @@ impl XmlRegistry {
             documents: HashMap::new(),
             readers: HashMap::new(),
             writers: HashMap::new(),
+            event_names: None,
         }
     }
 
@@ -245,6 +249,156 @@ fn event_fields(event: guion_xml::Event) -> Vec<String> {
     fields
 }
 
+/// The names of the three records an event is made of.
+#[derive(Clone)]
+struct EventNames {
+    event: RecordName,
+    name: RecordName,
+    attribute: RecordName,
+}
+
+impl EventNames {
+    /// The names as `records` hold them, so a value made here is a record of the program's
+    /// by the pointer of its name. A definition that is missing (the program does not import
+    /// `std:xml`, which then cannot call this) is named by its text.
+    fn of(records: &[guion_model::RecordDefinition]) -> Self {
+        let named = |name: &str| {
+            records
+                .iter()
+                .find(|record| record.name.as_str() == name)
+                .map(|record| record.name.clone())
+                .unwrap_or_else(|| RecordName::from(name))
+        };
+        EventNames {
+            event: named("XmlEvent"),
+            name: named("XmlName"),
+            attribute: named("XmlAttribute"),
+        }
+    }
+}
+
+/// The texts every event repeats.
+struct EventParts {
+    /// The kinds in the order of [`kind_index`], then `"more"`.
+    kinds: [SharedText; 8],
+    empty: SharedText,
+}
+
+fn event_parts() -> &'static EventParts {
+    static PARTS: std::sync::OnceLock<EventParts> = std::sync::OnceLock::new();
+    PARTS.get_or_init(|| EventParts {
+        kinds: [
+            "start",
+            "end",
+            "text",
+            "cdata",
+            "comment",
+            "instruction",
+            "eof",
+            "more",
+        ]
+        .map(SharedText::immortal),
+        empty: SharedText::immortal(""),
+    })
+}
+
+fn kind_index(kind: guion_xml::EventKind) -> usize {
+    use guion_xml::EventKind as K;
+    match kind {
+        K::Start => 0,
+        K::End => 1,
+        K::Text => 2,
+        K::CData => 3,
+        K::Comment => 4,
+        K::Instruction => 5,
+        K::Eof => 6,
+    }
+}
+
+/// What a record of `fields` fields named `name` is charged, as `MakeRecord` charges it.
+fn record_charge(name: &RecordName, fields: usize) -> usize {
+    std::mem::size_of::<Vec<Value>>()
+        .saturating_add(fields.saturating_mul(std::mem::size_of::<Value>()))
+        .saturating_add(name.len())
+}
+
+/// A text of an event. An empty text is one shared text, and a name, which a document
+/// repeats, is the text this thread made for it last.
+fn event_text(parts: &EventParts, text: &str, repeats: bool) -> Value {
+    Value::Text(if text.is_empty() {
+        parts.empty.clone()
+    } else if repeats {
+        crate::json_decode::repeated_key(text)
+    } else {
+        SharedText::from(text)
+    })
+}
+
+fn name_record(names: &EventNames, parts: &EventParts, name: &Name) -> Value {
+    Value::Record(
+        names.name.clone(),
+        Shared::new(vec![
+            event_text(parts, &name.namespace, true),
+            event_text(parts, &name.local, true),
+            event_text(parts, &name.prefix, true),
+        ]),
+    )
+}
+
+/// One event as the `XmlEvent` record of `std:xml`, and what it is charged beyond the record
+/// itself: the records and the list inside it and the bytes of its texts. `None` is the event
+/// that asks for more input.
+fn event_record(names: &EventNames, event: Option<guion_xml::Event>) -> (Value, usize) {
+    let parts = event_parts();
+    let Some(event) = event else {
+        let value = Value::Record(
+            names.event.clone(),
+            Shared::new(vec![
+                Value::Text(parts.kinds[7].clone()),
+                name_record(names, parts, &Name::default()),
+                Value::List(Shared::new(Vec::new())),
+                Value::Text(parts.empty.clone()),
+                Value::Bool(false),
+            ]),
+        );
+        return (value, record_charge(&names.name, 3));
+    };
+    let mut charge = record_charge(&names.name, 3)
+        .saturating_add(event.name.namespace.len())
+        .saturating_add(event.name.local.len())
+        .saturating_add(event.name.prefix.len())
+        .saturating_add(event.text.len());
+    let mut attributes = Vec::with_capacity(event.attributes.len());
+    for (name, value) in &event.attributes {
+        charge = charge
+            .saturating_add(std::mem::size_of::<Value>())
+            .saturating_add(record_charge(&names.attribute, 2))
+            .saturating_add(record_charge(&names.name, 3))
+            .saturating_add(name.namespace.len())
+            .saturating_add(name.local.len())
+            .saturating_add(name.prefix.len())
+            .saturating_add(value.len());
+        attributes.push(Value::Record(
+            names.attribute.clone(),
+            Shared::new(vec![
+                name_record(names, parts, name),
+                event_text(parts, value, false),
+            ]),
+        ));
+    }
+    let value = Value::Record(
+        names.event.clone(),
+        Shared::new(vec![
+            Value::Text(parts.kinds[kind_index(event.kind)].clone()),
+            name_record(names, parts, &event.name),
+            Value::List(Shared::new(attributes)),
+            event_text(parts, &event.text, false),
+            Value::Bool(event.empty),
+        ]),
+    );
+    (value, charge)
+}
+
 /// `native_xml_rows`: the row walk of `read_xml` over a document of this instance.
 pub(crate) fn run_xml_rows(
     operands: &[Value],
@@ -265,10 +419,12 @@ pub(crate) fn run_xml_rows(
 }
 
 /// Runs one `Op::Xml` function over its operands (in push order).
+#[allow(clippy::too_many_arguments)]
 pub fn run_xml(
     function: XmlFunction,
     operands: Vec<Value>,
     registry: &mut XmlRegistry,
+    records: &[guion_model::RecordDefinition],
     vm: &VmLimits,
     decompress_ceiling: u64,
     budget: &Budget,
@@ -478,7 +634,7 @@ pub fn run_xml(
                 registry.handle("XmlReader", id)
             }))
         }
-        X::Next | X::Feed | X::ReaderSource | X::Skip => {
+        X::Next | X::NextEvent | X::Feed | X::ReaderSource | X::Skip => {
             let id = resource(&operands[0], "XmlReader", owner, span)?;
             let Some(state) = registry.readers.get_mut(&id) else {
                 return Ok(fallible(Err(closed("XmlReader"))));
@@ -494,6 +650,23 @@ pub fn run_xml(
                     }
                     Err(error) => Err(xml_error(error)),
                 }),
+                X::NextEvent => {
+                    let event = match state.reader.pull() {
+                        Ok(Pull::NeedInput) => None,
+                        Ok(Pull::Event(event)) => {
+                            check_text(event.text.len(), vm, span)?;
+                            check_list(event.attributes.len(), vm, span)?;
+                            Some(event)
+                        }
+                        Err(error) => return Ok(fallible(Err(xml_error(error)))),
+                    };
+                    let names = registry
+                        .event_names
+                        .get_or_insert_with(|| EventNames::of(records));
+                    let (record, inside) = event_record(names, event);
+                    charge_allocation(budget, inside, span)?;
+                    fallible(Ok(record))
+                }
                 X::Feed => {
                     if state.path.is_empty() {
                         return Ok(fallible(Err(ServiceError::new(

@@ -91,6 +91,8 @@ enum Kind {
     },
     Length,
     Unwrap,
+    /// `?` on an `Ok`: its value. An `Err` leaves, and the stack interpreter returns it.
+    TryOk,
     GetField {
         record: u32,
         field: u32,
@@ -492,6 +494,11 @@ fn host_operation_spends_no_fuel(op: &Op) -> bool {
             | Op::TimeParseTimestamp
             | Op::TimeFormatUtc
             | Op::TimeFormatUtcDate
+            | Op::Xml(
+                guion_model::XmlFunction::Next
+                    | guion_model::XmlFunction::NextEvent
+                    | guion_model::XmlFunction::Skip
+            )
     )
 }
 
@@ -1356,6 +1363,7 @@ impl<'a> Translator<'a> {
                 0
             }
             Op::Negate => self.emit_value(Kind::Negate, 1, ip),
+            Op::TryResult => self.emit_value(Kind::TryOk, 1, ip),
             Op::Unwrap => match self.follower(ip + 1) {
                 Some(Op::JsonTryInt) => self.emit_chain(Kind::UnwrapJsonInt, 1, ip, 1),
                 Some(Op::JsonTryText) => self.emit_chain(Kind::UnwrapJsonText, 1, ip, 1),
@@ -2450,11 +2458,13 @@ pub(super) fn run_registers<H: VmHost>(
                     drop_operands!();
                     finish_value!(value)
                 }
-                Kind::Unwrap => {
-                    if !matches!(
-                        read!(instruction.a),
-                        Value::ResultOk(_) | Value::OptionSome(_)
-                    ) {
+                Kind::Unwrap | Kind::TryOk => {
+                    let wrapped = match read!(instruction.a) {
+                        Value::ResultOk(_) => true,
+                        Value::OptionSome(_) => instruction.kind == Kind::Unwrap,
+                        _ => false,
+                    };
+                    if !wrapped {
                         exit!();
                     }
                     commit!(0);
@@ -2718,9 +2728,14 @@ pub(super) fn run_registers<H: VmHost>(
                     }
                     let Some(value) = stack.pop() else { exit!() };
                     let charged = budget.allocate(size_of::<Value>());
+                    // What the callee's `Return` checks: a value that holds a record by
+                    // `stored_limit_error`, any other by `value_limit_error`.
+                    let stored = crate::holds_record(&value)
+                        && stored_limit_error(&value, limits, Span::default()).is_none();
                     let wrapped = Value::OptionSome(Box::new(value));
-                    let within_limits =
-                        charged && value_limit_error(&wrapped, limits, Span::default()).is_none();
+                    let within_limits = charged
+                        && (stored
+                            || value_limit_error(&wrapped, limits, Span::default()).is_none());
                     if !within_limits {
                         if charged {
                             budget.refund_allocation(size_of::<Value>());

@@ -95,7 +95,7 @@ thread_local! {
 /// The text for a member's key. The lines of a stream repeat their keys, so a short key that
 /// this thread parsed recently is that same text again and no new text is made for it. The
 /// texts are the parsing thread's own values, as the texts of its locals are.
-fn repeated_key(text: &str) -> SharedText {
+pub(crate) fn repeated_key(text: &str) -> SharedText {
     if text.len() > REPEATED_KEY_BYTES {
         return SharedText::from(text);
     }
@@ -142,6 +142,21 @@ impl MeasuringBuilder {
     fn enter(&mut self) {
         self.open += 1;
         self.metrics.depth = self.metrics.depth.max(self.open);
+    }
+
+    /// Counts a member that is about to be added to `object`.
+    #[inline]
+    fn count_member(
+        &mut self,
+        object: &mut <Self as guion_json::Builder>::Object,
+        key: &SharedText,
+    ) {
+        object.1 = object.1.saturating_add(crate::json_member_bytes(key));
+        self.metrics.encoded_len = self
+            .metrics
+            .encoded_len
+            .saturating_add(encoded_json_string_len(key))
+            .saturating_add(1);
     }
 
     #[inline]
@@ -216,13 +231,23 @@ impl guion_json::Builder for MeasuringBuilder {
     }
 
     fn insert(&mut self, object: &mut Self::Object, key: SharedText, value: SharedJson) {
-        object.1 = object.1.saturating_add(crate::json_member_bytes(&key));
-        self.metrics.encoded_len = self
-            .metrics
-            .encoded_len
-            .saturating_add(encoded_json_string_len(&key))
-            .saturating_add(1);
+        self.count_member(object, &key);
         self.inner.insert(&mut object.0, key, value);
+    }
+
+    fn vacancy(&self, object: &Self::Object, key: &str) -> Option<usize> {
+        self.inner.vacancy(&object.0, key)
+    }
+
+    fn insert_new(
+        &mut self,
+        object: &mut Self::Object,
+        place: usize,
+        key: SharedText,
+        value: SharedJson,
+    ) {
+        self.count_member(object, &key);
+        self.inner.insert_new(&mut object.0, place, key, value);
     }
 
     fn finish_object(&mut self, object: Self::Object) -> SharedJson {
