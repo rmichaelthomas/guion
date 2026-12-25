@@ -596,7 +596,7 @@ pub(crate) fn packed_text(
         return Ok(texts_out(made));
     }
 
-    let text = match crate::frames_text::checked_text(data, &offsets) {
+    let text = match crate::frames_text::checked_text(data, offsets) {
         Ok(text) => text,
         Err(crate::frames_text::Unfit::Encoding) => {
             return Ok(refuse(
