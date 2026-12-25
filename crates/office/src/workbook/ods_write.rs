@@ -5,12 +5,12 @@
 //! gives one, and a number format is written as the nearest data style (its first section, without
 //! colours or conditions).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use super::dates::{self, Shows};
 use super::formula::to_open_formula;
-use super::xlsx_write::{active_sheet, date_cell, properties, xml};
+use super::xlsx_write::{active_sheet, properties, with_date_format, xml};
 use super::{
     column_name, Border, Cell, CellValue, Error, Range, Sheet, Style, StyleSet, Workbook,
     MAX_COLUMNS, MAX_ROWS,
@@ -23,8 +23,10 @@ const SPACES: &str = concat!(
     " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"",
     " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\"",
     " xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"",
+    " xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"",
     " xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\"",
     " xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\"",
+    " xmlns:ooo=\"http://openoffice.org/2004/office\"",
     " xmlns:config=\"urn:oasis:names:tc:opendocument:xmlns:config:1.0\"",
     " xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\"",
     " xmlns:dc=\"http://purl.org/dc/elements/1.1/\"",
@@ -231,7 +233,7 @@ fn border_value(border: &Border) -> String {
         "hair" => ("0.06pt", "solid"),
         "medium" => ("1.75pt", "solid"),
         "thick" => ("2.5pt", "solid"),
-        "double" => ("2.5pt", "double"),
+        "double" => ("1.76pt", "double"),
         "dashed" => ("0.75pt", "dashed"),
         "mediumDashed" => ("1.75pt", "dashed"),
         "dotted" => ("0.75pt", "dotted"),
@@ -273,6 +275,13 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
     {
         if !border.line.is_empty() {
             let _ = write!(cell, " fo:border-{side}=\"{}\"", border_value(border));
+            if border.line == "double" {
+                // The inner line, the gap and the outer line, which a double line needs.
+                let _ = write!(
+                    cell,
+                    " style:border-line-width-{side}=\"0.0071in 0.0102in 0.0071in\""
+                );
+            }
         }
     }
     let align = match style.horizontal.as_str() {
@@ -296,19 +305,28 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
     }
     let mut text = String::new();
     if style.bold {
-        text.push_str(" fo:font-weight=\"bold\"");
+        // Each of the three kinds of script has its own.
+        text.push_str(" fo:font-weight=\"bold\" style:font-weight-asian=\"bold\" style:font-weight-complex=\"bold\"");
     }
     if style.italic {
-        text.push_str(" fo:font-style=\"italic\"");
+        text.push_str(" fo:font-style=\"italic\" style:font-style-asian=\"italic\" style:font-style-complex=\"italic\"");
     }
     if style.underline {
         text.push_str(" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"");
     }
     if !style.font_name.is_empty() {
-        let _ = write!(text, " style:font-name=\"{}\"", xml(&style.font_name)?);
+        let name = xml(&style.font_name)?;
+        let _ = write!(
+            text,
+            " style:font-name=\"{name}\" style:font-name-asian=\"{name}\" style:font-name-complex=\"{name}\""
+        );
     }
     if style.font_size > 0.0 {
-        let _ = write!(text, " fo:font-size=\"{}pt\"", style.font_size);
+        let size = style.font_size;
+        let _ = write!(
+            text,
+            " fo:font-size=\"{size}pt\" style:font-size-asian=\"{size}pt\" style:font-size-complex=\"{size}pt\""
+        );
     }
     if !style.font_color.is_empty() {
         let _ = write!(text, " fo:color=\"{}\"", style.font_color);
@@ -362,6 +380,9 @@ fn paragraphs(out: &mut String, text: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Stands for the number format of a flag, which LibreOffice needs to show a flag as one.
+const FLAG: &str = "\u{1}";
+
 struct Writing<'a> {
     workbook: &'a Workbook,
     styles: StyleSet,
@@ -377,7 +398,14 @@ impl Writing<'_> {
             .unwrap_or(&plain);
         Ok(match &cell.value {
             CellValue::Date(text) => {
-                let (_, _, style) = date_cell(text, style, self.workbook.date_1904)?;
+                let (_, kind) = dates::calendar(text)
+                    .ok_or_else(|| Error::invalid("a date cell does not hold a date"))?;
+                let style = with_date_format(kind, style)?;
+                self.styles.insert(style)
+            }
+            CellValue::Bool(_) => {
+                let mut style = style.clone();
+                style.number_format = FLAG.to_owned();
                 self.styles.insert(style)
             }
             _ => self.styles.insert(style.clone()),
@@ -430,7 +458,7 @@ impl Writing<'_> {
             CellValue::Bool(b) => {
                 let _ = write!(
                     out,
-                    " office:value-type=\"boolean\" office:boolean-value=\"{b}\""
+                    " office:value-type=\"boolean\" office:boolean-value=\"{b}\" calcext:value-type=\"boolean\""
                 );
                 shown = Some(if *b { "TRUE" } else { "FALSE" }.to_owned());
             }
@@ -443,10 +471,11 @@ impl Writing<'_> {
                 shown = Some(code.clone());
             }
             CellValue::Date(text) => {
-                let (serial, kind) = dates::serial_of(text, self.workbook.date_1904)
+                let (said, kind) = dates::calendar(text)
                     .ok_or_else(|| Error::invalid("a date cell does not hold a date"))?;
                 if kind == Shows::Time {
-                    let millis = (serial * 86_400_000.0).round() as u64;
+                    let millis = dates::serial_of(&said, false)
+                        .map_or(0, |(serial, _)| (serial * 86_400_000.0).round() as u64);
                     let _ = write!(
                         out,
                         " office:value-type=\"time\" office:time-value=\"PT{:02}H{:02}M{:02}.{:03}S\"",
@@ -458,8 +487,7 @@ impl Writing<'_> {
                 } else {
                     let _ = write!(
                         out,
-                        " office:value-type=\"date\" office:date-value=\"{}\"",
-                        text.replacen(' ', "T", 1)
+                        " office:value-type=\"date\" office:date-value=\"{said}\""
                     );
                 }
                 shown = Some(text.clone());
@@ -715,8 +743,16 @@ fn settings(workbook: &Workbook) -> Result<String, Error> {
         item("VerticalSplitPosition", "int", rows);
         item("PositionRight", "int", columns);
         item("PositionBottom", "int", rows);
+        item("PositionLeft", "int", 0);
+        item("PositionTop", "int", 0);
         if rows > 0 || columns > 0 {
-            item("ActiveSplitRange", "short", 2);
+            // The pane that scrolls: bottom right, bottom left or top right.
+            let pane = match (rows > 0, columns > 0) {
+                (true, true) => 3,
+                (true, false) => 2,
+                _ => 1,
+            };
+            item("ActiveSplitRange", "short", pane);
         }
         out.push_str("</config:config-item-map-entry>");
     }
@@ -801,7 +837,14 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
                 Some(name) => name.clone(),
                 None => {
                     let name = format!("nf{made}");
-                    styles.push_str(&data_style(&name, &style.number_format)?);
+                    if style.number_format == FLAG {
+                        let _ = write!(
+                            styles,
+                            "<number:boolean-style style:name=\"{name}\"><number:boolean/></number:boolean-style>"
+                        );
+                    } else {
+                        styles.push_str(&data_style(&name, &style.number_format)?);
+                    }
                     formats.insert(&style.number_format, name.clone());
                     name
                 }
@@ -811,7 +854,25 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
         styles.push_str(&cell_style(&format!("ce{at}"), style, data.as_deref())?);
     }
 
-    let mut content = format!("{HEAD}<office:document-content{SPACES}><office:automatic-styles>");
+    // The default is what a spreadsheet file without a word about fonts is shown in.
+    let mut faces = BTreeSet::from(["Calibri"]);
+    faces.extend(
+        used.iter()
+            .map(|s| s.font_name.as_str())
+            .filter(|n| !n.is_empty()),
+    );
+    let mut declared = String::from("<office:font-face-decls>");
+    for name in faces {
+        let _ = write!(
+            declared,
+            "<style:font-face style:name=\"{0}\" svg:font-family=\"&apos;{0}&apos;\"/>",
+            xml(name)?
+        );
+    }
+    declared.push_str("</office:font-face-decls>");
+
+    let mut content =
+        format!("{HEAD}<office:document-content{SPACES}>{declared}<office:automatic-styles>");
     content.push_str(&automatic.text);
     content.push_str("<style:style style:name=\"ta\" style:family=\"table\"><style:table-properties table:display=\"true\"/></style:style><style:style style:name=\"taH\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style>");
     content.push_str(&styles);
@@ -846,7 +907,7 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     content.push_str("</office:spreadsheet></office:body></office:document-content>");
 
     let fonts = format!(
-        "{HEAD}<office:document-styles{SPACES}><office:styles><style:style style:name=\"Default\" style:family=\"table-cell\"/></office:styles></office:document-styles>"
+        "{HEAD}<office:document-styles{SPACES}>{declared}<office:styles><style:style style:name=\"Default\" style:family=\"table-cell\"><style:text-properties style:font-name=\"Calibri\" fo:font-size=\"11pt\"/></style:style></office:styles></office:document-styles>"
     );
     let mime = "application/vnd.oasis.opendocument.spreadsheet";
     let mut manifest = format!(

@@ -295,17 +295,27 @@ impl Styles {
             .map(|s| s.data_style.as_str())
             .find(|s| !s.is_empty())
             .unwrap_or("");
+        // What the default cell style says of fonts is left unsaid.
+        let default = |key: &str| {
+            self.cells.get("Default").and_then(|s| {
+                s.attributes
+                    .iter()
+                    .find(|(n, _)| n == key)
+                    .map(|(_, v)| v.as_str())
+            })
+        };
+        let own = |key: &str| attribute(key).filter(|v| default(key) != Some(v));
         let mut style = Style {
             number_format: self.formats.get(data_style).cloned().unwrap_or_default(),
             bold: attribute("fo:font-weight") == Some("bold"),
             italic: attribute("fo:font-style") == Some("italic"),
             underline: attribute("style:text-underline-style").is_some_and(|v| v != "none"),
-            font_name: attribute("style:font-name").unwrap_or("").to_owned(),
-            font_size: attribute("fo:font-size")
+            font_name: own("style:font-name").unwrap_or("").to_owned(),
+            font_size: own("fo:font-size")
                 .and_then(points)
                 .filter(|p| (0.0..=409.0).contains(p))
                 .map_or(0.0, hundredths),
-            font_color: color(attribute("fo:color")),
+            font_color: color(own("fo:color")),
             fill_color: color(attribute("fo:background-color")),
             wrap: attribute("fo:wrap-option") == Some("wrap"),
             ..Style::default()
@@ -341,6 +351,10 @@ impl Styles {
 
 /// `PT12H30M05.5S` in milliseconds.
 fn duration(value: &str) -> Option<i64> {
+    let (sign, value) = match value.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, value),
+    };
     let mut rest = value.strip_prefix("PT")?;
     let mut millis = 0f64;
     for (mark, size) in [('H', 3_600_000.0), ('M', 60_000.0), ('S', 1000.0)] {
@@ -350,14 +364,28 @@ fn duration(value: &str) -> Option<i64> {
             rest = &rest[at + 1..];
         }
     }
-    (rest.is_empty() && (0.0..1e13).contains(&millis)).then(|| millis.round() as i64)
+    (rest.is_empty() && (0.0..1e13).contains(&millis)).then(|| sign * millis.round() as i64)
+}
+
+/// What a cell's time-value is under its number format: a time of day or a date and time where
+/// the format shows one, as in `.xlsx`; a number of days for an elapsed-time format or none.
+fn time_value(serial: f64, format: &str, date_1904: bool) -> CellValue {
+    let elapsed = !format.is_empty() && dates::shows(format) == Shows::Number;
+    if elapsed || format.is_empty() && serial >= 1.0 {
+        return CellValue::Number(serial);
+    }
+    dates::text_of(serial, Shows::Time, date_1904)
+        .map_or(CellValue::Number(serial), CellValue::Date)
 }
 
 /// A date as ISO 8601 writes it, as this module writes it.
-fn iso_date(value: &str, date_1904: bool) -> Option<String> {
+fn date_value(value: &str, date_1904: bool) -> Option<CellValue> {
     let value = value.trim_end_matches('Z');
-    let (serial, shows) = dates::serial_of(value, date_1904)?;
-    dates::text_of(serial, shows, date_1904)
+    // LibreOffice's day 0, which it writes for the number 0 shown as a date.
+    if !date_1904 && value == "1899-12-30" {
+        return Some(CellValue::Number(0.0));
+    }
+    dates::calendar(value).map(|(text, _)| CellValue::Date(text))
 }
 
 #[derive(Default)]
@@ -766,6 +794,7 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                                     .min(MAX_COLUMNS - 1),
                             });
                         }
+                        let mut timed = false;
                         let value = match found.kind.as_str() {
                             "float" | "percentage" | "currency" => found
                                 .value
@@ -776,21 +805,15 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                                 .ok_or_else(|| {
                                     Error::format("a number cell does not hold a number")
                                 })?,
-                            "date" => {
-                                CellValue::Date(iso_date(&found.value, out.date_1904).ok_or_else(
-                                    || Error::format("a date cell does not hold a date"),
-                                )?)
-                            }
+                            "date" => date_value(&found.value, out.date_1904)
+                                .ok_or_else(|| Error::format("a date cell does not hold a date"))?,
+                            // A time, or a length of time: told apart below by its format.
                             "time" => {
                                 let millis = duration(&found.value).ok_or_else(|| {
                                     Error::format("a time cell does not hold a time")
                                 })?;
-                                let serial = millis as f64 / 86_400_000.0;
-                                match dates::text_of(serial, Shows::Time, out.date_1904) {
-                                    Some(text) if serial < 1.0 => CellValue::Date(text),
-                                    // A length of time past a day is a number of days.
-                                    _ => CellValue::Number(serial),
-                                }
+                                timed = true;
+                                CellValue::Number(millis as f64 / 86_400_000.0)
                             }
                             "boolean" => CellValue::Bool(found.value == "true"),
                             "error" => {
@@ -827,6 +850,14 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                                 .unwrap_or_default()
                         };
                         let style = styles.style(&style, &mut set);
+                        let value = match value {
+                            CellValue::Number(serial) if timed => time_value(
+                                serial,
+                                &set.styles[style as usize].number_format,
+                                out.date_1904,
+                            ),
+                            other => other,
+                        };
                         if blank && style == 0 {
                             continue;
                         }

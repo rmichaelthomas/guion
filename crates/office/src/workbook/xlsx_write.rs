@@ -251,6 +251,11 @@ pub(super) fn date_cell(
             text.chars().take(40).collect::<String>()
         ))
     })?;
+    Ok((serial, kind, with_date_format(kind, style)?))
+}
+
+/// The style a date or time takes: its own format if that shows one, else the usual.
+pub(super) fn with_date_format(kind: Shows, style: &Style) -> Result<Style, Error> {
     let mut style = style.clone();
     if style.number_format.is_empty() {
         style.number_format = dates::default_format(kind).to_owned();
@@ -259,7 +264,7 @@ pub(super) fn date_cell(
             "a date cell needs a number format that shows a date or a time",
         ));
     }
-    Ok((serial, kind, style))
+    Ok(style)
 }
 
 struct Writing<'a> {

@@ -238,6 +238,37 @@ fn parse_day(text: &str, date_1904: bool) -> Option<i64> {
     (serial >= first).then_some(serial)
 }
 
+/// A day of the calendar, with or without a time, or a time, as this module writes it, whatever
+/// the year. OpenDocument holds dates from before the first serial number.
+pub fn calendar(text: &str) -> Option<(String, Shows)> {
+    let (date, time) = match text.split_once(['T', ' ']) {
+        Some((date, time)) => (Some(date), Some(time)),
+        None if text.contains(':') => (None, Some(text)),
+        None => (Some(text), None),
+    };
+    let time = match time {
+        Some(time) => Some(time_text(parse_time(time)?)),
+        None => None,
+    };
+    let Some(date) = date else {
+        return Some((time?, Shows::Time));
+    };
+    let mut parts = date.split('-');
+    let year = number(parts.next()?, 4)?;
+    let month = number(parts.next()?, 2)?;
+    let day = number(parts.next()?, 2)?;
+    let real = (1..=12).contains(&month)
+        && civil_from_days(days_from_civil(year, month, day)) == (year, month, day)
+        || (year, month, day) == (1900, 2, 29);
+    if parts.next().is_some() || !real {
+        return None;
+    }
+    Some(match time {
+        Some(time) => (format!("{date}T{time}"), Shows::DateTime),
+        None => (date.to_owned(), Shows::Date),
+    })
+}
+
 /// The serial of `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS[.fff]]` or `HH:MM[:SS[.fff]]`, and which of
 /// the three it was.
 pub fn serial_of(text: &str, date_1904: bool) -> Option<(f64, Shows)> {
