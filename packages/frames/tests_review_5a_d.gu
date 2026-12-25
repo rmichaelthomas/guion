@@ -140,8 +140,14 @@ fn test_review_d3_a_text_buffer_over_the_file_limit_is_not_written() -> Unit:
     var o = arrow_write_options()
     set o = arrow_write_with_compression(o, "lz4")
     let wrote = frame_write_feather_with(frame, scratch() + "big.arrow", o)
-    assert(is_ok(wrote) == false)
-    assert(error(wrote).code == "E_FRAME_FORMAT")
+    if column_text_form() == 1:
+        # held as offsets and bytes, the column is cut into record batches that each fit
+        assert(is_ok(wrote))
+        let back = unwrap(frame_read_feather(scratch() + "big.arrow"))
+        assert(column_cell_text(unwrap(frame_column(back, "s")), 0) == big)
+    else:
+        assert(is_ok(wrote) == false)
+        assert(error(wrote).code == "E_FRAME_FORMAT")
 
 # Low: bytes that are not UTF-8 under a null text slot are ignored.
 fn test_review_d_low_garbage_bytes_under_a_null_text_slot_are_accepted() -> Unit:
