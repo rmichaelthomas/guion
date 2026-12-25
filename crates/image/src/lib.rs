@@ -10,6 +10,8 @@ mod bmp;
 mod exif;
 mod gif;
 mod jpeg;
+mod jpeg_arithmetic;
+mod jpeg_wide;
 mod jpeg_write;
 mod ops;
 mod png;

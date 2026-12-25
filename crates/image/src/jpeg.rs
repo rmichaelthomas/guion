@@ -1,7 +1,9 @@
-//! JPEG: baseline, extended and progressive Huffman coding at 8 bits. The inverse transform, the
-//! upsampling and the colour conversion are libjpeg's (`jidctint.c`, `jdsample.c`, `jdcolor.c`),
-//! so the pixels are the ones it makes.
+//! JPEG: baseline, extended and progressive, Huffman or arithmetic coding, at 8 and 12 bits. The
+//! inverse transform, the upsampling and the colour conversion are libjpeg's (`jidctint.c`,
+//! `jdsample.c`, `jdcolor.c`), so the pixels are the ones it makes. A 12-bit sample is given as
+//! 16 bits.
 
+use crate::jpeg_arithmetic::{Arithmetic, Conditioning};
 use crate::{Error, Image, Layout, Limits, Metadata};
 
 pub(crate) const ZIGZAG: [usize; 64] = [
@@ -231,35 +233,47 @@ impl Bits<'_> {
 }
 
 #[derive(Clone)]
-struct Component {
-    id: u8,
-    h: usize,
-    v: usize,
-    quantisation: usize,
+pub(crate) struct Component {
+    pub id: u8,
+    pub h: usize,
+    pub v: usize,
+    pub quantisation: usize,
     /// Blocks across and down, padded to whole MCUs.
-    across: usize,
-    down: usize,
+    pub across: usize,
+    pub down: usize,
     /// Samples the picture really has.
-    width: usize,
-    height: usize,
-    blocks: Vec<i16>,
+    pub width: usize,
+    pub height: usize,
+    pub blocks: Vec<i16>,
     /// The table at the time of the component's first scan.
-    table: Option<[u16; 64]>,
+    pub table: Option<[u16; 64]>,
 }
 
-struct Frame {
-    width: usize,
-    height: usize,
-    progressive: bool,
-    max_h: usize,
-    max_v: usize,
-    components: Vec<Component>,
+pub(crate) struct Frame {
+    pub width: usize,
+    pub height: usize,
+    pub progressive: bool,
+    pub arithmetic: bool,
+    /// 8 or 12.
+    pub precision: u8,
+    pub max_h: usize,
+    pub max_v: usize,
+    pub components: Vec<Component>,
 }
 
-fn frame(body: &[u8], progressive: bool, limits: &Limits) -> Result<Frame, Error> {
-    if body.first() != Some(&8) {
-        return Err(Error::unsupported("only JPEG of 8 bits a sample is read"));
-    }
+fn frame(body: &[u8], marker: u8, limits: &Limits) -> Result<Frame, Error> {
+    let progressive = matches!(marker, 0xC2 | 0xCA);
+    let arithmetic = marker >= 0xC9;
+    let precision = match body.first() {
+        Some(8) => 8,
+        // The baseline process has 8 bits only.
+        Some(12) if marker != 0xC0 => 12,
+        _ => {
+            return Err(Error::unsupported(
+                "a JPEG of 8 or 12 bits a sample is read",
+            ));
+        }
+    };
     let count = usize::from(*body.get(5).ok_or_else(|| damaged("frame is cut short"))?);
     if !matches!(count, 1 | 3 | 4) || body.len() < 6 + count * 3 {
         return Err(Error::unsupported("a JPEG of 1, 3 or 4 components is read"));
@@ -318,6 +332,8 @@ fn frame(body: &[u8], progressive: bool, limits: &Limits) -> Result<Frame, Error
         width,
         height,
         progressive,
+        arithmetic,
+        precision,
         max_h,
         max_v,
         components,
@@ -337,6 +353,8 @@ struct Decoder {
     quantisation: [Option<[u16; 64]>; 4],
     dc: [Option<Huffman>; 4],
     ac: [Option<Huffman>; 4],
+    /// Arithmetic coding's DC and AC conditioning, by table.
+    conditioning: [[Conditioning; 16]; 2],
     restart: usize,
 }
 
@@ -380,6 +398,17 @@ impl Decoder {
                         self.ac[slot] = table;
                     }
                     body = &rest[16 + total..];
+                }
+            }
+            0xCC => {
+                for &[first, value] in body.as_chunks::<2>().0 {
+                    let table = usize::from(first & 15);
+                    if first >> 4 == 0 {
+                        self.conditioning[0][table].low = value & 15;
+                        self.conditioning[0][table].high = value >> 4;
+                    } else {
+                        self.conditioning[1][table].k = value;
+                    }
                 }
             }
             0xDD if body.len() >= 2 => {
@@ -542,6 +571,104 @@ fn block(
     Ok(())
 }
 
+/// What reads the blocks of a scan.
+enum Coder<'a> {
+    Huffman {
+        bits: Bits<'a>,
+        predictors: [i32; 4],
+        /// Blocks a progressive scan still has nothing new for.
+        run: u32,
+    },
+    Arithmetic(Box<Arithmetic<'a>>),
+}
+
+impl Coder<'_> {
+    fn restart(&mut self) {
+        match self {
+            Coder::Huffman {
+                bits,
+                predictors,
+                run,
+            } => {
+                bits.restart();
+                *predictors = [0; 4];
+                *run = 0;
+            }
+            Coder::Arithmetic(coder) => coder.restart(),
+        }
+    }
+
+    fn block(
+        &mut self,
+        decoder: &Decoder,
+        scan: &Scan,
+        progressive: bool,
+        (component, dc, ac): (usize, usize, usize),
+        out: &mut [i16],
+    ) -> Result<(), Error> {
+        match self {
+            Coder::Huffman {
+                bits,
+                predictors,
+                run,
+            } => block(
+                bits,
+                scan,
+                progressive,
+                decoder.dc[dc & 3].as_ref(),
+                decoder.ac[ac & 3].as_ref(),
+                &mut predictors[component],
+                run,
+                out,
+            ),
+            Coder::Arithmetic(coder) => {
+                let wrong = || damaged("has arithmetic data that cannot be");
+                let low = if progressive { scan.low } else { 0 };
+                let (start, end) = if progressive {
+                    (scan.start, scan.end)
+                } else {
+                    (0, 63)
+                };
+                if progressive && scan.high != 0 {
+                    if start == 0 {
+                        coder.refine_dc(low, out);
+                        return Ok(());
+                    }
+                    return coder
+                        .refine_ac(ac, (start, end), low, out)
+                        .ok_or_else(wrong);
+                }
+                if start == 0 {
+                    let value = coder
+                        .dc(component, dc, decoder.conditioning[0][dc])
+                        .ok_or_else(wrong)?;
+                    out[0] = (value << low) as i16;
+                }
+                if end > 0 {
+                    coder
+                        .ac(
+                            ac,
+                            decoder.conditioning[1][ac],
+                            (start.max(1), end),
+                            low,
+                            out,
+                        )
+                        .ok_or_else(wrong)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether the data ran out long ago.
+    fn cut_short(&self) -> bool {
+        match self {
+            Coder::Huffman { bits, .. } => bits.padded > 64,
+            Coder::Arithmetic(coder) => coder.padded > 64,
+        }
+    }
+}
+
 /// Decodes one scan's data and answers where it ends.
 fn scan(
     decoder: &Decoder,
@@ -550,15 +677,21 @@ fn scan(
     data: &[u8],
     at: usize,
 ) -> Result<usize, Error> {
-    let mut bits = Bits {
-        data,
-        at,
-        held: 0,
-        count: 0,
-        padded: 0,
+    let mut coder = if frame.arithmetic {
+        Coder::Arithmetic(Box::new(Arithmetic::new(data, at)))
+    } else {
+        Coder::Huffman {
+            bits: Bits {
+                data,
+                at,
+                held: 0,
+                count: 0,
+                padded: 0,
+            },
+            predictors: [0; 4],
+            run: 0,
+        }
     };
-    let mut predictors = [0i32; 4];
-    let mut run = 0u32;
     let alone = scan.parts.len() == 1;
     let (across, down) = if alone {
         let c = &frame.components[scan.parts[0].0];
@@ -574,13 +707,11 @@ fn scan(
     for row in 0..down {
         for column in 0..across {
             if decoder.restart > 0 && done > 0 && done.is_multiple_of(decoder.restart) {
-                bits.restart();
-                predictors = [0; 4];
-                run = 0;
+                coder.restart();
             }
             done += 1;
-            for &(index, dc, ac) in &scan.parts {
-                let component = &mut frame.components[index];
+            for &part in &scan.parts {
+                let component = &mut frame.components[part.0];
                 let (h, v) = if alone {
                     (1, 1)
                 } else {
@@ -591,41 +722,41 @@ fn scan(
                         let x = column * h + dx;
                         let y = row * v + dy;
                         let start = (y * component.across + x) * 64;
-                        block(
-                            &mut bits,
+                        coder.block(
+                            decoder,
                             scan,
                             progressive,
-                            decoder.dc[dc].as_ref(),
-                            decoder.ac[ac].as_ref(),
-                            &mut predictors[index],
-                            &mut run,
+                            part,
                             &mut component.blocks[start..start + 64],
                         )?;
                     }
                 }
             }
-            if bits.padded > 64 {
+            if coder.cut_short() {
                 return Err(damaged("is cut short"));
             }
         }
     }
-    Ok(bits.at)
+    Ok(match coder {
+        Coder::Huffman { bits, .. } => bits.at,
+        Coder::Arithmetic(coder) => coder.at,
+    })
 }
 
-const CONST_BITS: u32 = 13;
+pub(crate) const CONST_BITS: u32 = 13;
 const PASS1_BITS: u32 = 2;
 
 /// Eight values worked on together, one a column or a row, so that the compiler can use
 /// vector instructions.
-type Lanes = [i32; 8];
+pub(crate) type Lanes = [i32; 8];
 
 #[inline(always)]
-fn both(a: Lanes, b: Lanes, f: impl Fn(i32, i32) -> i32) -> Lanes {
+pub(crate) fn both(a: Lanes, b: Lanes, f: impl Fn(i32, i32) -> i32) -> Lanes {
     std::array::from_fn(|i| f(a[i], b[i]))
 }
 
 #[inline(always)]
-fn add(a: Lanes, b: Lanes) -> Lanes {
+pub(crate) fn add(a: Lanes, b: Lanes) -> Lanes {
     both(a, b, i32::wrapping_add)
 }
 
@@ -641,7 +772,7 @@ fn times(a: Lanes, by: i32) -> Lanes {
 
 /// The one-dimensional transform of `jidctint.c`, followed by its rounding shift.
 #[inline(always)]
-fn transform(v: &[Lanes; 8], shift: u32) -> [Lanes; 8] {
+pub(crate) fn transform(v: &[Lanes; 8], shift: u32) -> [Lanes; 8] {
     let z1 = times(add(v[2], v[6]), 4433);
     let tmp2 = sub(z1, times(v[6], 15137));
     let tmp3 = add(z1, times(v[2], 6270));
@@ -688,7 +819,7 @@ fn transform(v: &[Lanes; 8], shift: u32) -> [Lanes; 8] {
 }
 
 #[inline(always)]
-fn transpose(v: &[Lanes; 8]) -> [Lanes; 8] {
+pub(crate) fn transpose(v: &[Lanes; 8]) -> [Lanes; 8] {
     std::array::from_fn(|row| std::array::from_fn(|column| v[column][row]))
 }
 
@@ -829,7 +960,7 @@ impl Upsampler {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Colour {
+pub(crate) enum Colour {
     Grey,
     Ycc,
     Rgb,
@@ -911,6 +1042,7 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error> {
         quantisation: [None; 4],
         dc: [None, None, None, None],
         ac: [None, None, None, None],
+        conditioning: [[Conditioning::default(); 16]; 2],
         restart: 0,
     };
     let mut segments = Segments { data, at: 2 };
@@ -922,15 +1054,15 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error> {
     while let Some((marker, body)) = segments.next() {
         match marker {
             0xD9 => break,
-            0xC0..=0xC2 => {
+            0xC0..=0xC2 | 0xC9 | 0xCA => {
                 if found.is_some() {
                     return Err(damaged("has two frames"));
                 }
-                found = Some(frame(body, marker == 0xC2, limits)?);
+                found = Some(frame(body, marker, limits)?);
             }
-            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+            0xC3 | 0xC5..=0xC7 | 0xCB | 0xCD..=0xCF => {
                 return Err(Error::unsupported(
-                    "lossless, hierarchical and arithmetic JPEG are not read",
+                    "lossless and hierarchical JPEG are not read",
                 ));
             }
             0xE0 if body.starts_with(b"JFIF\0") => jfif = true,
@@ -961,7 +1093,7 @@ pub fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error> {
                         return Err(damaged("scans a component twice"));
                     }
                     let tables = body[2 + i * 2];
-                    parts.push((index, usize::from(tables >> 4 & 3), usize::from(tables & 3)));
+                    parts.push((index, usize::from(tables >> 4), usize::from(tables & 15)));
                     let component = &mut frame.components[index];
                     if component.table.is_none() {
                         component.table = decoder.quantisation[component.quantisation];
@@ -1016,6 +1148,9 @@ fn assemble(frame: Frame, jfif: bool, adobe: Option<u8>, limits: &Limits) -> Res
             }
         }
     };
+    if frame.precision == 12 {
+        return crate::jpeg_wide::assemble(frame, colour, limits);
+    }
     let layout = match colour {
         Colour::Grey => Layout::Gray8,
         Colour::Ycc | Colour::Rgb => Layout::Rgb8,

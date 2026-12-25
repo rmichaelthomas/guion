@@ -8,8 +8,9 @@
 # samples are big-endian) and "cmyk8". A decoded image keeps what the file holds: a palette
 # becomes "rgb8" or "rgba8", and fewer than 8 bits become 8.
 #
-# JPEG decodes baseline, extended and progressive Huffman files to the same pixels as
-# libjpeg-turbo's default ("islow") decoder. It writes baseline files. GIF, APNG and WebP
+# JPEG decodes baseline, extended and progressive files, Huffman or arithmetic coded, to the same
+# pixels as libjpeg-turbo's default ("islow") decoder; a file of 12 bits a sample gives a 16-bit
+# layout. It writes baseline files. GIF, APNG and WebP
 # frames are each the whole picture as it shows. A TIFF's pages are its frames. WebP decodes to
 # the same pixels as libwebp. HEIC and AVIF are recognised but not decoded.
 #

@@ -1,2 +1,5 @@
 Small pictures written by Pillow 13.0.0 (libjpeg-turbo, libwebp) from seeded noise, with the CRC-32 of
 the pixels Pillow reads back in expected.txt.
+
+`arithmetic*.jpg` and `twelve*.jpg` were written by `cjpeg` of libjpeg-turbo 3.2.1; the CRC-32 is of
+the pixels `djpeg` gives, a 12-bit sample `v` taken as `v << 4 | v >> 8` in two bytes, high first.
