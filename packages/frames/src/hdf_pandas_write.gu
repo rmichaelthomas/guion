@@ -28,6 +28,8 @@ pub fn hw_lazy_bytes() -> Int:
 pub fn hw_text_heavy(c: Column) -> Bool:
     if column_kind(c) != "text" or column_len(c) == 0:
         return false
+    if column_packed(c):
+        return len(c.data) > hw_lazy_bytes()
     var lens: List[Int] = []
     let coded_c = column_coded(c)
     for entry in column_dictionary(coded_c):
@@ -1186,6 +1188,8 @@ fn hf_int_item(n: Int) -> Bytes:
 
 # The pickle fragments of a text column's cells, joined (a missing cell is NaN, as pandas keeps it).
 fn hf_text_body(source: Column) -> Result[Bytes, StdError]:
+    if column_packed(source):
+        return hf_packed_run(source, 0, column_len(source))
     let c = column_coded(source)
     let dictionary = column_dictionary(c)
     let rows = column_len(c)
@@ -1298,8 +1302,48 @@ fn hf_text_make(c: Column, items: HfItems, a: Int, b: Int) -> fn() -> Result[Byt
         return hf_text_run(c, items, a, b)
     return made
 
+# The pickle fragments of the cells `a` to `b` of a column held as offsets and bytes.
+fn hf_packed_run(c: Column, a: Int, b: Int) -> Result[Bytes, StdError]:
+    return Ok(column_packed_op(c, 20, [], [a, b])?.data)
+
+fn hf_packed_make(c: Column, a: Int, b: Int) -> fn() -> Result[Bytes, StdError]:
+    fn made() -> Result[Bytes, StdError]:
+        return hf_packed_run(c, a, b)
+    return made
+
+# `hf_text_runs` for a column held as offsets and bytes: a cell's fragment is five bytes and its text, or the nine of NaN.
+fn hf_packed_runs(c: Column) -> Result[List[W5Lazy], StdError]:
+    let rows = column_len(c)
+    let lengths = array_sub(array_slice(c.offsets, 1, rows + 1), array_slice(c.offsets, 0, rows))
+    var sizes = array_add_scalar(lengths, 5)
+    if array_size(column_valid(c)) > 0:
+        set sizes = array_where(column_valid(c), sizes, array_i64_full([rows], 9))
+    let whole = hf_object_pickle(w5_empty(), rows)
+    let cut = len(whole) - 4
+    var runs: List[W5Lazy] = [hf_const_run(bytes_slice(whole, 0, cut))]
+    var at = 0
+    var start = 0
+    var run_size = 0
+    while at < rows:
+        let upto = h5_min(rows, at + 8192)
+        let size = array_sum(array_slice(sizes, at, upto))
+        if size > 12582912:
+            return Err(hw_unsupported("the texts of column `" + column_name(c) + "` of 8192 rows are more than 12 MiB; the fixed format keeps a column as one pickle"))
+        if run_size + size > 6291456 and run_size > 0:
+            set runs = list_push(runs, W5Lazy(run_size, hf_packed_make(c, start, at), w5_no_offsets(), w5_no_counts()))
+            set start = at
+            set run_size = 0
+        set run_size = run_size + size
+        set at = upto
+    if run_size > 0:
+        set runs = list_push(runs, W5Lazy(run_size, hf_packed_make(c, start, rows), w5_no_offsets(), w5_no_counts()))
+    set runs = list_push(runs, hf_const_run(bytes_slice(whole, cut, len(whole))))
+    return Ok(runs)
+
 # The pickle of a text column as runs of bytes (the pieces `hf_object_pickle` joins), each made when the file is written.
 fn hf_text_runs(source: Column) -> Result[List[W5Lazy], StdError]:
+    if column_packed(source):
+        return hf_packed_runs(source)
     let c = column_coded(source)
     let rows = column_len(c)
     let items = hf_items(column_dictionary(c))
@@ -1558,7 +1602,12 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         else:
             # A fixed frame keeps its texts as pickled objects: the encoding is only recorded, never applied to them.
             let plain = HdfWriteOptions(opts.format, opts.mode, opts.append, opts.data_columns, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, "utf-8", "strict", opts.series)
-            set prepared = list_push(prepared, hw_column_with(c, plain, rows <= hw_lazy_rows() and not hw_text_heavy(c))?)
+            if column_packed(c):
+                # its cells are pickled from its bytes; only its name and kind are asked for here
+                var p = hw_make(c, "str", "object", "O", 8, w5_empty(), rows)
+                set prepared = list_push(prepared, HwCol(p.name, "str", p.dtype, p.base, p.width, p.raw, "", "", false, hw_no_cats(), "", false, hw_no_texts(), p.codes, p.valid, rows, true, p.src, p.lazy, p.slicer))
+            else:
+                set prepared = list_push(prepared, hw_column_with(c, plain, rows <= hw_lazy_rows() and not hw_text_heavy(c))?)
     if series:
         let col = prepared[0]
         var name_attr = w5_attr_ascii("name", "N.")

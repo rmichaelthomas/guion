@@ -15,7 +15,7 @@ fn main() -> Unit:
 
 ## Columns
 
-A column has a name and one of these kinds: `i64`, `f64`, `bool`, `text`, `timestamp`, `bytes`, `list`, `struct`, `map` and `json`, and (see "Round 2" below) `category`, `date`, `time`, `duration`, `period`, `interval`, `decimal`, the narrow integers and floats and `sparse`. A text column is stored in one of two forms. Most are integer codes into a dictionary of distinct values, so grouping, joining and sorting compare integers. A column of at least 65,536 rows of which at least half are distinct is stored as offsets and bytes (each row's UTF-8 bytes one after another, as Arrow holds them), with no dictionary: a dictionary of a million distinct texts costs a million texts to make and buys nothing. The form is chosen when a column is built from texts or read from a file (a reader that has the bytes looks at the first 65,536 rows), and takes, filters, row stacking and the string methods keep it. `column_codes` and `column_dictionary` give the dictionary form of either, made on demand, and `column_packed` says which form a column has. The values, masks, orders and groups are the same in both forms; the one difference a program can see is that the dictionary made from offsets and bytes holds only the texts some row has, where a column that stayed a dictionary may keep entries a take or a filter left unused. A dictionary given to `column_from_codes` is kept as given. Any value can be missing.
+A column has a name and one of these kinds: `i64`, `f64`, `bool`, `text`, `timestamp`, `bytes`, `list`, `struct`, `map` and `json`, and (see "Round 2" below) `category`, `date`, `time`, `duration`, `period`, `interval`, `decimal`, the narrow integers and floats and `sparse`. A text column is stored in one of two forms. Most are integer codes into a dictionary of distinct values, so grouping, joining and sorting compare integers. A column of at least 65,536 rows of which at least half are distinct, and whose text fits in one value (16 MiB by default, `[runtime] max_file_bytes` raises that, 64 MiB at most), is stored as offsets and bytes (each row's UTF-8 bytes one after another, as Arrow holds them), with no dictionary: a dictionary of a million distinct texts costs a million texts to make and buys nothing. The form is chosen when a column is built from texts or read from a file (a reader that has the bytes looks at the first 65,536 rows), and takes, filters, row stacking and the string methods keep it. `column_codes` and `column_dictionary` give the dictionary form of either, made on demand, and `column_packed` says which form a column has. The values, masks, orders and groups are the same in both forms; the one difference a program can see is that the dictionary made from offsets and bytes holds only the texts some row has, where a column that stayed a dictionary may keep entries a take or a filter left unused. A dictionary given to `column_from_codes` is kept as given. Any value can be missing.
 
 - Build: `column_i64(name, values)`, `column_f64`, `column_bool`, `column_text`; `column_i64_opt(name, List[Option[Int]])` and the `_opt` forms for the other kinds; `column_from_i64(name, Array[i64], valid: Array[bool])` and the other `column_from_` forms (an empty `valid` means nothing is missing). `column_from_codes(name, codes, dictionary, valid)` returns `Result[Column, StdError]`: a present row whose code is outside `0..len(dictionary)` is `E_FRAME_SHAPE`.
 - Bytes, lists, structs and maps (a Guion with artifact format 112): a `bytes` column holds a `Bytes` value a row (`column_bytes(name, List[Bytes])`, `column_bytes_opt`, `column_from_bytes(name, offsets, data, valid)`); a `list` column holds a list of one kind a row (`column_list_i64`, `column_list_f64`, `column_list_bool`, `column_list_text` from a list of lists, or `column_from_list(name, offsets, child, valid)` for a list of anything); a `struct` column holds one child column per field (`column_from_struct(name, fields, valid)`); a `map` column holds keys and values (`column_from_map(name, offsets, keys, values, valid)`). The layout is Arrow's: `offsets` has one more entry than the column has rows, starts at 0 and never goes down, and row `r` is the child values from `offsets[r]` to `offsets[r + 1]` (for `bytes`, the bytes of `data`); a struct's fields are as long as the struct; a child is itself a column, so the kinds nest to any depth. The `column_from_` forms return `Result[Column, StdError]` and refuse offsets that do not fit, fields of different lengths, two fields of one name, a struct with no field and a missing map key with `E_FRAME_SHAPE`. Read a row with `column_get_bytes(column, row) -> Option[Bytes]`, `column_get_list(column, row) -> Option[Column]` (the elements, named like the list), `column_get_struct(column, row) -> Option[Map[Text, Column]]` (each field to a one-row column) and `column_get_map(column, row) -> Option[Column]` (a `struct` column with the fields `key` and `value`, one row an entry); `None` for a missing row or another kind. `column_children`, `column_offsets` and `column_data` give the parts. `column_equal(a, b)` compares name, kind, length and values structurally, a missing value equal to a missing value whatever a missing row holds underneath. `column_cell_text` shows `0x00ff` for bytes, `[1, 2]` for a list, `{a: 1, b: "x"}` for a struct and `{"k": 1}` for a map (text inside one is quoted, a missing element is `NA`), and the CSV writer writes that text; `frame_write_jsonl` writes a list as an array, a struct as an object, a map as an object (a key that is not text is written as its display text) and bytes as the string `"0x..."` (`column_json_cell(column, row)` gives one cell). Take, filter, slice, concat and join keep them (a left join's unmatched rows are missing); sorting, grouping, joining or pivoting on one is `E_FRAME_KIND`, arithmetic and the numeric summaries refuse them, and `column_cast(column, "text")` gives the display text.
@@ -1051,21 +1051,21 @@ These sections list every public function added in frames round 2 for `group.gu`
 
 ### Speed of the new kernels (1,000,000 rows, release build, best of three, milliseconds)
 
-Measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19); the median of three runs.
+Measured 2026-12-25 at commit bf9560ff, Apple M1 Pro with other work running (load average 9 to 19); the best of three calls.
 
 | lane | Guion | pandas 3.1.1 | ratio |
 | --- | --- | --- | --- |
-| groupby sum (1000 keys), `frame_groupby_agg` | 5 | 5.8 | 0.9x |
-| groupby mean (1000 keys) | 6 | 6.2 | 1.0x |
-| groupby two keys, sum and mean | 14 | 18.9 | 0.7x |
-| merge inner, 1M by 100k, `frame_merge` | 6 | 7.5 | 0.8x |
-| merge left, 1M by 100k | 6 | 4.9 | 1.2x |
-| pivot_table, 1000 by 10, sum | 16 | 17.3 | 0.9x |
-| drop_duplicates on 1M distinct floats | 14 | 12.6 | 1.1x |
+| groupby sum (1000 keys), `frame_groupby_agg` | 5 | 6.3 | 0.8x |
+| groupby mean (1000 keys) | 6 | 6.7 | 0.9x |
+| groupby two keys, sum and mean | 15 | 20.5 | 0.7x |
+| merge inner, 1M by 100k, `frame_merge` | 7 | 8.4 | 0.8x |
+| merge left, 1M by 100k | 7 | 5.5 | 1.3x |
+| pivot_table, 1000 by 10, sum | 17 | 19.0 | 0.9x |
+| drop_duplicates on 1M distinct floats | 17 | 14.0 | 1.2x |
 
 The speed round (artifact format 114) added `array_merge_index` (a hash join over the raw key arrays, with a parallel
 probe and gather), a parallel `array_take` and a faster `array_factorize`; a single key column no longer has its codes
-renumbered. The other lanes are in the table of `evaluation/development/frames/README.md`. Comparisons, boolean logic and `array_where` run on several threads for long arrays, a factorize of many distinct keys is partitioned among threads, and `skew`, `round`, `cummax` and `cummin` are one native kernel each. `text_replace` is 3.3 times pandas (121 against 37 ms): its million results are all distinct, so the cost is building a million texts. The benchmarks are `evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
+renumbered. The other lanes are in the table of `evaluation/development/frames/README.md`. Comparisons, boolean logic and `array_where` run on several threads for long arrays, a factorize of many distinct keys is partitioned among threads, and `skew`, `round`, `cummax` and `cummin` are one native kernel each. `text_replace` over 19 MB of distinct text is 3.5 times pandas with the default limits, which keep that column as a dictionary (see the round 2 table). The benchmarks are `evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
 
 ## Time zones, windows, time series
 
@@ -1128,22 +1128,22 @@ pandas' `Holiday` and `AbstractHolidayCalendar`: `holiday_rule(name, month, day)
 
 ### Speed of the windows, resampling, pivot, describe and calendar parts (1,000,000 rows, release build, median of seven, milliseconds)
 
-The programs are `evaluation/development/frames/programs_time/time.gu` and `time_pd.py` (run `guion run --allow-clock time.gu`; the data is generated, and the checksums agree with pandas 3.1.1). Measured 2026-12-24 on the fourth round of speed work, Apple M1 Pro with other work running (load average 6 to 9). The grouped sums of resampling are compensated and run on several threads, one group to a thread. Rolling sum and mean and `ewm` are running recurrences on one thread.
+The programs are `evaluation/development/frames/programs_time/time.gu` and `time_pd.py` (run `guion run --allow-clock time.gu`; the data is generated, and the checksums agree with pandas 3.1.1). Measured 2026-12-25 at commit bf9560ff, Apple M1 Pro with other work running (load average 9 to 19). The grouped sums of resampling are compensated and run on several threads, one group to a thread. Rolling sum and mean and `ewm` are running recurrences on one thread.
 
 | lane | Guion | pandas 3.1.1 | ratio |
 | --- | --- | --- | --- |
-| rolling sum, window 10 | 11 | 8.9 | 1.2x |
-| rolling mean, window 10 | 11 | 8.0 | 1.4x |
-| rolling std / var, window 10 | 15 / 15 | 16.2 / 15.6 | 0.9x / 1.0x |
-| rolling min / max, window 10 | 11 / 11 | 9.5 / 9.0 | 1.2x / 1.2x |
-| rolling max, window 1000 | 11 | 9.7 | 1.1x |
-| rolling median, window 10 | 53 | 105 | 0.5x |
-| ewm mean / std / sum (span 10) | 7 / 9 / 5 | 6.3 / 9.2 / 4.1 | 1.1x / 1.0x / 1.2x |
-| resample 5min, sum and mean | 6 | 7.6 | 0.8x |
-| resample ME, sum | 4 | 3.6 | 1.1x |
-| pivot (100,000 rows by 10 columns) | 16 | 34 | 0.5x |
-| describe (two columns) | 12 | 21 | 0.6x |
-| `column_year` | 3 | 4.7 | 0.64x |
+| rolling sum, window 10 | 12 | 10.2 | 1.2x |
+| rolling mean, window 10 | 11 | 10.5 | 1.0x |
+| rolling std / var, window 10 | 15 / 15 | 17.3 / 17.3 | 0.9x / 0.9x |
+| rolling min / max, window 10 | 11 / 11 | 9.8 / 9.3 | 1.1x / 1.2x |
+| rolling max, window 1000 | 12 | 9.8 | 1.2x |
+| rolling median, window 10 | 56 | 112.6 | 0.5x |
+| ewm mean / std / sum (span 10) | 8 / 9 / 5 | 6.3 / 8.9 / 4.5 | 1.3x / 1.0x / 1.1x |
+| resample 5min, sum and mean | 7 | 8.3 | 0.8x |
+| resample ME, sum | 5 | 3.9 | 1.3x |
+| pivot (100,000 rows by 10 columns) | 16 | 35.4 | 0.5x |
+| describe (two columns) | 12 | 23.4 | 0.5x |
+| `column_year` | 3 | 5.0 | 0.6x |
 | `column_parse_timestamp` with a format, 1M distinct values | about 60 | n/a | was 3,300 |
 
 Seven array kernels (artifact format 114) do this: `array_rolling_min`, `array_rolling_max`, `array_rolling_quantile` and `array_rolling_moments` (sum, mean, var, std, sem of every window in one pass), `array_ewm` (the exponentially weighted recurrences), `array_calendar` (a calendar part of every instant) and `array_select` (order statistics without a full sort). They took rolling std from 79 to 15, ewm mean from 65 to 9, rolling median from 1,335 to 58 and `column_year` from 13 to 3. Resampling over sorted times aggregates by the bin of each row directly (no hashing group); pivot counts a short integer range instead of hashing it; `frame_describe` selects the extremes and quartiles instead of sorting.
@@ -1295,23 +1295,35 @@ Every lane but the uncompressed SAS read (25 ms against 22) is faster than panda
 
 ### A column of distinct texts (1,000,000 rows, release build, median of five, milliseconds)
 
-A frame of `id`, a `name` column of 1,000,000 distinct 20-byte texts, a `group` column of 1,000 values and `x`. "Before" is the same build without the offsets and bytes form (`evaluation/development/frames/bench_text_forms.py`; pandas 3.1.1 with PyArrow, its default string dtype). "Before" was measured 2026-12-25 on one Apple M1 Pro with other work running (load average 7 to 49); read the figures as rough.
+A frame of `id`, a `name` column of 1,000,000 distinct 20-byte texts, a `group` column of 1,000 values and `x`. "Before" is the same build with the offsets and bytes form turned off (`column_text_form` returning 2), so both columns come from one code version, commit bf9560ff (`evaluation/development/frames/bench_text_forms.py`; pandas 3.1.1 with PyArrow, its default string dtype). Measured 2026-12-25 on one Apple M1 Pro with other work running (load average 10 to 16); read the figures as rough.
 
 | lane | before | frames | pandas |
 |---|---|---|---|
-| read CSV | 216 | 39 | 12 |
-| read Feather (LZ4) / uncompressed / stream | 84 / 85 / 171 | 25 / 23 / 41 | 19 / 9 / 9 |
-| write Feather (LZ4) / stream | 1,651 / 96 | 108 / 18 | 58 / 6 |
-| write CSV | over 120,000 | 718 | 1,125 |
-| replace / slice / upper | 42 / 34 / 599 | 16 / 5 / 13 | 32 / 16 / 40 |
-| len / contains / starts with / `==` | 8 / 131 / 206 / 106 | 4 / 4 / 4 / 3 | 5 / 39 / 6 / 1 |
-| split | stopped: list over the item limit | 59 | 207 |
-| sort by the text | over 300,000 | 32 | 351 |
-| group by the text | 12 | 13 | 91 |
-| join on the text (100,000 keys) | 544 | 26 | 115 |
-| filter rows | 117 | 5 | 6 |
+| read CSV | 286 | 43 | 15 |
+| read Feather (LZ4) / uncompressed / stream | 106 / 107 / 207 | 32 / 26 / 46 | 23 / 11 / 12 |
+| write Feather (LZ4) / stream | 1,790 / 106 | 116 / 20 | 59 / 8 |
+| write CSV | 3,027 (one call) | 631 | 1,182 |
+| replace / slice / upper | 57 / 47 / 673 | 17 / 5 / 13 | 34 / 17 / 41 |
+| len / contains / starts with / `==` | 9 / 136 / 188 / 104 | 3 / 3 / 3 / 3 | 6 / 41 / 6 / 1 |
+| split | stopped: list over the item limit | 59 | 239 |
+| sort by the text | over 400,000 | 39 | 523 |
+| group by the text | 14 | 14 | 143 |
+| join on the text (100,000 keys) | 616 | 26 | 174 |
+| filter rows | 129 | 4 | 6 |
 
-The pandas figures and the "frames" column were measured again on the sixth round (load average 4 to 6). Readers of CSV, JSON lines and Parquet put a column of mostly distinct texts into offsets and bytes as they read it; the numbering a group, join or sort needs is made from the bytes, in parallel, and kept for the next one. CSV and Parquet are written from the bytes. Reading CSV and reading and writing Arrow are still slower than pandas. The HDF5 and ORC writers cost the same from either form (about 2.9 and 2.7 seconds for this frame, against pandas' 0.22 and 0.08), so their cost is in the writers themselves.
+The same frame through other files, timed by hand in the same session (load average 9 to 22; "before" is the dictionary form of the column on the same build):
+
+| lane | before | frames | pandas |
+|---|---|---|---|
+| read Parquet | not measured | 43 | 30 |
+| read JSON lines (`read_json(lines=True)`) | not measured | 500 | 1,015 |
+| write HDF5 (`fixed`) | 2,450 | 87 | 250 |
+| write ORC, uncompressed | 1,650 | 100 | 100 |
+| write ORC, zlib | 1,900 (level 1) | 360 (level 1), 1,200 (the default, level 6) | 455 |
+
+pandas' `to_orc` writes uncompressed by default and `frame_write_orc` writes zlib at level 6 (a 15.3 MB file here, against 17.1 MB from pandas with zlib), so the ORC lines compare like with like. Writing 200,000 rows of this frame as xlsx takes 1.75 s against pandas' 5.5 s; turning the column into a dictionary is under 0.1 s of it.
+
+Readers of CSV, JSON lines and Parquet put a column of mostly distinct texts into offsets and bytes as they read it; the numbering a group, join or sort needs is made from the bytes, in parallel, and kept for the next one. CSV, Parquet, Feather, ORC (a stripe without a dictionary) and HDF5 (`fixed`) are written from the bytes. Reading CSV, Parquet and Arrow and writing Arrow are still slower than pandas. A column takes this form only when its text fits in one value: 16 MiB by default, more with `[runtime] max_file_bytes`, 64 MiB at most; a longer one stays a dictionary.
 
 ### Speed of the document readers and writers (release build, median of three, milliseconds)
 
@@ -1359,15 +1371,15 @@ Speed of Arrow and Feather (`bench_arrow.py`, 1,000,000 rows of an integer, a te
 
 | lane | frames | pandas (`read_feather`, `to_feather`) | frames / pandas | pyarrow (table functions) | frames / pyarrow |
 |---|---|---|---|---|---|
-| `read_feather` | 21 | 11 | 1.9 | 8 | 2.6 |
-| `read_feather_zstd` | 24 | 17 | 1.4 | 14 | 1.7 |
+| `read_feather` | 23 | 12 | 1.9 | 9 | 2.6 |
+| `read_feather_zstd` | 25 | 17 | 1.5 | 14 | 1.8 |
 | `read_feather_none` | 17 | 7 | 2.4 | 5 | 3.4 |
 | `read_ipc_stream` | 16 | 4 | 4.0 | 1 | 16.0 |
-| `write_feather` | 78 | 32 | 2.4 | 27 | 2.9 |
-| `write_feather_none` | 31 | 18 | 1.7 | 10 | 3.1 |
-| `write_ipc_stream` | 31 | 16 | 1.9 | 12 | 2.6 |
+| `write_feather` | 68 | 29 | 2.3 | 25 | 2.7 |
+| `write_feather_none` | 35 | 12 | 2.9 | 8 | 4.4 |
+| `write_ipc_stream` | 30 | 11 | 2.7 | 7 | 4.3 |
 
-Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7). The reads are 1.4 to 4 times pandas and the writes 1.7 to 2.4 times. A column of plain values (int64, float64, bool, utf8 and timestamps) is built from every batch at once by `native_arrow_column`, on several threads. Most of what is left of a read is building that column: a text column that repeats is turned into a dictionary of distinct values, where pandas and pyarrow keep the offsets and bytes of the file (a column of mostly distinct texts is kept as offsets and bytes too; see the next table). The copy of each batch body is about 1 ms of a 15 ms stream read. `frames` does not map files: a file cut short by another program while it is mapped faults the process, and a damaged or changing file is an error here, never a fault. A text column's offsets and bytes are made by `native_arrow_text`; `lz4` packs its blocks on several threads. The durable write (a temporary file, a full flush of the disk, `F_FULLFSYNC` on macOS, and a rename) is part of each write to a path; pandas does not flush.
+Measured 2026-12-25 at commit bf9560ff (the seventh round of speed work), Apple M1 Pro with other work running (load average 8 to 11). The reads are 1.5 to 4 times pandas and the writes 2.3 to 2.9 times. A column of plain values (int64, float64, bool, utf8 and timestamps) is built from every batch at once by `native_arrow_column`, on several threads. Most of what is left of a read is building that column: a text column that repeats is turned into a dictionary of distinct values, where pandas and pyarrow keep the offsets and bytes of the file (a column of mostly distinct texts is kept as offsets and bytes too; see the next table). The copy of each batch body is about 1 ms of a 15 ms stream read. `frames` does not map files: a file cut short by another program while it is mapped faults the process, and a damaged or changing file is an error here, never a fault. A text column's offsets and bytes are made by `native_arrow_text`; `lz4` packs its blocks on several threads. The durable write (a temporary file, a full flush of the disk, `F_FULLFSYNC` on macOS, and a rename) is part of each write to a path; pandas does not flush.
 
 ### Stata (`stata.gu`)
 
@@ -1383,12 +1395,12 @@ Tests: `tests_read_by_ranges.gu` (15: every Arrow, Feather, Stata, SAS, XPORT an
 
 | lane | frames | pandas | frames / pandas |
 |---|---|---|---|
-| `read_dta_114` | 73 | 181 | 0.40 |
-| `read_dta_118` | 73 | 181 | 0.40 |
-| `write_dta_114` | 225 | 435 | 0.52 |
-| `write_dta_118` | 200 | 430 | 0.47 |
+| `read_dta_114` | 26 | 170 | 0.15 |
+| `read_dta_118` | 26 | 167 | 0.16 |
+| `write_dta_114` | 96 | 441 | 0.22 |
+| `write_dta_118` | 84 | 441 | 0.19 |
 
-Every lane is faster than pandas (the reads 2.5 times, the writes 1.9 to 2.1 times); the checksums of each lane agree.
+Every lane is faster than pandas (the reads 6.5 times, the writes 4.6 to 5.2 times); the checksums of each lane agree. Measured 2026-12-25 at commit bf9560ff, load average 9 to 19.
 
 ### SPSS (`spss.gu`)
 
@@ -1460,13 +1472,13 @@ Reads and writes Apache ORC, as `pandas.read_orc` and `DataFrame.to_orc` do (the
 
 | lane | frames | pandas | frames / pandas |
 |---|---|---|---|
-| `read_orc` (zlib) | 96 | 110 | 0.87 |
-| `read_orc_filtered` (zlib, 1% of the rows by an id range) | 16 | 110 | 0.15 |
-| `read_orc_zstd` | 59 | 49 | 1.20 |
-| `read_orc_none` | 36 | 32 | 1.12 |
-| `write_orc` (zlib) | 468 | 408 | 1.15 |
-| `write_orc_zstd` | 101 | 99 | 1.02 |
-| `write_orc_none` | 66 | 70 | 0.94 |
+| `read_orc` (zlib) | 99 | 112 | 0.88 |
+| `read_orc_filtered` (zlib, 1% of the rows by an id range) | 16 | 113 | 0.14 |
+| `read_orc_zstd` | 62 | 50 | 1.24 |
+| `read_orc_none` | 38 | 33 | 1.15 |
+| `write_orc` (zlib) | 471 | 420 | 1.12 |
+| `write_orc_zstd` | 102 | 101 | 1.01 |
+| `write_orc_none` | 62 | 72 | 0.86 |
 
 The filtered lane reads the rows with an id from 400,000 to 409,999 of the zlib file (pyarrow's row groups of 10,000 rows: one group holds them, so the other 99 are never decoded); `read_orc` has no filters, so the pandas side reads the whole file and masks it. A whole read takes 0.87 of pandas' time on the zlib file and 1.1 to 1.2 times its time on the others, and the writes are 0.94 to 1.15 times. Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7).
 ## HDF5 files (`hdf5_base.gu`, `hdf5_filters.gu`, `hdf5.gu`, `hdf5_columns.gu`, `hdf_pickle.gu`, `hdf_pandas.gu`, `hdf5_write.gu`, `hdf_pandas_write.gu`, `hdf_store.gu`)
@@ -1487,17 +1499,17 @@ Differences from pandas. A series has the column name `0` when it has no name (p
 
 Tests. `tests_hdf5.gu` (8, the file layer on h5py files of both libver settings, every chunk index kind and datatype), `tests_hdf5_pandas.gu` (54: the pandas fixed and table layouts and every filter, the expected values from pandas 3.1.1 and PyTables 3.11.1), `tests_hdf5_select.gu` (77: `where`, `columns`, `start`, `stop`, chunks, and what pandas refuses), `tests_hdf5_where.gu` (183: generated pandas answers for `where` over every dtype, with missing cells, text and datetimes), `tests_hdf5_write.gu` (45), `tests_hdf5_filters_write.gu` (19: every `complib` and level in both formats, the filter ids in the file and PyTables' own report of them) and `tests_hdf5_random.gu` (160, seeded random frames in both formats, read from a pandas file and written again with a rotating `complib`; generated by `expected_hdf5_random.py`), `tests_hdf5_store.gu` (9: modes, append, remove, atomic writes), `tests_hdf5_preserve.gu` (6: what a change leaves alone), `tests_write_permissions.gu` (22: read-only files, modes, symbolic links, the exclusive piece file of a write and what a killed or concurrent write leaves, for HDF5, CSV and JSON), `tests_wide_text.gu` (13: wide text, 100,000 rows of 300 bytes, written and read back by Stata, CSV, JSON, Feather, Arrow and HDF5 with the default limits), `tests_hdf5_big.gu` (2: a file of six keys over 64 MiB that pandas opens, and a table near the limit), `tests_hdf5_huge_fixed.gu` (1) and `tests_hdf5_huge_table.gu` (1) (8 million rows each, written, read in part, and the whole read refused naming `allocation_limit_bytes`), `tests_hdf5_huge_text.gu` (2: 1,000,000 unique texts, both formats), `tests_hdf5_hardlinks.gu` (6), `tests_hdf5_v1.gu` (3: superblock version 1, a user block, read and changed, made by h5py with `istore_k` and `sym_k` set), `tests_hdf5_szip.gu` (60: 49 datasets made by netCDF4's szip filter and 9 damaged or impossible chunks; `make_hdf5_szip.py` runs where netCDF4 is installed, the h5py in the other generators has no szip), `tests_hdf5_multi.gu` (208: `select_column`, `select_as_multiple`, `append_to_multiple` and `copy` against pandas), `tests_hdf5_nbit.gu` (102), `tests_hdf5_chunks.gu` (6), `tests_hdf5_more.gu` (36: dense attributes, user blocks, SWMR, a Blosc 2 table of many chunks, series names, encodings), `tests_hdf5_lzf.gu` (5, h5py's LZF), `tests_hdf5_damaged.gu` (16: a file cut at 60 lengths and with seeded changes to bytes and runs of bytes, link cycles, a huge fractal-heap attribute) and `tests_hdf5_hostile.gu` (20: a pickle that copies itself, huge dimensions, a fixed array and an extensible array with absurd counts, fractal-heap and B-tree cycles; each must return, as a frame or an `Err`, at once). `evaluation/development/frames/verify_hdf5_written.py` opens every file the write tests leave with pandas (`read_hdf`, `where`, a pandas append), h5py and PyTables, and `verify_hdf5_preserved.py` compares every object of a changed file with the file it came from.
 
-Speed (`bench_hdf5.py`, 1,000,000 rows of an integer, a text, two float and a boolean column, release build, median of seven calls in one process, median of three runs, milliseconds; pandas 3.1.1, PyTables 3.11.1 on free-threaded Python 3.14). Measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7).
+Speed (`bench_hdf5.py`, 1,000,000 rows of an integer, a text, two float and a boolean column, release build, median of seven calls in one process, median of three runs, milliseconds; pandas 3.1.1, PyTables 3.11.1 on free-threaded Python 3.14). Measured 2026-12-25 at commit bf9560ff (the seventh round of speed work), Apple M1 Pro with other work running (load average 8 to 11).
 
 | lane | frames | pandas | frames / pandas |
 |---|---|---|---|
-| `read_fixed` | 51 | 71 | 0.72 |
-| `read_table` | 40 | 210 | 0.19 |
-| `read_table_zlib` | 133 | 389 | 0.34 |
+| `read_fixed` | 53 | 74 | 0.72 |
+| `read_table` | 42 | 222 | 0.19 |
+| `read_table_zlib` | 150 | 404 | 0.37 |
 | `read_where` (10,000 of 1,000,000 rows, `id` a data column) | 25 | 21 | 1.19 |
-| `write_fixed` | 54 | 133 | 0.41 |
-| `write_table` (pandas with its default `index=True`, which builds PyTables' index) | 154 | 548 | 0.28 |
-| `write_table_noindex` (pandas with `index=False`) | 154 | 249 | 0.62 |
-| `write_table_zlib` (level 5) | 595 | 1,862 | 0.32 |
+| `write_fixed` | 46 | 145 | 0.32 |
+| `write_table` (pandas with its default `index=True`, which builds PyTables' index) | 160 | 576 | 0.28 |
+| `write_table_noindex` (pandas with `index=False`) | 161 | 257 | 0.63 |
+| `write_table_zlib` (level 5) | 610 | 1,870 | 0.33 |
 
 The worst lane is `read_where` at 1.19 times pandas. The blosc and lzo write lanes are not in this benchmark. The checksums of each lane agree between frames and pandas.

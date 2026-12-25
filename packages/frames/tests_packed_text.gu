@@ -336,3 +336,61 @@ fn test_parquet_writes_packed_text_as_the_dictionary_form() -> Unit:
         assert(unwrap(frame_write_parquet(unwrap(frame_new([plain])), "temp:as-codes.parquet")) == 120000)
         assert(unwrap(frame_write_parquet(unwrap(frame_new([packed])), "temp:as-bytes.parquet")) == 120000)
         assert(unwrap(read_bytes("temp:as-codes.parquet")) == unwrap(read_bytes("temp:as-bytes.parquet")))
+
+# A packed column is written to HDF5 as its dictionary form is, byte for byte, made at once or a
+# run of rows at a time.
+fn test_hdf_writes_packed_text_as_the_dictionary_form() -> Unit:
+    for rows in [70000, 200000]:
+        var values: List[Option[Text]] = []
+        var row = 0
+        while row < rows:
+            if row % 977 == 3:
+                set values = list_push(values, None)
+            else:
+                set values = list_push(values, Some("é value " + int_to_text(row)))
+            set row = row + 1
+        let plain = column_coded(column_text_opt("t", values))
+        let packed = unwrap(column_as_packed(plain))
+        let numbers = column_from_i64("n", array_i64_range(0, rows, 1), array_bool_zeros([0]))
+        let _a = unwrap(frame_write_hdf(unwrap(frame_new([numbers, plain])), "temp:as-codes-" + int_to_text(rows) + ".h5", "df"))
+        let _b = unwrap(frame_write_hdf(unwrap(frame_new([numbers, packed])), "temp:as-bytes-" + int_to_text(rows) + ".h5", "df"))
+        assert(unwrap(read_bytes("temp:as-codes-" + int_to_text(rows) + ".h5")) == unwrap(read_bytes("temp:as-bytes-" + int_to_text(rows) + ".h5")))
+
+# A packed column is written to ORC as its dictionary form is, byte for byte, whether its stripe is
+# written direct or with a dictionary.
+fn test_orc_writes_packed_text_as_the_dictionary_form() -> Unit:
+    for distinct in [70000, 120000]:
+        var values: List[Option[Text]] = []
+        var row = 0
+        while row < 120000:
+            if row % 977 == 3:
+                set values = list_push(values, None)
+            else:
+                set values = list_push(values, Some("é value " + int_to_text(row % distinct)))
+            set row = row + 1
+        let plain = column_coded(column_text_opt("t", values))
+        let packed = unwrap(column_as_packed(plain))
+        assert(unwrap(frame_write_orc(unwrap(frame_new([plain])), "temp:as-codes.orc")) == 120000)
+        assert(unwrap(frame_write_orc(unwrap(frame_new([packed])), "temp:as-bytes.orc")) == 120000)
+        assert(unwrap(read_bytes("temp:as-codes.orc")) == unwrap(read_bytes("temp:as-bytes.orc")))
+
+# A Feather file cut into batches holds the same rows, whichever form the text is in.
+fn test_feather_batches_of_packed_text() -> Unit:
+    var values: List[Option[Text]] = []
+    var row = 0
+    while row < 90000:
+        if row % 977 == 3:
+            set values = list_push(values, None)
+        else:
+            set values = list_push(values, Some("é value " + int_to_text(row)))
+        set row = row + 1
+    let plain = column_coded(column_text_opt("t", values))
+    let packed = unwrap(column_as_packed(plain))
+    let window = column_packed_window(packed, 977, 70000)
+    assert(column_len(window) == 69023)
+    for at in [0, 3, 500, 69022]:
+        assert(column_cell_text(window, at) == column_cell_text(plain, 977 + at))
+    let options = ArrowWriteOptions("uncompressed", -1, 10000, "auto", true)
+    assert(unwrap(frame_write_feather_with(unwrap(frame_new([plain])), "temp:as-codes.feather", options)) == 90000)
+    assert(unwrap(frame_write_feather_with(unwrap(frame_new([packed])), "temp:as-bytes.feather", options)) == 90000)
+    assert(unwrap(read_bytes("temp:as-codes.feather")) == unwrap(read_bytes("temp:as-bytes.feather")))

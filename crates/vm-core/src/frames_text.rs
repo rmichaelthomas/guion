@@ -1659,6 +1659,117 @@ pub fn run_text(
     }
 }
 
+/// Why bytes and offsets are not a column of texts.
+pub(crate) enum Unfit {
+    Encoding,
+    Offsets,
+}
+
+/// `data` as text, when it is UTF-8 and `offsets` go up through it from a row's first character
+/// to the next. It is looked at once, in ranges, one a thread.
+pub(crate) fn checked_text<'a>(data: &'a [u8], offsets: &[i64]) -> Result<&'a str, Unfit> {
+    // Whether a character starts at `at`, as `str::is_char_boundary` answers.
+    let boundary = |at: i64| {
+        at >= 0
+            && data
+                .get(at as usize)
+                .map_or(at as u64 == data.len() as u64, |&b| (b as i8) >= -0x40)
+    };
+    let rows = offsets.len().saturating_sub(1);
+    let rising = !offsets.is_empty()
+        && offsets[0] >= 0
+        && offsets[rows] as u64 <= data.len() as u64
+        && crate::frames_packed::in_ranges(rows, |range| {
+            offsets[range.start..=range.end]
+                .windows(2)
+                .all(|pair| pair[0] <= pair[1])
+        })
+        .into_iter()
+        .all(|held| held);
+    // The bytes of each range of rows are UTF-8 on their own when a character starts at both of
+    // its ends; the first and last ranges take what no row names with them. So the whole is.
+    let sound = rising
+        && boundary(offsets[rows])
+        && if rows == 0 {
+            std::str::from_utf8(data).is_ok()
+        } else {
+            crate::frames_packed::in_ranges(rows, |range| {
+                let first = if range.start == 0 {
+                    0
+                } else {
+                    offsets[range.start] as usize
+                };
+                let last = if range.end == rows {
+                    data.len()
+                } else {
+                    offsets[range.end] as usize
+                };
+                offsets[range.clone()].iter().all(|&at| boundary(at))
+                    && std::str::from_utf8(&data[first..last]).is_ok()
+            })
+            .into_iter()
+            .all(|held| held)
+        };
+    if !sound {
+        return Err(if std::str::from_utf8(data).is_err() {
+            Unfit::Encoding
+        } else {
+            Unfit::Offsets
+        });
+    }
+    // SAFETY: the ranges `0..offsets[a]`, `offsets[a]..offsets[b]`, ..., `..data.len()` cover
+    // `data` end to end, rising offsets giving no gap, and each was found to be UTF-8 above;
+    // UTF-8 strings joined end to end are UTF-8.
+    Ok(unsafe { std::str::from_utf8_unchecked(data) })
+}
+
+#[cfg(test)]
+mod checked_text_tests {
+    use super::{checked_text, Unfit};
+
+    /// The check in ranges answers as reading the whole and each offset would.
+    #[test]
+    fn checked_text_answers_as_the_whole_read() {
+        let rows = if cfg!(miri) { 200 } else { 300_000 };
+        let mut data = Vec::new();
+        let mut offsets = vec![0i64];
+        for row in 0..rows {
+            data.extend_from_slice(["a", "é€", "", "🎈x"][row % 4].as_bytes());
+            offsets.push(data.len() as i64);
+        }
+        let holds = |data: &[u8], offsets: &[i64]| match checked_text(data, offsets) {
+            Ok(text) => {
+                assert_eq!(text.as_bytes(), data);
+                0
+            }
+            Err(Unfit::Encoding) => 1,
+            Err(Unfit::Offsets) => 2,
+        };
+        assert_eq!(holds(&data, &offsets), 0);
+        assert_eq!(holds(&data, &offsets[3..9]), 0);
+        assert_eq!(holds(&data, &[0]), 0);
+        assert_eq!(holds(b"", &[0]), 0);
+        assert_eq!(holds(&data, &[]), 2);
+        for at in [0, 1, rows / 2, rows - 1] {
+            let mut bad = data.clone();
+            bad[offsets[at] as usize] = 0xff;
+            assert_eq!(holds(&bad, &offsets), 1);
+            let mut off = offsets.clone();
+            off[at] = -1;
+            assert_eq!(holds(&data, &off), 2);
+            off[at] = data.len() as i64 + 1;
+            assert_eq!(holds(&data, &off), 2);
+        }
+        // the second row is `é€`: one past its first byte is inside a character
+        let mut inside = offsets.clone();
+        inside[1] += 1;
+        assert_eq!(holds(&data, &inside), 2);
+        let mut falling = offsets.clone();
+        falling.swap(1, 2);
+        assert_eq!(holds(&data, &falling), 2);
+    }
+}
+
 #[cfg(test)]
 mod bench {
     use super::*;

@@ -723,7 +723,54 @@ fn ow_expand(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Byte
                 return Err(problem)
             return Err(ow_value(problem.message))
 
+# A column held as offsets and bytes whose stripe is written without a dictionary: its bytes are
+# the stream as they are. `None` when the stripe calls for a dictionary.
+fn ow_packed_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows, ctx: OwCtx) -> Result[Option[List[OwNode]], StdError]:
+    let offsets = column.offsets
+    let every_length = array_sub(array_slice(offsets, lo + 1, hi + 1), array_slice(offsets, lo, hi))
+    var lengths = every_length
+    if r.nulls > 0:
+        set lengths = array_filter(every_length, r.valid)
+    let count = array_size(lengths)
+    if ctx.threshold > 0.0 and count > 0:
+        var codes = array_slice(column_packed_op(column, 18, [], [])?.ints, lo, hi)
+        if r.nulls > 0:
+            set codes = array_filter(codes, r.valid)
+        let distinct = array_count(array_gt_scalar(array_count_by(codes, array_max(codes) + 1), 0))
+        if int_to_float(distinct) <= ctx.threshold * int_to_float(count):
+            return Ok(None)
+    var data = ow_no_bytes()
+    var total = 0
+    if count > 0:
+        set total = array_sum(lengths)
+        # a missing row may hold bytes of its own, which are not written
+        if total == array_get(offsets, hi) - array_get(offsets, lo):
+            set data = bytes_slice(column.data, array_get(offsets, lo), array_get(offsets, hi))
+        else:
+            set data = ow_expand(column.data, offsets, array_filter(array_i64_range(lo, hi, 1), r.valid))?
+    let ends = column_packed_op(column, 19, [], bounds)?.ints
+    let missing = ow_group_counts(r, bounds, lo)
+    var stats: List[OwStat] = []
+    var g = 0
+    while g < len(bounds) - 1:
+        let part = array_slice(lengths, r.vb[g], r.vb[g + 1])
+        if array_size(part) == 0:
+            set stats = list_push(stats, OwStat("text", 0, missing[g] > 0, false, true, 0, 0, 0, 0.0, 0.0, 0.0, "", "", 0))
+        else:
+            let low = column_cell_text(column, array_get(ends, 2 * g))
+            let high = column_cell_text(column, array_get(ends, 2 * g + 1))
+            set stats = list_push(stats, OwStat("text", array_size(part), missing[g] > 0, true, true, 0, 0, array_sum(part), 0.0, 0.0, 0.0, low, high, 0))
+        set g = g + 1
+    let streams = ow_present_streams(r, lo, bounds, [ow_raw_stream(1, data, ow_length_bounds(lengths, r.vb), true), ow_int_stream(2, lengths, r.vb, false)])
+    return Ok(Some([OwNode(id, streams, 2, 0, stats)]))
+
 fn ow_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows, ctx: OwCtx) -> Result[List[OwNode], StdError]:
+    if column_packed(column):
+        match ow_packed_text_node(column, id, lo, hi, bounds, r, ctx)?:
+            Some(nodes):
+                return Ok(nodes)
+            None:
+                let as_codes = 0
     let coded_column = column_coded(column)
     let dictionary = column_dictionary(coded_column)
     let all_codes = array_slice(column_codes(coded_column), lo, hi)
@@ -1155,6 +1202,10 @@ fn ow_estimate(column: Column) -> Float64:
         return 2.0
     if kind == "i32" or kind == "u16" or kind == "f32" or kind == "date":
         return 4.0
+    if kind == "text" and column_packed(plain):
+        if rows == 0:
+            return 1.0
+        return int_to_float(len(plain.data)) / int_to_float(rows) + 2.0
     if kind == "text":
         var total = 0
         let coded_plain = column_coded(plain)

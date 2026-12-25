@@ -9696,6 +9696,7 @@ impl Instance {
         }
         self.artifact.share_across_threads();
         self.registers.share_across_threads();
+        budget.allocation.drop_kept();
         let started_alloc = budget.allocation.remaining();
         // Inside another parallel item (or a task) the call may use everything that is left; at
         // the top it leaves a quarter for the caller to handle what comes back.

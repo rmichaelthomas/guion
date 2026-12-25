@@ -3411,14 +3411,34 @@ pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
     column.ints = std::mem::take(&mut column.offsets);
     let data = std::mem::take(&mut column.data);
     let mut from = 0;
-    let mut pieces = Vec::new();
+    let mut cuts = Vec::new();
     for (row, &end) in column.ints.iter().enumerate() {
         let end = end as usize;
         if end - from >= PIECE_BYTES || (row + 1 == column.ints.len() && end > from) {
-            pieces.push(String::from_utf8_lossy(&data[from..end]).into_owned());
+            cuts.push(from..end);
             from = end;
         }
     }
+    // Each piece is checked and copied by itself, so the pieces are shared out over the threads.
+    let slots: Vec<std::sync::Mutex<String>> = cuts.iter().map(|_| Default::default()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = crate::parallel::threads_for_elements(data.len()).clamp(1, cuts.len().max(1));
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(cut) = cuts.get(at) else {
+            return;
+        };
+        let bytes = &data[cut.clone()];
+        let piece = std::str::from_utf8(bytes).map_or_else(
+            |_| String::from_utf8_lossy(bytes).into_owned(),
+            str::to_owned,
+        );
+        *slots[at].lock().unwrap_or_else(|e| e.into_inner()) = piece;
+    });
+    let pieces = slots
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect();
     column.dictionary = pieces;
     Some("packed_text")
 }

@@ -861,7 +861,8 @@ impl Builder {
 
     /// Puts the rows read so far into offsets and bytes and lets the dictionary go.
     fn pack(&mut self) {
-        self.offsets = Vec::with_capacity(self.codes.capacity() + 1);
+        let (rows, expected) = (self.codes.len().max(1), self.codes.capacity());
+        self.offsets = Vec::with_capacity(expected + 1);
         self.offsets.push(0);
         for (row, code) in self.codes.iter().enumerate() {
             if self.valid.get(row).copied().unwrap_or(true) {
@@ -870,6 +871,10 @@ impl Builder {
             }
             self.offsets.push(self.data.len() as i64);
         }
+        // Room for the rows still to come, if they are as long as these, so the text is not
+        // moved again and again as it grows. It is only asked for: none of it is used yet.
+        let more = (self.data.len() / rows).saturating_mul(expected.saturating_sub(rows));
+        let _ = self.data.try_reserve(more.saturating_add(more / 16));
         self.codes = Vec::new();
         self.dictionary = Dictionary::new();
     }
@@ -1686,6 +1691,21 @@ impl ChunkReader<'_> {
                 )));
             };
             if builder.packed {
+                // Text that is UTF-8 as a whole, cut only between characters, is UTF-8 value by
+                // value: the page's bytes are taken as they are.
+                let whole = self.conv != Conv::Uuid
+                    && bytes.offsets.first() == Some(&0)
+                    && bytes.offsets.last() == Some(&bytes.data.len())
+                    && std::str::from_utf8(&bytes.data).is_ok_and(|text| {
+                        bytes.offsets.iter().all(|&at| text.is_char_boundary(at))
+                    });
+                if whole {
+                    let Values::Bytes(mut bytes) = values else {
+                        unreachable!("the values were bytes above")
+                    };
+                    bytes.offsets.remove(0);
+                    return Ok(Out::Texts(bytes.data, bytes.offsets));
+                }
                 let mut data = Vec::new();
                 let mut ends = Vec::with_capacity(bytes.len());
                 for index in 0..bytes.len() {
