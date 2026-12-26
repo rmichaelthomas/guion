@@ -1000,10 +1000,18 @@ impl NativeListArena {
 
     /// `list_insert` or `list_remove` on a list, in place when `held` is false and nothing
     /// outside the function holds it, and on a copy otherwise, charged as the interpreter
-    /// charges it. Returns the list it leaves.
+    /// charges it. Returns the list it leaves. `record_item` says that the value inserted is
+    /// the arena's copy of a record of scalars, which a list of records keeps as its item.
     ///
     /// SAFETY: `list` is a descriptor of `kind` the arena or the program holds.
-    unsafe fn edit_list(&mut self, list: i64, kind: i64, held: bool, edit: Edit) -> Option<i64> {
+    unsafe fn edit_list(
+        &mut self,
+        list: i64,
+        kind: i64,
+        held: bool,
+        edit: Edit,
+        record_item: bool,
+    ) -> Option<i64> {
         // SAFETY: as above.
         let header = unsafe { native_list_header(self, list, kind) }?;
         let (len, capacity) = (header.len, header.capacity);
@@ -1026,7 +1034,15 @@ impl NativeListArena {
                     return None;
                 }
                 let row = kind == NATIVE_LIST_HANDLE_KIND && self.is_row(value);
-                if !row && !native_list_item_fits(self, kind, value) {
+                // A list of handles takes what a push takes: a text, a record held as a value.
+                let fits = row
+                    || record_item
+                    || if kind == NATIVE_LIST_HANDLE_KIND {
+                        crate::handle_item(self, value).is_some()
+                    } else {
+                        native_list_item_fits(self, kind, value)
+                    };
+                if !fits {
                     return None;
                 }
                 if shared || capacity == len {
@@ -1121,7 +1137,41 @@ pub(crate) unsafe extern "C" fn native_list_insert(
         return 0;
     };
     // SAFETY: machine code passes the arena of the running call and one of its lists.
-    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Insert(index, value)) }.unwrap_or(0)
+    let arena = unsafe { &mut *arena };
+    let record = (kind >= NATIVE_LIST_RECORD_KIND)
+        .then(|| usize::try_from(kind - NATIVE_LIST_RECORD_KIND).ok())
+        .flatten();
+    let value = match record {
+        // The list keeps the arena's copy of the record's words, as a push does.
+        Some(record) => {
+            // SAFETY: as above.
+            let fits = unsafe { native_list_header(arena, list, NATIVE_LIST_HANDLE_KIND) }
+                .is_some_and(|header| index <= header.len);
+            if !fits {
+                return 0;
+            }
+            let Some(kept) = arena.store_native_record_copy(value, record) else {
+                return 0;
+            };
+            // SAFETY: the arena's own copy, just made.
+            let words = unsafe { (*(kept as usize as *const NativeRecord)).len };
+            arena.count_row_copy(words.saturating_add(2));
+            kept
+        }
+        None => value,
+    };
+    let kind = kind.min(NATIVE_LIST_HANDLE_KIND);
+    // SAFETY: as above.
+    unsafe {
+        arena.edit_list(
+            list,
+            kind,
+            held != 0,
+            Edit::Insert(index, value),
+            record.is_some(),
+        )
+    }
+    .unwrap_or(0)
 }
 
 /// `list_remove` on a list for machine code, as `native_list_insert`.
@@ -1135,8 +1185,9 @@ pub(crate) unsafe extern "C" fn native_list_remove(
     let (Ok(index), false) = (usize::try_from(index), arena.is_null() || list == 0) else {
         return 0;
     };
+    let kind = kind.min(NATIVE_LIST_HANDLE_KIND);
     // SAFETY: as above.
-    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Remove(index)) }.unwrap_or(0)
+    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Remove(index), false) }.unwrap_or(0)
 }
 
 /// Whether two values are one map, set, record or list: the same storage.

@@ -164,6 +164,8 @@ fn serve(pool: &'static Pool) {
         // `pending` reaches zero, and this worker counts in `pending` until it reports below.
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*job.0)() }));
+        // What this job freed serves the other threads while this one waits.
+        crate::release_thread_memory();
         state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
         state.panicked |= outcome.is_err();
         state.pending -= 1;

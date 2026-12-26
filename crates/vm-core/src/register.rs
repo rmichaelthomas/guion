@@ -2411,6 +2411,14 @@ pub(super) fn run_registers<H: VmHost>(
                     let shared =
                         Shared::strong_count(items) > 1 || instruction.a == Src::Local(slot);
                     let capacity = items.capacity();
+                    // A large list that must grow is left to the stack interpreter, which
+                    // grows it by less than doubling where the memory held is near the limit.
+                    if capacity == len
+                        && capacity.saturating_mul(size_of::<Value>())
+                            >= crate::LIST_GROWTH_CHECK_BYTES
+                    {
+                        exit!();
+                    }
                     commit!(if shared || capacity == len {
                         let grown = capacity.saturating_mul(2).max(len.saturating_add(1)).max(4);
                         size_of::<Vec<Value>>()
@@ -3142,7 +3150,9 @@ fn concatenate_text(
     right: &SharedText,
     limits: &VmLimits,
 ) -> Option<(usize, Value)> {
-    if left.len().saturating_add(right.len()) > limits.max_text_bytes {
+    let bytes = left.len().saturating_add(right.len());
+    // A large text is left to the stack interpreter, which charges it before it makes it.
+    if bytes > limits.max_text_bytes || bytes >= SharedText::SPARING_GROWTH_BYTES {
         return None;
     }
     Some(new_text(SharedText::concat(left, right, 0, false)))

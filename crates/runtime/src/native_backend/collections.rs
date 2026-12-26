@@ -785,12 +785,13 @@ pub(super) fn collection_type(
     };
     match (function, operands) {
         (CollectionFunction::ListInsert, [Type::List(item), Type::Int, value])
-            if **item == *value && items(value) && !matches!(value, Type::Record(_)) =>
+            if **item == *value
+                && (items(value) || layout_record_index(value, records).is_some()) =>
         {
             Some(operands[0].clone())
         }
         (CollectionFunction::ListRemove, [Type::List(item), Type::Int])
-            if items(item) && !matches!(**item, Type::Record(_)) =>
+            if items(item) || layout_record_index(item, records).is_some() =>
         {
             Some(operands[0].clone())
         }

@@ -1,0 +1,1972 @@
+{
+  "schema": "guion-machine-code-coverage/v1",
+  "stage": "S7",
+  "trials": 5,
+  "statistic": "median of 5 wall-clock runs of `guion run --no-cache`; min also given",
+  "machine": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "memory_bytes": 17179869184
+  },
+  "guion": "guion 0.13.0 (artifact format 107, timezone data 2026c)",
+  "interpreter_lane": "guion run --no-cache --record TAPE (bytecode VM only; the CLI has no other switch)",
+  "program_runs": {
+    "issue22_function_values.gu": {
+      "same_output_on_both_tiers": true,
+      "native_exit": 0,
+      "vm_exit": 0
+    },
+    "issue48_arrays.gu": {
+      "same_output_on_both_tiers": true,
+      "native_exit": 0,
+      "vm_exit": 0
+    },
+    "issue49_records.gu": {
+      "same_output_on_both_tiers": true,
+      "native_exit": 0,
+      "vm_exit": 0
+    },
+    "issue50_lists.gu": {
+      "same_output_on_both_tiers": true,
+      "native_exit": 0,
+      "vm_exit": 0
+    },
+    "other_reasons.gu": {
+      "same_output_on_both_tiers": true,
+      "native_exit": 0,
+      "vm_exit": 0
+    }
+  },
+  "functions": [
+    {
+      "function": "double",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "negate",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "by_weight",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "weight_key",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "calls_parallel_map",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "calls_try_parallel_map",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "calls_merge_sorted_by_int_key",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "sorts_list_of_text",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "sorts_list_of_text_by_comparator",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "sorts_list_of_records_by_comparator",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "sorts_list_of_records_by_int_key",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "sorts_list_of_lists_by_comparator",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "sorts_list_of_lists_by_int_key",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "returns_a_parameter_list",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "returns_a_captured_list",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "unwraps_a_result_that_holds_a_list",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "unwraps_an_option_that_holds_a_list",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "control_makes_a_closure_that_captures_an_int",
+      "issue": "22",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "control_doubles",
+      "issue": "22",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "calls_a_function_value_in_a_loop_that_allocates",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "control_counts_through_a_value",
+      "issue": "22",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "main",
+      "issue": "22",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue22_function_values.gu"
+    },
+    {
+      "function": "builds_add_scalar",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_sub_scalar",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_mul_scalar",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_div_scalar",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_add",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_sub",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_mul",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_div",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_pow",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_maximum",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_minimum",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_neg",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_abs",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_sqrt",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_exp",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_log",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_sin",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_round",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_floor",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_clip",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_cumsum",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_sort",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_argsort",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_take",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_slice",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_concat",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_reshape",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_transpose",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_flatten",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_matmul",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_to_list",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_to_i64",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_gt_scalar",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_where",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_filter",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_stack",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "pushes_array_onto_a_list",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "makes_record_literal_with_array_field",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "control_takes_an_array_parameter",
+      "issue": "48",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "control_reads_an_array_field",
+      "issue": "48",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "makes_a_closure_that_captures_an_array",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "kernel_on_an_array_read_from_a_list_item",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "kernel_on_an_array_read_from_a_local_record_field",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "main",
+      "issue": "48",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue48_arrays.gu"
+    },
+    {
+      "function": "builds_list_of_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "compares_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "maps_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "filters_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "folds_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "any_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "all_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "try_maps_text_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "sorts_text_records_by_comparator",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "sorts_text_records_by_int_key",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "maps_list_field_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "filters_list_field_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "folds_list_field_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "sorts_list_field_records_by_int_key",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "maps_array_field_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "filters_array_field_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "sorts_array_field_records_by_int_key",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "makes_a_closure_that_captures_a_record",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "makes_a_closure_that_captures_a_list",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "map_returns_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "comparator_sort_by_over_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "fold_with_a_record_accumulator",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "try_map_list_returns_records",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "control_records_of_ints_map_filter_fold",
+      "issue": "49",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "control_text_record_built_and_read",
+      "issue": "49",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "main",
+      "issue": "49",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue49_records.gu"
+    },
+    {
+      "function": "returns_a_parameter_list",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "returns_a_captured_list",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "identity_list",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "pushes_to_a_list_a_function_returned",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "sets_in_a_list_a_function_returned",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "makes_a_closure_that_captures_text",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "makes_a_closure_that_captures_a_list",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "updates_a_list_a_closure_captured",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "builds_list_of_text_with_list_push",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "for_loop_pushes_to_a_list",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "try_map_list_over_list_of_lists",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "sort_by_int_key_over_list_of_lists",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "loop_keeps_int_rows_live",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "loop_keeps_float_rows_live",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "loop_keeps_bool_rows_live",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "rows_inside_an_option_kept_live",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "rows_inside_a_result_kept_live",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "calls_a_function_that_builds_text_list",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "calls_a_function_that_returns_a_parameter_list",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "control_map_list_over_list_of_lists",
+      "issue": "50",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "control_filter_list_over_list_of_lists",
+      "issue": "50",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "control_fold_list_over_list_of_lists",
+      "issue": "50",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "control_any_list_over_list_of_lists",
+      "issue": "50",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "control_all_list_over_list_of_lists",
+      "issue": "50",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "control_hands_back",
+      "issue": "50",
+      "control": true,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "pushes_after_handing_to_a_call_that_returns_it",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "pushes_to_a_list_read_from_a_record_field",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "main",
+      "issue": "50",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "issue50_lists.gu"
+    },
+    {
+      "function": "text_append_to_local",
+      "issue": "other",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "other_reasons.gu"
+    },
+    {
+      "function": "record_list_field_read",
+      "issue": "other",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "other_reasons.gu"
+    },
+    {
+      "function": "native_loop_value_arena_retention",
+      "issue": "other",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "other_reasons.gu"
+    },
+    {
+      "function": "recursive_function",
+      "issue": "other",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "other_reasons.gu"
+    },
+    {
+      "function": "main",
+      "issue": "other",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null,
+      "program": "other_reasons.gu"
+    },
+    {
+      "program": "deep_recursion/main.gu (call_depth_limit = 1000, built)",
+      "function": "fib",
+      "issue": "other",
+      "control": false,
+      "machine_code": true,
+      "reason_code": null,
+      "blocking_line": null
+    }
+  ],
+  "refused_today": [
+    {
+      "program": "lifted/mutual_nested_recursion.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "true\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/nested_fn_calls_itself.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "120\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/nested_fn_captures_and_recurses.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "118\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/start_with_capturing_literal.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "Ok(42)\n",
+      "message": ""
+    },
+    {
+      "program": "lifted/start_with_closure_through_variable.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "Ok(42)\n",
+      "message": ""
+    },
+    {
+      "program": "bugs/result_ok_list_of_lists.gu",
+      "tier_default_code": null,
+      "tier_default_exit": 0,
+      "interpreter_code": null,
+      "interpreter_exit": 0,
+      "same_output": true,
+      "output": "2\n",
+      "message": ""
+    }
+  ],
+  "startup_seconds": {
+    "machine_code_tier": {
+      "median": 0.0061854589730501175,
+      "samples": [
+        0.006225832970812917,
+        0.0058438340201973915,
+        0.005696041975170374,
+        0.007794542005285621,
+        0.0061854589730501175
+      ]
+    },
+    "interpreter_tier": {
+      "median": 0.005829082801938057,
+      "samples": [
+        0.005753915989771485,
+        0.006586875068023801,
+        0.005623874953016639,
+        0.006011749850586057,
+        0.005829082801938057
+      ]
+    }
+  },
+  "workloads": {
+    "sort_by_int_key over records with a Text field": {
+      "file": "workloads/sort_text_records.gu",
+      "issue": "49",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.11942479107528925,
+          0.11773691698908806,
+          0.11750062508508563,
+          0.12018908304162323,
+          0.1291054158937186
+        ],
+        "interpreter_tier": [
+          0.16275466699153185,
+          0.16705087502487004,
+          0.1641796249896288,
+          0.1630235412158072,
+          0.16577054094523191
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.11942479107528925,
+        "interpreter_tier": 0.1641796249896288
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.11750062508508563,
+        "interpreter_tier": 0.16275466699153185
+      },
+      "interpreter_over_machine_code": 1.3747532946163972
+    },
+    "filter/map/fold over records with a Text field": {
+      "file": "workloads/map_filter_fold_text_records.gu",
+      "issue": "49",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.2123904579784721,
+          0.21652945899404585,
+          0.21491429209709167,
+          0.21663512499071658,
+          0.21617045812308788
+        ],
+        "interpreter_tier": [
+          0.576553416904062,
+          0.5859398751053959,
+          0.5735487500205636,
+          0.5741826249286532,
+          0.5876734999474138
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.21617045812308788,
+        "interpreter_tier": 0.576553416904062
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.2123904579784721,
+        "interpreter_tier": 0.5735487500205636
+      },
+      "interpreter_over_machine_code": 2.6671239997824836
+    },
+    "== on records with a Text field": {
+      "file": "workloads/text_record_equality.gu",
+      "issue": "49",
+      "functions": {
+        "same_count": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.4364685001783073,
+          0.43752233288250864,
+          0.43505333410575986,
+          0.4341635419987142,
+          0.44033662509173155
+        ],
+        "interpreter_tier": [
+          0.5115635418333113,
+          0.5148249580524862,
+          0.5108082920778543,
+          0.5142203341238201,
+          0.5134779580403119
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.4364685001783073,
+        "interpreter_tier": 0.5134779580403119
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.4341635419987142,
+        "interpreter_tier": 0.5108082920778543
+      },
+      "interpreter_over_machine_code": 1.1764376073658112
+    },
+    "map whose function returns records": {
+      "file": "workloads/map_returns_records.gu",
+      "issue": "49",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.14044112502597272,
+          0.13610300002619624,
+          0.13737141690216959,
+          0.1374515842180699,
+          0.14091166690923274
+        ],
+        "interpreter_tier": [
+          0.6946236670482904,
+          0.6921963749919087,
+          0.6951566250063479,
+          0.6916235419921577,
+          0.7008023338858038
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.1374515842180699,
+        "interpreter_tier": 0.6946236670482904
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.13610300002619624,
+        "interpreter_tier": 0.6916235419921577
+      },
+      "interpreter_over_machine_code": 5.0535879306145715
+    },
+    "comparator sort_by over records": {
+      "file": "workloads/comparator_sort_records.gu",
+      "issue": "49",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.147481249878183,
+          0.14831045782193542,
+          0.14682299993000925,
+          0.15443945792503655,
+          0.15757058304734528
+        ],
+        "interpreter_tier": [
+          0.8642643331550062,
+          0.8928720410913229,
+          0.8721401658840477,
+          0.8619013328570873,
+          0.8724448338616639
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.14831045782193542,
+        "interpreter_tier": 0.8721401658840477
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.14682299993000925,
+        "interpreter_tier": 0.8619013328570873
+      },
+      "interpreter_over_machine_code": 5.880503497138126
+    },
+    "fold with a record accumulator": {
+      "file": "workloads/fold_record_accumulator.gu",
+      "issue": "49",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.13297141599468887,
+          0.13239687494933605,
+          0.13643516600131989,
+          0.13645320921204984,
+          0.13456279109232128
+        ],
+        "interpreter_tier": [
+          0.8721195419784635,
+          0.8708741669543087,
+          0.8732915420550853,
+          0.8761427078861743,
+          0.8722071670927107
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.13456279109232128,
+        "interpreter_tier": 0.8722071670927107
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.13239687494933605,
+        "interpreter_tier": 0.8708741669543087
+      },
+      "interpreter_over_machine_code": 6.481785640833683
+    },
+    "closure that captures a list": {
+      "file": "workloads/closure_captures_list.gu",
+      "issue": "49/50",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.1942229161504656,
+          0.19398154108785093,
+          0.19688550010323524,
+          0.19147399999201298,
+          0.19589191605336964
+        ],
+        "interpreter_tier": [
+          0.23254816699773073,
+          0.22974604205228388,
+          0.23162991600111127,
+          0.23003487498499453,
+          0.23051850008778274
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.1942229161504656,
+        "interpreter_tier": 0.23051850008778274
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.19147399999201298,
+        "interpreter_tier": 0.22974604205228388
+      },
+      "interpreter_over_machine_code": 1.1868759086553862
+    },
+    "200,000 array_add_scalar + array_sum on a 16-element array": {
+      "file": "workloads/small_array_ops_loop.gu",
+      "issue": "48",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.02508279192261398,
+          0.021395834162831306,
+          0.02092920895665884,
+          0.023175999987870455,
+          0.0234585830476135
+        ],
+        "interpreter_tier": [
+          0.042397124925628304,
+          0.043320625089108944,
+          0.043497374979779124,
+          0.04420141689479351,
+          0.04303224990144372
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.023175999987870455,
+        "interpreter_tier": 0.043320625089108944
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.02092920895665884,
+        "interpreter_tier": 0.042397124925628304
+      },
+      "interpreter_over_machine_code": 1.8692019810054157
+    },
+    "200,000 in-place array_add_scalar/array_mul_scalar updates of a 16-element array": {
+      "file": "workloads/array_update_in_place_loop.gu",
+      "issue": "48",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.023071957984939218,
+          0.02594508300535381,
+          0.02481704205274582,
+          0.026427957927808166,
+          0.024564665975049138
+        ],
+        "interpreter_tier": [
+          0.04779662494547665,
+          0.04778354102745652,
+          0.049629874993115664,
+          0.046560582937672734,
+          0.04922933294437826
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.02481704205274582,
+        "interpreter_tier": 0.04779662494547665
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.023071957984939218,
+        "interpreter_tier": 0.046560582937672734
+      },
+      "interpreter_over_machine_code": 1.9259597837603017
+    },
+    "function that returns a parameter list": {
+      "file": "workloads/returns_parameter_list.gu",
+      "issue": "22/50",
+      "functions": {
+        "same": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.04707112489268184,
+          0.04709920892491937,
+          0.048101124819368124,
+          0.04853566689416766,
+          0.049683500081300735
+        ],
+        "interpreter_tier": [
+          0.6914760409854352,
+          0.6926179579459131,
+          0.6935300000477582,
+          0.6975395828485489,
+          0.6973437499254942
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.048101124819368124,
+        "interpreter_tier": 0.6935300000477582
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.04707112489268184,
+        "interpreter_tier": 0.6914760409854352
+      },
+      "interpreter_over_machine_code": 14.418165950425038
+    },
+    "for x in xs loop that pushes to a list": {
+      "file": "workloads/for_loop_pushes.gu",
+      "issue": "50",
+      "functions": {
+        "doubled": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.14948912500403821,
+          0.15031312499195337,
+          0.1513097498100251,
+          0.15191591694019735,
+          0.15423062513582408
+        ],
+        "interpreter_tier": [
+          0.558598083211109,
+          0.563751749927178,
+          0.5643054589163512,
+          0.5605854589957744,
+          0.5565115828067064
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.1513097498100251,
+        "interpreter_tier": 0.5605854589957744
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.14948912500403821,
+        "interpreter_tier": 0.5565115828067064
+      },
+      "interpreter_over_machine_code": 3.7048865634872166
+    },
+    "sort_by_int_key over a list of lists": {
+      "file": "workloads/sort_lists_of_lists_by_int_key.gu",
+      "issue": "22/50",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.11792704206891358,
+          0.12037533288821578,
+          0.11718129203654826,
+          0.12184437504038215,
+          0.12096466589719057
+        ],
+        "interpreter_tier": [
+          0.25983829190954566,
+          0.25056270812638104,
+          0.2548945830203593,
+          0.2560900419484824,
+          0.2533852499909699
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.12037533288821578,
+        "interpreter_tier": 0.2548945830203593
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.11718129203654826,
+        "interpreter_tier": 0.25056270812638104
+      },
+      "interpreter_over_machine_code": 2.117498468370278
+    },
+    "list of Int rows kept live across a loop": {
+      "file": "workloads/rows_live_in_loop.gu",
+      "issue": "50",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.11710241693072021,
+          0.10898095811717212,
+          0.10987887508235872,
+          0.10786737501621246,
+          0.11340795899741352
+        ],
+        "interpreter_tier": [
+          0.1503128749318421,
+          0.1496822088956833,
+          0.14943591691553593,
+          0.1461166248191148,
+          0.15195979201234877
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.10987887508235872,
+        "interpreter_tier": 0.1496822088956833
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.10786737501621246,
+        "interpreter_tier": 0.1461166248191148
+      },
+      "interpreter_over_machine_code": 1.362247372695528
+    },
+    "unwrap of an Option that holds a list": {
+      "file": "workloads/unwrap_option_list.gu",
+      "issue": "22",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.24847641703672707,
+          0.2489686249755323,
+          0.24708708305843174,
+          0.2461142078973353,
+          0.25108700012788177
+        ],
+        "interpreter_tier": [
+          0.500077374977991,
+          0.499454083153978,
+          0.5021866247989237,
+          0.498307541012764,
+          0.568584208143875
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.24847641703672707,
+        "interpreter_tier": 0.500077374977991
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.2461142078973353,
+        "interpreter_tier": 0.498307541012764
+      },
+      "interpreter_over_machine_code": 2.012574798613886
+    },
+    "sort_by over List[Text]": {
+      "file": "workloads/sort_text_by_comparator.gu",
+      "issue": "22",
+      "functions": {
+        "work": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.07010479201562703,
+          0.07129070907831192,
+          0.0710641669575125,
+          0.06933058286085725,
+          0.0732200420461595
+        ],
+        "interpreter_tier": [
+          0.22330887499265373,
+          0.22581375017762184,
+          0.22654783306643367,
+          0.23331212485209107,
+          0.2231673749629408
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.0710641669575125,
+        "interpreter_tier": 0.22581375017762184
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.06933058286085725,
+        "interpreter_tier": 0.2231673749629408
+      },
+      "interpreter_over_machine_code": 3.1776035637289644
+    },
+    "text_append_to_local": {
+      "file": "workloads/text_append_to_local.gu",
+      "issue": "other",
+      "functions": {
+        "build": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.20388595899567008,
+          0.20477787498384714,
+          0.20256441598758101,
+          0.20250270888209343,
+          0.2047360420692712
+        ],
+        "interpreter_tier": [
+          0.3301192498765886,
+          0.33323462517000735,
+          0.33647120790556073,
+          0.3278175841551274,
+          0.3268648339435458
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.20388595899567008,
+        "interpreter_tier": 0.3301192498765886
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.20250270888209343,
+        "interpreter_tier": 0.3268648339435458
+      },
+      "interpreter_over_machine_code": 1.6191367542067931
+    },
+    "record_list_field_read": {
+      "file": "workloads/record_list_field_read.gu",
+      "issue": "other",
+      "functions": {
+        "total": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.3285511250142008,
+          0.32695587491616607,
+          0.3250792920589447,
+          0.3243267089128494,
+          0.33017287496477365
+        ],
+        "interpreter_tier": [
+          0.3890796669293195,
+          0.38660641689784825,
+          0.39094108319841325,
+          0.3911494999192655,
+          0.38948345789685845
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.32695587491616607,
+        "interpreter_tier": 0.38948345789685845
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.3243267089128494,
+        "interpreter_tier": 0.38660641689784825
+      },
+      "interpreter_over_machine_code": 1.1912416560697217
+    },
+    "native_loop_value_arena_retention": {
+      "file": "workloads/loop_arena_retention.gu",
+      "issue": "other",
+      "functions": {
+        "build": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.15686166612431407,
+          0.15681862505152822,
+          0.15927329193800688,
+          0.153568500187248,
+          0.1557970829308033
+        ],
+        "interpreter_tier": [
+          0.263810166856274,
+          0.19489141693338752,
+          0.19275024998933077,
+          0.1889346670359373,
+          0.19429441704414785
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.15681862505152822,
+        "interpreter_tier": 0.19429441704414785
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.153568500187248,
+        "interpreter_tier": 0.1889346670359373
+      },
+      "interpreter_over_machine_code": 1.2389753894367181
+    },
+    "List[Text] built with list_push (control: machine code)": {
+      "file": "workloads/list_text_pushes.gu",
+      "issue": "50",
+      "functions": {
+        "build": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.10993324988521636,
+          0.11196295800618827,
+          0.1085686250589788,
+          0.10547833307646215,
+          0.10677237482741475
+        ],
+        "interpreter_tier": [
+          0.10877304198220372,
+          0.10994062502868474,
+          0.1097540829796344,
+          0.10843295883387327,
+          0.10986195807345212
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.1085686250589788,
+        "interpreter_tier": 0.1097540829796344
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.10547833307646215,
+        "interpreter_tier": 0.10843295883387327
+      },
+      "interpreter_over_machine_code": 1.01091897332228
+    },
+    "recursive_function at call depth limit 128 (control: machine code)": {
+      "file": "workloads/recursive_function.gu",
+      "issue": "other",
+      "functions": {
+        "fib": {
+          "machine_code": true,
+          "reason_code": null
+        }
+      },
+      "samples_seconds": {
+        "machine_code_tier": [
+          0.048754166113212705,
+          0.048597624991089106,
+          0.050429125083610415,
+          0.04805233399383724,
+          0.050295041874051094
+        ],
+        "interpreter_tier": [
+          0.8289041251409799,
+          0.8345133329275995,
+          0.8294184999540448,
+          0.8312103748321533,
+          0.8331205828581005
+        ]
+      },
+      "median_seconds": {
+        "machine_code_tier": 0.048754166113212705,
+        "interpreter_tier": 0.8312103748321533
+      },
+      "min_seconds": {
+        "machine_code_tier": 0.04805233399383724,
+        "interpreter_tier": 0.8289041251409799
+      },
+      "interpreter_over_machine_code": 17.04901224034862
+    }
+  },
+  "recursive_function_at_limit_1000": {
+    "median_seconds": 0.047680624993517995,
+    "samples_seconds": [
+      0.04766687494702637,
+      0.04876750009134412,
+      0.047680624993517995,
+      0.04727291711606085,
+      0.050576417008414865
+    ]
+  }
+}

@@ -39,6 +39,8 @@ fn main() -> ExitCode {
     // `allocation_limit_bytes` bounds the memory a program holds, measured by this binary's
     // allocator, rather than the total it ever allocates.
     guion_runtime::set_live_memory_probe(pool_alloc::held_by_program);
+    // A worker thread hands the memory it freed to the others when its job ends.
+    guion_runtime::set_thread_memory_release(pool_alloc::release_thread_memory);
     let args = env::args().skip(1).collect();
     match execute(args) {
         Ok(code) => code,
@@ -5624,6 +5626,8 @@ const TEST_USAGE: &str =
 /// `guion test`: every file that `test_files` finds, each compiled and run on its own, in order.
 /// It fails if any of them does.
 fn test_command(arguments: &[String]) -> Result<ExitCode, String> {
+    // The tests run side by side in this process, each under its own limit.
+    guion_runtime::set_live_memory_shared(true);
     let mut options = TestOptions::default();
     let mut path = None;
     let mut remaining = arguments.iter();

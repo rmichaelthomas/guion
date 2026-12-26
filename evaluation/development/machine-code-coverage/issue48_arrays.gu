@@ -109,6 +109,53 @@ fn kernel_on_an_array_read_from_a_local_record_field(a: Array[f64]) -> Float64:
     set b = array_mul_scalar(b, 2.0)
     return array_sum(b) + array_sum(r.a)
 
+# The cases known issue 48 listed as left to the interpreter on 2026-12-25: an array read out of
+# a list or record that may let go of it before the update (no machine code), and an array read
+# out of a temporary list (machine code).
+fn make_rows() -> List[Array[f64]]:
+    return [array_f64([1.0, 2.0]), array_f64([3.0])]
+
+fn kernel_on_an_array_read_from_a_list_stored_twice(a: Array[f64]) -> Float64:
+    var rows: List[Array[f64]] = [a]
+    var b = rows[0]
+    set rows = [array_f64([9.0])]
+    set b = array_neg(b)
+    return array_sum(b) + array_sum(rows[0])
+
+fn kernel_on_an_array_read_from_a_list_stored_in_a_loop(a: Array[f64], n: Int) -> Float64:
+    var rows: List[Array[f64]] = [a]
+    var total = 0.0
+    var i = 0
+    while i < n:
+        var b = rows[0]
+        set rows = [array_add_scalar(a, 1.0)]
+        set b = array_neg(b)
+        set total = total + array_sum(b) + array_sum(rows[0])
+        set i = i + 1
+    return total
+
+fn kernel_on_an_array_read_from_a_list_updated_with_list_set(a: Array[f64]) -> Float64:
+    var rows: List[Array[f64]] = [a, a]
+    var b = rows[0]
+    set rows = list_set(rows, 0, array_f64([9.0]))
+    set b = array_neg(b)
+    return array_sum(b) + array_sum(rows[0]) + array_sum(rows[1])
+
+fn kernel_on_an_array_read_from_a_record_stored_twice(a: Array[f64]) -> Float64:
+    var r = Box(array_add_scalar(a, 1.0), 2)
+    var b = r.a
+    set r = Box(array_f64([5.0]), 3)
+    set b = array_mul_scalar(b, 2.0)
+    return array_sum(b) + array_sum(r.a)
+
+fn kernel_on_a_temporary_read_from_a_call() -> Float64:
+    return array_sum(array_neg(make_rows()[0]))
+
+fn array_set_on_a_temporary_read_from_a_call() -> Float64:
+    var b = make_rows()[0]
+    set b = array_set(b, 0, 7.0)
+    return array_sum(b)
+
 fn main() -> Unit:
     let a = array_f64([1.0, 2.0, 3.0, 4.0])
     print(array_sum(builds_add_scalar(a)))
@@ -122,3 +169,9 @@ fn main() -> Unit:
     print(makes_a_closure_that_captures_an_array(a))
     print(kernel_on_an_array_read_from_a_list_item([a]))
     print(kernel_on_an_array_read_from_a_local_record_field(a))
+    print(kernel_on_an_array_read_from_a_list_stored_twice(a))
+    print(kernel_on_an_array_read_from_a_list_stored_in_a_loop(a, 3))
+    print(kernel_on_an_array_read_from_a_list_updated_with_list_set(a))
+    print(kernel_on_an_array_read_from_a_record_stored_twice(a))
+    print(kernel_on_a_temporary_read_from_a_call())
+    print(array_set_on_a_temporary_read_from_a_call())
