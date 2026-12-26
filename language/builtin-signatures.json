@@ -3610,6 +3610,24 @@
       "operation": "UnicodeIsNormalized"
     },
     {
+      "name": "native_unicode_bidi_levels",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[List[Int], Record[StdError]]",
+      "operation": "UnicodeBidiLevels"
+    },
+    {
+      "name": "native_unicode_bidi_reorder",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "UnicodeBidiReorder"
+    },
+    {
       "name": "native_unicode_segments",
       "parameters": [
         "Text",
@@ -5753,6 +5771,14 @@
       "operation": "XmlNext"
     },
     {
+      "name": "native_xml_next_event",
+      "parameters": [
+        "XmlReader"
+      ],
+      "result": "Result[Record[XmlEvent], Record[StdError]]",
+      "operation": "XmlNextEvent"
+    },
+    {
       "name": "native_xml_feed",
       "parameters": [
         "XmlReader",
@@ -6106,6 +6132,127 @@
       "operation": "HtmlParse"
     },
     {
+      "name": "native_xlsx_sheet",
+      "parameters": [
+        "Bytes",
+        "List[Int]",
+        "List[Int]",
+        "List[Text]",
+        "Int"
+      ],
+      "result": "Result[Record[XlsxCells], Record[StdError]]",
+      "operation": "XlsxSheet"
+    },
+    {
+      "name": "native_arrow_text",
+      "parameters": [
+        "List[Text]",
+        "Array[i64]",
+        "Array[bool]",
+        "Int"
+      ],
+      "result": "Result[List[Bytes], Record[StdError]]",
+      "operation": "ArrowText"
+    },
+    {
+      "name": "native_html_table",
+      "parameters": [
+        "List[Text]",
+        "List[Text]",
+        "List[Int]",
+        "List[Int]",
+        "List[Int]",
+        "List[Int]",
+        "List[Int]",
+        "List[Text]",
+        "List[Text]",
+        "Int",
+        "Bool",
+        "List[Int]",
+        "Int",
+        "List[Int]",
+        "Bool",
+        "Int"
+      ],
+      "result": "Result[Record[HtmlTableCells], Record[StdError]]",
+      "operation": "HtmlTable"
+    },
+    {
+      "name": "native_packed_text",
+      "parameters": [
+        "Int",
+        "Array[u8]",
+        "Array[i64]",
+        "Array[i64]",
+        "List[Text]",
+        "List[Int]",
+        "Int"
+      ],
+      "result": "Result[Record[PackedTexts], Record[StdError]]",
+      "operation": "PackedText"
+    },
+    {
+      "name": "native_xml_rows",
+      "parameters": [
+        "XmlDocument",
+        "List[Int]",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Int"
+      ],
+      "result": "Result[Record[XmlRows], Record[StdError]]",
+      "operation": "XmlRows"
+    },
+    {
+      "name": "native_xlsx_shared_strings",
+      "parameters": [
+        "Bytes",
+        "List[Int]"
+      ],
+      "result": "Result[List[Text], Record[StdError]]",
+      "operation": "XlsxSharedStrings"
+    },
+    {
+      "name": "native_arrow_column",
+      "parameters": [
+        "List[Bytes]",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Record[ColumnParts]",
+      "operation": "ArrowColumn"
+    },
+    {
+      "name": "native_running_extreme",
+      "parameters": [
+        "Array[f64]",
+        "Array[bool]",
+        "Bool"
+      ],
+      "result": "Array[f64]",
+      "operation": "RunningExtreme"
+    },
+    {
+      "name": "native_round_even",
+      "parameters": [
+        "Array[f64]",
+        "Float64",
+        "Bool"
+      ],
+      "result": "Array[f64]",
+      "operation": "RoundEven"
+    },
+    {
+      "name": "native_moments",
+      "parameters": [
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "Moments"
+    },
+    {
       "name": "native_runtime_limit",
       "parameters": [
         "Text"
@@ -6410,6 +6557,158 @@
       ],
       "result": "Result[Record[TextMapping], Record[StdError]]",
       "operation": "PickleTextsRange"
+    },
+    {
+      "name": "native_html_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Bool",
+        "List[Int]"
+      ],
+      "result": "Result[Record[HtmlDocument], Record[StdError]]",
+      "operation": "HtmlRead"
+    },
+    {
+      "name": "native_html_inner_text",
+      "parameters": [
+        "Text",
+        "Text",
+        "Bool",
+        "Bool",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "HtmlInnerText"
+    },
+    {
+      "name": "native_html_sanitize",
+      "parameters": [
+        "Text",
+        "List[Text]",
+        "List[Text]",
+        "List[Text]",
+        "Bool",
+        "Bool",
+        "Bool"
+      ],
+      "result": "Result[Record[HtmlSanitized], Record[StdError]]",
+      "operation": "HtmlSanitize"
+    },
+    {
+      "name": "native_html_decode",
+      "parameters": [
+        "Text",
+        "Bool"
+      ],
+      "result": "Text",
+      "operation": "HtmlDecode"
+    },
+    {
+      "name": "native_html_encode",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Text",
+      "operation": "HtmlEncode"
+    },
+    {
+      "name": "native_pdf_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "Int",
+        "Int",
+        "List[Int]"
+      ],
+      "result": "Result[Record[PdfContent], Record[StdError]]",
+      "operation": "PdfRead"
+    },
+    {
+      "name": "native_document_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "List[Int]"
+      ],
+      "result": "Result[Record[Document], Record[StdError]]",
+      "operation": "DocumentRead"
+    },
+    {
+      "name": "native_rtf_text",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Record[RtfText]",
+      "operation": "RtfText"
+    },
+    {
+      "name": "native_image_probe",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Record[ImageInfo], Record[StdError]]",
+      "operation": "ImageProbe"
+    },
+    {
+      "name": "native_image_read",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[List[Record[ImageFrame]], Record[StdError]]",
+      "operation": "ImageRead"
+    },
+    {
+      "name": "native_image_metadata",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Record[ImageMetadata], Record[StdError]]",
+      "operation": "ImageMetadata"
+    },
+    {
+      "name": "native_image_encode",
+      "parameters": [
+        "List[Record[ImageFrame]]",
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "ImageEncode"
+    },
+    {
+      "name": "native_image_transform",
+      "parameters": [
+        "Record[Image]",
+        "Text",
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Result[Record[Image], Record[StdError]]",
+      "operation": "ImageTransform"
+    },
+    {
+      "name": "native_workbook_read",
+      "parameters": [
+        "Bytes",
+        "List[Int]"
+      ],
+      "result": "Result[Record[Workbook], Record[StdError]]",
+      "operation": "WorkbookRead"
+    },
+    {
+      "name": "native_workbook_write",
+      "parameters": [
+        "Record[Workbook]",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "WorkbookWrite"
     }
   ]
 }

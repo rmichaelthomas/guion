@@ -23,6 +23,57 @@ mod tables {
 
 pub use tables::{LABELS, NAMES};
 
+/// The CJK indexes, by pointer (zero where a pointer has no code point). Each is stored compressed,
+/// as differences with their bytes gathered by position, and read on first use.
+mod cjk {
+    use std::sync::OnceLock;
+
+    /// Undoes the packing for a table of `N`-byte code points.
+    #[inline(never)]
+    fn unpack(frame: &[u8], width: usize) -> Vec<u32> {
+        let planes = guion_zstd::unpack(frame);
+        let length = planes.len() / width;
+        let mut code = 0u32;
+        (0..length)
+            .map(|at| {
+                let mut bytes = [0u8; 4];
+                for (plane, byte) in bytes.iter_mut().enumerate().take(width) {
+                    *byte = planes[plane * length + at];
+                }
+                code = code.wrapping_add(u32::from_le_bytes(bytes));
+                if width == 2 {
+                    code &= 0xFFFF;
+                }
+                code
+            })
+            .collect()
+    }
+
+    macro_rules! narrow {
+        ($name:ident, $file:literal) => {
+            pub fn $name() -> &'static [u16] {
+                static TABLE: OnceLock<Vec<u16>> = OnceLock::new();
+                TABLE.get_or_init(|| {
+                    unpack(include_bytes!($file), 2)
+                        .into_iter()
+                        .map(|code| code as u16)
+                        .collect()
+                })
+            }
+        };
+    }
+
+    narrow!(jis0208, "generated/jis0208.zst");
+    narrow!(jis0212, "generated/jis0212.zst");
+    narrow!(euc_kr, "generated/euc_kr.zst");
+    narrow!(gb18030, "generated/gb18030.zst");
+
+    pub fn big5() -> &'static [u32] {
+        static TABLE: OnceLock<Vec<u32>> = OnceLock::new();
+        TABLE.get_or_init(|| unpack(include_bytes!("generated/big5.zst"), 4))
+    }
+}
+
 /// One encoding of the standard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -582,7 +633,7 @@ impl Decoder {
             } else {
                 None
             };
-            let code = pointer.and_then(|p| lookup_u16(&tables::GB18030, p));
+            let code = pointer.and_then(|p| lookup_u16(cjk::gb18030(), p));
             if let Some(code) = code {
                 return Step::Emit(code);
             }
@@ -629,7 +680,7 @@ impl Decoder {
                 _ => {}
             }
             let code = pointer.and_then(|p| {
-                let value = *tables::BIG5.get(p as usize)?;
+                let value = *cjk::big5().get(p as usize)?;
                 (value != 0).then_some(value)
             });
             if let Some(code) = code {
@@ -675,9 +726,9 @@ impl Decoder {
             if (0xA1..=0xFE).contains(&lead) && (0xA1..=0xFE).contains(&b) {
                 let pointer = (lead - 0xA1) * 94 + b as u32 - 0xA1;
                 code = if self.jis0212 {
-                    lookup_u16(&tables::JIS0212, pointer)
+                    lookup_u16(cjk::jis0212(), pointer)
                 } else {
-                    lookup_u16(&tables::JIS0208, pointer)
+                    lookup_u16(cjk::jis0208(), pointer)
                 };
             }
             self.jis0212 = false;
@@ -783,7 +834,7 @@ impl Decoder {
                     self.iso_state = IsoState::LeadByte;
                     let pointer = (self.lead as u32 - 0x21) * 94 + b as u32 - 0x21;
                     self.lead = 0;
-                    match lookup_u16(&tables::JIS0208, pointer) {
+                    match lookup_u16(cjk::jis0208(), pointer) {
                         Some(code) => Step::Emit(code),
                         None => Step::Error,
                     }
@@ -865,7 +916,7 @@ impl Decoder {
                     return Step::Emit(0xE000 - 8836 + pointer);
                 }
             }
-            if let Some(code) = pointer.and_then(|p| lookup_u16(&tables::JIS0208, p)) {
+            if let Some(code) = pointer.and_then(|p| lookup_u16(cjk::jis0208(), p)) {
                 return Step::Emit(code);
             }
             if is_ascii(b) {
@@ -903,7 +954,7 @@ impl Decoder {
             } else {
                 None
             };
-            if let Some(code) = pointer.and_then(|p| lookup_u16(&tables::EUC_KR, p)) {
+            if let Some(code) = pointer.and_then(|p| lookup_u16(cjk::euc_kr(), p)) {
                 return Step::Emit(code);
             }
             if is_ascii(b) {

@@ -7,6 +7,7 @@ use crate::classes::{
     symmetric_difference, union, PropertyError, Query, Ranges, ASCII_DIGIT, ASCII_SPACE,
     ASCII_WORD,
 };
+use guion_sort::ColdSort as _;
 use std::collections::HashMap;
 
 /// The nesting depth patterns may reach.
@@ -157,8 +158,8 @@ impl ParseError {
                 multi.push((sl, sc, el, ec));
             }
         }
-        spans.sort();
-        multi.sort();
+        spans.cold_sort();
+        multi.cold_sort();
         let mut line_count = pattern.lines().count();
         if pattern.ends_with('\n') {
             line_count += 1;

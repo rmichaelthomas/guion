@@ -63,7 +63,7 @@ macro_rules! forward_scan {
                 any |= u8::from($hit(byte));
             }
             if any != 0 {
-                return head.iter().position(|&byte| $hit(byte));
+                return short_first(head, 0, $word, $hit);
             }
             base = 16;
         }
@@ -74,18 +74,7 @@ macro_rules! forward_scan {
                 any |= u8::from($hit(byte));
             }
             if any != 0 {
-                for (quarter, sixteen) in block.as_chunks::<16>().0.iter().enumerate() {
-                    let mut hits = 0u8;
-                    for &byte in sixteen {
-                        hits |= u8::from($hit(byte));
-                    }
-                    if hits != 0 {
-                        return sixteen
-                            .iter()
-                            .position(|&byte| $hit(byte))
-                            .map(|offset| base + index * BLOCK + quarter * 16 + offset);
-                    }
-                }
+                return short_first(block, base + index * BLOCK, $word, $hit);
             }
         }
         short_first(remainder, base + blocks.len() * BLOCK, $word, $hit)

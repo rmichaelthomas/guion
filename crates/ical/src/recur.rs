@@ -3,6 +3,7 @@
 
 use crate::scan::{atoi, strtol};
 use crate::time::{days_in_month, parse_time, IcalTime};
+use guion_sort::ColdSort as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frequency {
@@ -456,7 +457,7 @@ fn month_days(recur: &Recur, year: i64, month: i64, by_day_in_month: bool) -> Ve
             }
         }
     }
-    days.sort_unstable();
+    days.cold_sort_unstable();
     days.dedup();
     days
 }
@@ -574,7 +575,7 @@ fn period_dates(
             }
         }
     }
-    dates.sort_unstable();
+    dates.cold_sort_unstable();
     dates.dedup();
     if !recur.by[BY_SET_POS].is_empty() {
         let all = dates.clone();
@@ -589,7 +590,7 @@ fn period_dates(
                 chosen.push(*date);
             }
         }
-        chosen.sort_unstable();
+        chosen.cold_sort_unstable();
         chosen.dedup();
         dates = chosen;
     }

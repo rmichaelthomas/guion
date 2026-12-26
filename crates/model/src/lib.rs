@@ -127,12 +127,13 @@ mod tests {
     use super::Shared;
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
-        CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
-        ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function, Instruction,
-        JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction,
-        ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
-        XmlFunction, XzFunction, ZstdFunction,
+        CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, DocumentFunction,
+        ExternalFunction, ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function,
+        HtmlFunction, Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
+        ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
+        TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
     };
+    use guion_sort::ColdSort as _;
 
     #[test]
     fn record_field_labels_require_format_106_and_round_trip() {
@@ -1901,6 +1902,28 @@ mod tests {
     }
 
     #[test]
+    fn the_html_operations_are_gated_on_format_118() {
+        for function in HtmlFunction::ALL {
+            assert_eq!(
+                HtmlFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert_gated(Op::Html(function), 118);
+        }
+    }
+
+    #[test]
+    fn the_document_operations_are_gated_on_format_118() {
+        for function in DocumentFunction::ALL {
+            assert_eq!(
+                DocumentFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert_gated(Op::Document(function), 118);
+        }
+    }
+
+    #[test]
     fn the_xml_and_charset_operations_are_gated_on_format_105() {
         for code in 0..=u8::MAX {
             if let Some(function) = XmlFunction::from_code(code) {
@@ -1908,7 +1931,13 @@ mod tests {
                     XmlFunction::from_op_name(function.op_name()),
                     Some(function)
                 );
-                assert_gated(Op::Xml(function), 105);
+                assert_gated(
+                    Op::Xml(function),
+                    match function {
+                        XmlFunction::NextEvent => 118,
+                        _ => 105,
+                    },
+                );
             }
             if let Some(function) = CharsetFunction::from_code(code) {
                 assert_eq!(
@@ -1952,6 +1981,8 @@ mod tests {
         assert_gated(Op::UnicodeCaselessEq, 103);
         assert_gated(Op::UnicodeVersion, 103);
         assert_gated(Op::UnicodeLocales, 103);
+        assert_gated(Op::UnicodeBidiLevels, super::BIDI_FIRST_FORMAT);
+        assert_gated(Op::UnicodeBidiReorder, super::BIDI_FIRST_FORMAT);
     }
 
     #[test]
@@ -2204,11 +2235,34 @@ mod tests {
     #[test]
     fn int_keys_order_as_numbers() {
         let mut keys = vec!["10", "-2", "9", "0", "-10", "100000000000000000000", "-9"];
-        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+        keys.cold_sort_unstable_by(|left, right| int_text_order(left, right));
         assert_eq!(
             keys,
             ["-10", "-9", "-2", "0", "9", "10", "100000000000000000000"]
         );
+    }
+
+    #[test]
+    fn workbook_scans_are_gated_on_format_118() {
+        for function in [
+            FramesFunction::XlsxSheet,
+            FramesFunction::XlsxSharedStrings,
+            FramesFunction::Moments,
+            FramesFunction::RoundEven,
+            FramesFunction::RunningExtreme,
+            FramesFunction::ArrowColumn,
+            FramesFunction::XmlRows,
+            FramesFunction::HtmlTable,
+            FramesFunction::ArrowText,
+            FramesFunction::PackedText,
+        ] {
+            assert_gated(Op::Frames(function), 118);
+            assert_eq!(FramesFunction::from_code(function.code()), Some(function));
+            assert_eq!(
+                FramesFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+        }
     }
 
     #[test]
@@ -2707,6 +2761,7 @@ mod tests {
 
 mod array;
 mod show;
+use guion_sort::ColdSort as _;
 pub use show::{inspect_value, FormatOperand, FormatSpec};
 pub use show::{FORMAT_DECIMALS_LIMIT, FORMAT_WIDTH_LIMIT};
 mod shared;
@@ -3771,13 +3826,23 @@ struct TextHeader {
     /// Capacity in bytes; the top bit marks text that appends may extend in place.
     capacity: usize,
     /// The number of Unicode scalars once counted, or `SCALARS_UNKNOWN`. Any thread that
-    /// counts stores the same number, so relaxed loads and stores suffice.
-    scalars: std::sync::atomic::AtomicUsize,
+    /// counts stores the same number, so relaxed loads and stores suffice. A count too large
+    /// for the field is never stored. It shares a word with `hash`, so that the header is four
+    /// words.
+    scalars: std::sync::atomic::AtomicU32,
+    /// `TextMap::hash_key` of the bytes once computed, or `HASH_UNKNOWN`, cleared when an
+    /// append changes them.
+    hash: std::sync::atomic::AtomicU32,
 }
 
 const TEXT_HEADER_BYTES: usize = std::mem::size_of::<TextHeader>();
 const TEXT_GROWABLE: usize = 1 << (usize::BITS - 1);
-const SCALARS_UNKNOWN: usize = usize::MAX;
+const SCALARS_UNKNOWN: u32 = u32::MAX;
+const HASH_UNKNOWN: u32 = 0;
+/// Every text pays for a longer header. With a fifth word, replacing a million 19-byte texts took
+/// a third longer. (A build with debug assertions also records the owning thread.)
+#[cfg(not(debug_assertions))]
+const _: () = assert!(TEXT_HEADER_BYTES <= 4 * std::mem::size_of::<u64>());
 
 // SAFETY: the bytes are mutated only through `&mut SharedText` while the count is one, and the
 // count follows the rules in the `shared` module.
@@ -3809,7 +3874,8 @@ impl SharedText {
                 count: HybridCount::new(),
                 len: text.len(),
                 capacity: capacity | if growable { TEXT_GROWABLE } else { 0 },
-                scalars: std::sync::atomic::AtomicUsize::new(SCALARS_UNKNOWN),
+                scalars: std::sync::atomic::AtomicU32::new(SCALARS_UNKNOWN),
+                hash: std::sync::atomic::AtomicU32::new(HASH_UNKNOWN),
             });
             std::ptr::copy_nonoverlapping(text.as_ptr(), raw.add(TEXT_HEADER_BYTES), text.len());
         }
@@ -3822,6 +3888,10 @@ impl SharedText {
         unsafe { self.0.as_ref() }
     }
 
+    /// The capacity from which a growing text asks how much it may reserve
+    /// (`try_append_sparing`).
+    pub const SPARING_GROWTH_BYTES: usize = 1024 * 1024;
+
     /// `left` followed by `right` in one allocation of at least `min_capacity` bytes. Growable
     /// text is extended in place by later appends while it is held in only one place.
     pub fn concat(left: &str, right: &str, min_capacity: usize, growable: bool) -> Self {
@@ -3830,7 +3900,7 @@ impl SharedText {
             .checked_add(right.len())
             .expect("text length fits in memory");
         let mut text = Self::with_capacity(left, len.max(min_capacity), true);
-        let appended = Self::try_append(&mut text, right);
+        let appended = Self::try_append_fitting(&mut text, right);
         debug_assert!(
             appended,
             "a fresh text has room for the bytes it was sized for"
@@ -3850,13 +3920,34 @@ impl SharedText {
             .scalars
             .load(std::sync::atomic::Ordering::Relaxed);
         if scalars != SCALARS_UNKNOWN {
-            return scalars;
+            return scalars as usize;
         }
         let scalars = self.chars().count();
-        self.header()
-            .scalars
-            .store(scalars, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(stored) = u32::try_from(scalars) {
+            self.header()
+                .scalars
+                .store(stored, std::sync::atomic::Ordering::Relaxed);
+        }
         scalars
+    }
+
+    /// `TextMap::hash_key` of this text, computed once and remembered, as Python remembers a
+    /// string's hash. A text whose hash is `HASH_UNKNOWN` is hashed each time.
+    #[inline]
+    pub fn key_hash(&self) -> u64 {
+        let cached = self
+            .header()
+            .hash
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if cached != HASH_UNKNOWN {
+            return u64::from(cached);
+        }
+        // `hash_key` is 32 bits wide, so nothing is lost.
+        let hash = TextMap::hash_key(self);
+        self.header()
+            .hash
+            .store(hash as u32, std::sync::atomic::Ordering::Relaxed);
+        hash
     }
 
     pub fn ptr_eq(left: &Self, right: &Self) -> bool {
@@ -3865,6 +3956,31 @@ impl SharedText {
 
     pub fn strong_count(text: &Self) -> usize {
         text.header().count.get()
+    }
+
+    pub fn as_str(&self) -> &str {
+        self
+    }
+
+    /// The text of `bytes` when every byte is ASCII, which is checked a word at a time and is
+    /// what most lines of most files are. `None` leaves the general check to the caller.
+    #[inline]
+    pub fn from_ascii(bytes: &[u8]) -> Option<Self> {
+        if !bytes.is_ascii() {
+            return None;
+        }
+        // SAFETY: ASCII bytes are UTF-8.
+        let text = unsafe { std::str::from_utf8_unchecked(bytes) };
+        let made = Self::from(text);
+        // A length the count cannot hold stays unknown and is counted when it is asked for.
+        if let Ok(scalars) = u32::try_from(bytes.len()) {
+            if scalars != SCALARS_UNKNOWN {
+                made.header()
+                    .scalars
+                    .store(scalars, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        Some(made)
     }
 
     /// Takes over text that another thread made, still held in one place, as this thread's own.
@@ -3884,6 +4000,60 @@ impl SharedText {
     /// Append `more` in place when the text is growable and no other value shares it,
     /// doubling the capacity when it runs out. Returns whether it appended.
     pub fn try_append(text: &mut Self, more: &str) -> bool {
+        Self::append_growing(text, more, None)
+    }
+
+    /// `try_append`, where a text of `SPARING_GROWTH_BYTES` or more that must grow asks `spare`
+    /// how many bytes beyond what it needs it may reserve, and takes no more than that: near
+    /// a memory limit it grows by less than doubling.
+    pub fn try_append_sparing(text: &mut Self, more: &str, spare: &dyn Fn() -> usize) -> bool {
+        Self::append_growing(text, more, Some(spare))
+    }
+
+    /// `try_append`, only where the room the text already has holds `more`: nothing grows.
+    pub fn try_append_fitting(text: &mut Self, more: &str) -> bool {
+        let header = text.header();
+        if header.capacity & TEXT_GROWABLE == 0 || !header.count.claim_unique() {
+            return false;
+        }
+        let len = header.len;
+        let needed = len
+            .checked_add(more.len())
+            .expect("text length fits in memory");
+        if needed > header.capacity & !TEXT_GROWABLE {
+            return false;
+        }
+        // SAFETY: the count is one and `text` is borrowed mutably, and the capacity covers
+        // the bytes.
+        unsafe { Self::write_appended(text, len, needed, more) };
+        true
+    }
+
+    /// Writes `more` after the `len` bytes of a text whose capacity holds `needed`, and
+    /// brings its length, hash and count of characters up to date.
+    ///
+    /// # Safety
+    /// The text is held only by `text`, and its capacity is at least `needed`, which is `len`
+    /// plus the length of `more`.
+    #[inline(always)]
+    unsafe fn write_appended(text: &mut Self, len: usize, needed: usize, more: &str) {
+        // SAFETY: nothing else reads the bytes being written, and the capacity covers them.
+        unsafe {
+            let bytes = text.0.as_ptr().cast::<u8>().add(TEXT_HEADER_BYTES);
+            std::ptr::copy_nonoverlapping(more.as_ptr(), bytes.add(len), more.len());
+            (*text.0.as_ptr()).len = needed;
+            *(*text.0.as_ptr()).hash.get_mut() = HASH_UNKNOWN;
+            let scalars = (*text.0.as_ptr()).scalars.get_mut();
+            if *scalars != SCALARS_UNKNOWN {
+                *scalars = u32::try_from(more.chars().count())
+                    .ok()
+                    .and_then(|more| scalars.checked_add(more))
+                    .unwrap_or(SCALARS_UNKNOWN);
+            }
+        }
+    }
+
+    fn append_growing(text: &mut Self, more: &str, spare: Option<&dyn Fn() -> usize>) -> bool {
         let header = text.header();
         if header.capacity & TEXT_GROWABLE == 0 || !header.count.claim_unique() {
             return false;
@@ -3894,7 +4064,10 @@ impl SharedText {
             .checked_add(more.len())
             .expect("text length fits in memory");
         if needed > capacity {
-            let grown = needed.max(capacity.saturating_mul(2));
+            let mut grown = needed.max(capacity.saturating_mul(2));
+            if let Some(spare) = spare.filter(|_| grown >= Self::SPARING_GROWTH_BYTES) {
+                grown = grown.min(needed.saturating_add(spare()));
+            }
             let new_layout = Self::layout(grown);
             // SAFETY: the allocation was made with `layout(capacity)`, and no other value
             // shares it, so moving it cannot leave a dangling pointer.
@@ -3912,17 +4085,9 @@ impl SharedText {
             // SAFETY: the count is one and `text` is borrowed mutably.
             unsafe { (*text.0.as_ptr()).capacity = grown | TEXT_GROWABLE };
         }
-        // SAFETY: the count is one and `text` is borrowed mutably, so nothing reads the bytes
-        // being written, and the capacity covers them.
-        unsafe {
-            let bytes = text.0.as_ptr().cast::<u8>().add(TEXT_HEADER_BYTES);
-            std::ptr::copy_nonoverlapping(more.as_ptr(), bytes.add(len), more.len());
-            (*text.0.as_ptr()).len = needed;
-            let scalars = (*text.0.as_ptr()).scalars.get_mut();
-            if *scalars != SCALARS_UNKNOWN {
-                *scalars += more.chars().count();
-            }
-        }
+        // SAFETY: the count is one and `text` is borrowed mutably, and the capacity covers
+        // the bytes.
+        unsafe { Self::write_appended(text, len, needed, more) };
         true
     }
 
@@ -3983,6 +4148,11 @@ impl ShareAcrossThreads for RecordName {
     }
 }
 
+/// A handle holds no counted value: its kind's text is never counted.
+impl ShareAcrossThreads for NativeResourceValue {
+    fn share_across_threads(&self) {}
+}
+
 impl ShareAcrossThreads for SharedJson {
     fn share_across_threads(&self) {
         match self {
@@ -3994,9 +4164,10 @@ impl ShareAcrossThreads for SharedJson {
     }
 }
 
-impl ShareAcrossThreads for guion_json::Members<String, Shared<SharedJson>> {
+impl ShareAcrossThreads for JsonMembers {
     fn share_across_threads(&self) {
-        for value in self.values() {
+        for (key, value) in self.iter() {
+            key.share_across_threads();
             value.share_across_threads();
         }
     }
@@ -4055,11 +4226,11 @@ impl ShareAcrossThreads for Value {
             | Value::JsonError(_)
             | Value::FileError(_)
             | Value::HttpError(_)
-            | Value::NativeResource(_)
             | Value::Function(_)
             | Value::Task(_)
             | Value::Channel(_)
             | Value::Unit => {}
+            Value::NativeResource(resource) => resource.share_across_threads(),
         }
     }
 }
@@ -4191,8 +4362,12 @@ pub enum SharedJson {
     Number(guion_json::Number),
     String(SharedText),
     Array(Shared<Vec<Shared<SharedJson>>>),
-    Object(Shared<guion_json::Members<String, Shared<SharedJson>>>),
+    Object(Shared<JsonMembers>),
 }
+
+/// The members of a shared JSON object. A key is shared text, so the keys that every object of
+/// a stream repeats can be one text each.
+pub type JsonMembers = guion_json::Members<SharedText, Shared<SharedJson>>;
 
 /// A [`SharedJson`] written with each object's members in the order they were inserted in.
 pub struct SharedJsonInOrder<'a>(pub &'a SharedJson);
@@ -4258,7 +4433,8 @@ pub struct SharedJsonBuilder;
 impl guion_json::Builder for SharedJsonBuilder {
     type Value = SharedJson;
     type Array = Vec<Shared<SharedJson>>;
-    type Object = guion_json::Members<String, Shared<SharedJson>>;
+    type Object = JsonMembers;
+    type Key = SharedText;
 
     fn null(&mut self) -> SharedJson {
         SharedJson::Null
@@ -4296,8 +4472,26 @@ impl guion_json::Builder for SharedJsonBuilder {
         object.contains_key(key)
     }
 
-    fn insert(&mut self, object: &mut Self::Object, key: String, value: SharedJson) {
+    fn key(&mut self, text: &str) -> SharedText {
+        SharedText::from(text)
+    }
+
+    fn insert(&mut self, object: &mut Self::Object, key: SharedText, value: SharedJson) {
         object.insert(key, Shared::new(value));
+    }
+
+    fn vacancy(&self, object: &Self::Object, key: &str) -> Option<usize> {
+        object.vacancy(key)
+    }
+
+    fn insert_new(
+        &mut self,
+        object: &mut Self::Object,
+        place: usize,
+        key: SharedText,
+        value: SharedJson,
+    ) {
+        object.insert_vacant(place, key, Shared::new(value));
     }
 
     fn finish_object(&mut self, object: Self::Object) -> SharedJson {
@@ -4318,7 +4512,7 @@ impl SharedJson {
             guion_json::Value::Object(values) => Self::Object(Shared::new(
                 values
                     .into_iter_in_order()
-                    .map(|(key, value)| (key, Self::from_value(value)))
+                    .map(|(key, value)| (SharedText::from(key), Self::from_value(value)))
                     .collect(),
             )),
         })
@@ -4337,7 +4531,7 @@ impl SharedJson {
                 values
                     .iter_in_order()
                     .into_iter()
-                    .map(|(key, value)| (key.clone(), value.to_value()))
+                    .map(|(key, value)| (key.to_string(), value.to_value()))
                     .collect(),
             ),
         }
@@ -4357,16 +4551,14 @@ impl SharedJson {
         }
     }
 
-    pub fn as_object(&self) -> Option<&guion_json::Members<String, Shared<SharedJson>>> {
+    pub fn as_object(&self) -> Option<&JsonMembers> {
         match self {
             Self::Object(values) => Some(values),
             _ => None,
         }
     }
 
-    pub fn as_object_mut(
-        &mut self,
-    ) -> Option<&mut guion_json::Members<String, Shared<SharedJson>>> {
+    pub fn as_object_mut(&mut self) -> Option<&mut JsonMembers> {
         match self {
             Self::Object(values) => Some(Shared::make_mut(values)),
             _ => None,
@@ -4592,13 +4784,14 @@ impl TextMap {
     }
 
     /// The hash of a key, valid for every map in this process. SipHash with a random key, as
-    /// in Python, so that input data cannot be crafted to collide.
+    /// in Python, so that input data cannot be crafted to collide. It is 32 bits wide, which a
+    /// text's header can remember beside its character count; a map compares keys that collide.
     #[inline]
     pub fn hash_key(key: &str) -> u64 {
         use std::hash::BuildHasher;
         static STATE: std::sync::OnceLock<std::collections::hash_map::RandomState> =
             std::sync::OnceLock::new();
-        STATE.get_or_init(Default::default).hash_one(key)
+        u64::from(STATE.get_or_init(Default::default).hash_one(key) as u32)
     }
 
     pub fn len(&self) -> usize {
@@ -4648,10 +4841,40 @@ impl TextMap {
         self.get(key).is_some()
     }
 
+    /// [`Self::get`] for a key that is a text value, which remembers its hash.
+    #[inline]
+    pub fn get_text(&self, key: &SharedText) -> Option<&Value> {
+        self.get_hashed(key.key_hash(), key)
+    }
+
+    /// Where the entry of `key` is, for [`Self::value_at_mut`]: good until the map next changes.
+    #[inline]
+    pub fn position_of_text(&self, key: &SharedText) -> Option<usize> {
+        self.entries.find(key.key_hash(), |entry| *entry.0 == **key)
+    }
+
+    /// The value of the entry [`Self::position_of_text`] found.
+    #[inline]
+    pub fn value_at_mut(&mut self, position: usize) -> &mut Value {
+        &mut self.entries.get_mut(position).1
+    }
+
+    /// [`Self::get_mut`] for a key that is a text value.
+    #[inline]
+    pub fn get_text_mut(&mut self, key: &SharedText) -> Option<&mut Value> {
+        self.get_mut_hashed(key.key_hash(), key)
+    }
+
+    /// [`Self::contains_key`] for a key that is a text value.
+    #[inline]
+    pub fn contains_text(&self, key: &SharedText) -> bool {
+        self.get_text(key).is_some()
+    }
+
     /// Keys are shared, so copying a map or adding a `Text` value as a key copies no key bytes.
     pub fn insert(&mut self, key: impl Into<SharedText>, value: Value) -> Option<Value> {
         let key = key.into();
-        let hash = Self::hash_key(&key);
+        let hash = key.key_hash();
         if let Some(existing) = self.get_mut_hashed(hash, &key) {
             return Some(std::mem::replace(existing, value));
         }
@@ -4669,7 +4892,7 @@ impl TextMap {
     /// Entries in key order.
     pub fn iter(&self) -> std::vec::IntoIter<(&SharedText, &Value)> {
         let mut entries: Vec<_> = self.iter_unordered().collect();
-        entries.sort_unstable_by_key(|entry| entry.0);
+        entries.cold_sort_unstable_by_key(|entry| entry.0);
         entries.into_iter()
     }
 
@@ -4727,7 +4950,7 @@ impl IntoIterator for TextMap {
     /// Entries in key order.
     fn into_iter(self) -> Self::IntoIter {
         let mut entries: Vec<_> = self.entries.into_iter().collect();
-        entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        entries.cold_sort_unstable_by(|left, right| left.0.cmp(&right.0));
         entries.into_iter()
     }
 }
@@ -4762,7 +4985,9 @@ pub enum Value {
     JsonError(Box<JsonErrorValue>),
     FileError(Box<FileErrorValue>),
     HttpError(Box<HttpErrorValue>),
-    NativeResource(Box<NativeResourceValue>),
+    /// Shared, so that a copy of a handle, which every operation on a resource makes, is a
+    /// count and not an allocation.
+    NativeResource(Shared<NativeResourceValue>),
     Function(usize),
     /// A background task of a `together:` block: its index in the instance's task table (format 76).
     Task(usize),
@@ -4893,7 +5118,8 @@ pub struct HttpErrorValue {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeResourceValue {
-    kind: String,
+    /// The kind's one text (see `kind_text`), so a copy of the handle does not copy the name.
+    kind: SharedText,
     owner: u64,
     id: u64,
 }
@@ -4901,10 +5127,25 @@ pub struct NativeResourceValue {
 impl NativeResourceValue {
     pub fn new(kind: impl Into<String>, owner: u64, id: u64) -> Self {
         Self {
-            kind: kind.into(),
+            kind: Self::kind_text(&kind.into()),
             owner,
             id,
         }
+    }
+
+    /// The one text of a kind's name. A program has a handful of kinds, each kept for the rest
+    /// of the process and never counted, so handles on any thread share it freely.
+    fn kind_text(kind: &str) -> SharedText {
+        static KINDS: std::sync::Mutex<Vec<SharedText>> = std::sync::Mutex::new(Vec::new());
+        let mut kinds = KINDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(known) = kinds.iter().find(|known| known.as_ref() as &str == kind) {
+            return SharedText::clone(known);
+        }
+        let made = SharedText::immortal(kind);
+        kinds.push(SharedText::clone(&made));
+        made
     }
     pub fn kind(&self) -> &str {
         &self.kind
@@ -4931,9 +5172,9 @@ pub fn set_items<'a>(name: &str, fields: &'a [Value]) -> Vec<&'a str> {
     };
     let mut keys: Vec<&str> = items.iter_unordered().map(|(key, _)| &**key).collect();
     if name == "Set[Int]" {
-        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+        keys.cold_sort_unstable_by(|left, right| int_text_order(left, right));
     } else {
-        keys.sort_unstable();
+        keys.cold_sort_unstable();
     }
     keys
 }
@@ -6671,6 +6912,30 @@ pub enum RegexFunction {
     AllSpansBytes,
 }
 
+/// How many operands a function of a family takes: the length of its `operand_types`, which
+/// builds the types anew, counted once for the whole family and looked up after that. Every
+/// instruction of the family asks for this each time it runs.
+macro_rules! operand_count {
+    ($function:expr) => {{
+        static COUNTS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let counts = COUNTS.get_or_init(|| {
+            let mut counts = vec![u8::MAX; Self::ALL.len()];
+            for function in Self::ALL {
+                let place = function as usize;
+                if counts.len() <= place {
+                    counts.resize(place + 1, u8::MAX);
+                }
+                counts[place] = function.operand_types().len().min(255) as u8;
+            }
+            counts
+        });
+        match counts.get($function as usize) {
+            Some(&count) if count != u8::MAX => usize::from(count),
+            _ => $function.operand_types().len(),
+        }
+    }};
+}
+
 impl RegexFunction {
     const ALL: [RegexFunction; 15] = [
         RegexFunction::IsMatch,
@@ -6755,7 +7020,7 @@ impl RegexFunction {
 
     /// Number of operands the function pops.
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     /// Whether the function is encoded in group 5 of tag 254 (artifact format 104).
@@ -6839,10 +7104,13 @@ pub enum XmlFunction {
     EscapeText,
     /// `(text)` -> `Text`.
     EscapeAttribute,
+    /// `(reader)` -> `Result[XmlEvent, StdError]`: the next event as the record `std:xml`
+    /// declares, its `kind` `"more"` when input is needed (format 118).
+    NextEvent,
 }
 
 impl XmlFunction {
-    const ALL: [XmlFunction; 33] = [
+    const ALL: [XmlFunction; 34] = [
         XmlFunction::Parse,
         XmlFunction::New,
         XmlFunction::Root,
@@ -6876,6 +7144,7 @@ impl XmlFunction {
         XmlFunction::WriterFinish,
         XmlFunction::EscapeText,
         XmlFunction::EscapeAttribute,
+        XmlFunction::NextEvent,
     ];
 
     pub fn code(self) -> u8 {
@@ -6924,6 +7193,7 @@ impl XmlFunction {
             XmlFunction::WriterFinish => "XmlWriterFinish",
             XmlFunction::EscapeText => "XmlEscapeText",
             XmlFunction::EscapeAttribute => "XmlEscapeAttribute",
+            XmlFunction::NextEvent => "XmlNextEvent",
         }
     }
 
@@ -6957,7 +7227,7 @@ impl XmlFunction {
             X::SetText | X::AppendText => vec![document, i, t],
             X::AppendElement | X::InsertElementBefore => vec![document, i, t.clone(), t.clone(), t],
             X::ReaderFile => vec![t, ints],
-            X::Next | X::ReaderSource | X::Skip => vec![reader],
+            X::Next | X::NextEvent | X::ReaderSource | X::Skip => vec![reader],
             X::Feed => vec![reader, b, Type::Bool],
             X::Writer => vec![],
             X::WriteDeclaration | X::WriteEnd | X::WriterFinish => vec![writer],
@@ -6968,7 +7238,7 @@ impl XmlFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     /// The type the function pushes.
@@ -6999,6 +7269,7 @@ impl XmlFunction {
             X::AppendElement | X::InsertElementBefore | X::AppendText => fallible(Type::Int),
             X::Render => Type::Bytes,
             X::Next => fallible(texts),
+            X::NextEvent => fallible(Type::Record("XmlEvent".into())),
             X::WriterFinish => fallible(Type::Bytes),
         }
     }
@@ -7065,7 +7336,7 @@ impl CharsetFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     pub fn result_type(self) -> Type {
@@ -7157,7 +7428,7 @@ impl ParquetFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     pub fn result_type(self) -> Type {
@@ -7407,6 +7678,54 @@ pub enum FramesFunction {
     /// is cut short, or is not a pickled array of texts, is an `Err` (`E_PICKLE_SHAPE`). The
     /// browser VM refuses it.
     PickleTextsRange,
+    /// `(data: Bytes, limits: List[Int], classes: List[Int], shared: List[Text], max_cells: Int)`
+    /// -> `Result[XlsxCells, StdError]` (format 118): the cells of one worksheet part of an
+    /// `.xlsx` workbook, read with `guion-xml`'s stream reader under the six XML limits, with the
+    /// number class of each cell style and the shared strings. Pure.
+    XlsxSheet,
+    /// `(data: Bytes, limits: List[Int])` -> `Result[List[Text], StdError]` (format 118): the
+    /// strings of an `.xlsx` shared-strings part, in order. Pure.
+    XlsxSharedStrings,
+    /// `(values: Array[f64])` -> `Array[f64]` (format 118): the mean, then the sums of the squares,
+    /// cubes and fourth powers of the deviations from it, then the smallest and largest value; all
+    /// zero for no values. The sums are added in the order `array_sum` adds. Pure.
+    Moments,
+    /// `(values: Array[f64], scale: Float64, up: Bool)` -> `Array[f64]` (format 118): numpy's `round`:
+    /// with `up` the halves-to-even of `value * scale` divided by `scale`, else that of
+    /// `value / scale` multiplied by it; a zero from a negative value keeps its sign. Pure.
+    RoundEven,
+    /// `(values: Array[f64], valid: Array[bool], largest: Bool)` -> `Array[f64]` (format 118): at each
+    /// valid row the largest (or smallest) valid value up to that row, a later tie taking the place of
+    /// an earlier one; 0 at a row that is not valid. Pure.
+    RunningExtreme,
+    /// `(bodies: List[Bytes], plan: Array[i64], kind: Int, limit: Int)` -> `ColumnParts` (format 118): one
+    /// column of an Arrow IPC file from the buffers of all its record batches. `plan` holds ten numbers
+    /// for each batch: the body, the rows, the nulls, the codec (-1 none, 0 LZ4, 1 Zstandard) and the
+    /// offset and length of the validity, value or offset, and data buffers. `kind` is 0 int64, 1
+    /// float64, 2 bool, 3 utf8, 4 large utf8; `limit` is the most one buffer may unpack to. `ok` is
+    /// false for anything wrong or over a limit. Pure.
+    ArrowColumn,
+    /// `(document: XmlDocument, nodes: List[Int], attrs_only: Bool, elems_only: Bool,
+    /// names_given: Bool, max_cells: Int)` -> `Result[XmlRows, StdError]` (format 118): the names and
+    /// cell texts of the row elements of a parsed document, as the frames package's `read_xml` lists
+    /// them; nodes that are not elements are passed over. More cells than `max_cells` is an `Err`.
+    /// Pure.
+    XmlRows,
+    /// `(tag, text, parent, first, next, attr_start, attr_count, attr_name, attr_value: the lists
+    /// of HtmlNodes, table: Int, displayed_only: Bool, header: List[Int], skiprows: Int,
+    /// skip_rows: List[Int], want_links: Bool, max_cells: Int)` -> `Result[HtmlTableCells, StdError]`
+    /// (format 118): the cells of one table of a parsed page as the frames package's `read_html`
+    /// reads them, or for `table` below 0 the page's `table` elements. Pure.
+    HtmlTable,
+    /// `(dictionary: List[Text], codes: Array[i64], valid: Array[bool], max_bytes: Int)` ->
+    /// `Result[List[Bytes], StdError]` (format 118): the offsets and bytes of a text column as an
+    /// Arrow file holds them. Pure.
+    ArrowText,
+    /// `(op: Int, data: Array[u8], offsets: Array[i64], picks: Array[i64], texts: List[Text],
+    /// ints: List[Int], max_bytes: Int)` -> `Result[PackedTexts, StdError]` (format 118): one
+    /// operation on a text column held as offsets and bytes, as the frames package keeps a column
+    /// of mostly distinct texts. Pure.
+    PackedText,
 }
 
 impl FramesFunction {
@@ -7420,6 +7739,8 @@ impl FramesFunction {
     pub const ORC_FIRST_FORMAT: u32 = 116;
     /// The first format of the HDF5 filter kernels (LZO and Blosc).
     pub const HDF_FIRST_FORMAT: u32 = 116;
+    /// The first format of the worksheet scan.
+    pub const XLSX_FIRST_FORMAT: u32 = 118;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7467,11 +7788,21 @@ impl FramesFunction {
             | FramesFunction::FileCreatePiece
             | FramesFunction::FileFinishPiece
             | FramesFunction::PickleTextsRange => Self::HDF_FIRST_FORMAT,
+            FramesFunction::XlsxSheet
+            | FramesFunction::XlsxSharedStrings
+            | FramesFunction::ArrowColumn
+            | FramesFunction::RunningExtreme
+            | FramesFunction::RoundEven
+            | FramesFunction::Moments
+            | FramesFunction::XmlRows
+            | FramesFunction::HtmlTable
+            | FramesFunction::ArrowText
+            | FramesFunction::PackedText => Self::XLSX_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 56] = [
+    pub const ALL: [FramesFunction; 66] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7528,6 +7859,16 @@ impl FramesFunction {
         FramesFunction::FileCreatePiece,
         FramesFunction::FileFinishPiece,
         FramesFunction::PickleTextsRange,
+        FramesFunction::XlsxSheet,
+        FramesFunction::XlsxSharedStrings,
+        FramesFunction::Moments,
+        FramesFunction::RoundEven,
+        FramesFunction::RunningExtreme,
+        FramesFunction::ArrowColumn,
+        FramesFunction::XmlRows,
+        FramesFunction::HtmlTable,
+        FramesFunction::ArrowText,
+        FramesFunction::PackedText,
     ];
 
     pub fn code(self) -> u8 {
@@ -7596,6 +7937,16 @@ impl FramesFunction {
             FramesFunction::FileCreatePiece => "FileCreatePiece",
             FramesFunction::FileFinishPiece => "FileFinishPiece",
             FramesFunction::PickleTextsRange => "PickleTextsRange",
+            FramesFunction::XlsxSheet => "XlsxSheet",
+            FramesFunction::XlsxSharedStrings => "XlsxSharedStrings",
+            FramesFunction::ArrowColumn => "ArrowColumn",
+            FramesFunction::XmlRows => "XmlRows",
+            FramesFunction::HtmlTable => "HtmlTable",
+            FramesFunction::ArrowText => "ArrowText",
+            FramesFunction::PackedText => "PackedText",
+            FramesFunction::RunningExtreme => "RunningExtreme",
+            FramesFunction::RoundEven => "RoundEven",
+            FramesFunction::Moments => "Moments",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7656,6 +8007,16 @@ impl FramesFunction {
                 | FramesFunction::LzoDecompress
                 | FramesFunction::BloscDecompress
                 | FramesFunction::LzfDecompress
+                | FramesFunction::XlsxSheet
+                | FramesFunction::XlsxSharedStrings
+                | FramesFunction::ArrowColumn
+                | FramesFunction::RunningExtreme
+                | FramesFunction::RoundEven
+                | FramesFunction::Moments
+                | FramesFunction::XmlRows
+                | FramesFunction::HtmlTable
+                | FramesFunction::ArrowText
+                | FramesFunction::PackedText
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -7668,6 +8029,21 @@ impl FramesFunction {
         let reader = Type::NativeResource("FileReader".into());
         let keys = Type::Record("ParquetKeys".into());
         match self {
+            FramesFunction::ArrowColumn => vec![
+                Type::List(Box::new(Type::Bytes)),
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
+            FramesFunction::RunningExtreme => vec![
+                Type::Array(ElementType::F64),
+                Type::Array(ElementType::Bool),
+                Type::Bool,
+            ],
+            FramesFunction::RoundEven => {
+                vec![Type::Array(ElementType::F64), Type::Float64, Type::Bool]
+            }
+            FramesFunction::Moments => vec![Type::Array(ElementType::F64)],
             FramesFunction::TimeLocalDatetime | FramesFunction::TimeZoneOffset => {
                 vec![instant, Type::Text]
             }
@@ -7728,7 +8104,62 @@ impl FramesFunction {
                 vec![Type::Text, Type::List(Box::new(Type::Text)), options]
             }
             FramesFunction::HtmlParse => vec![Type::Bytes],
+            FramesFunction::XlsxSharedStrings => {
+                vec![Type::Bytes, Type::List(Box::new(Type::Int))]
+            }
+            FramesFunction::XlsxSheet => vec![
+                Type::Bytes,
+                Type::List(Box::new(Type::Int)),
+                Type::List(Box::new(Type::Int)),
+                Type::List(Box::new(Type::Text)),
+                Type::Int,
+            ],
             FramesFunction::RuntimeLimit => vec![Type::Text],
+            FramesFunction::ArrowText => vec![
+                Type::List(Box::new(Type::Text)),
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::Bool),
+                Type::Int,
+            ],
+            FramesFunction::PackedText => vec![
+                Type::Int,
+                Type::Array(ElementType::U8),
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::I64),
+                Type::List(Box::new(Type::Text)),
+                Type::List(Box::new(Type::Int)),
+                Type::Int,
+            ],
+            FramesFunction::HtmlTable => {
+                let ints = || Type::List(Box::new(Type::Int));
+                let texts = || Type::List(Box::new(Type::Text));
+                vec![
+                    texts(),
+                    texts(),
+                    ints(),
+                    ints(),
+                    ints(),
+                    ints(),
+                    ints(),
+                    texts(),
+                    texts(),
+                    Type::Int,
+                    Type::Bool,
+                    ints(),
+                    Type::Int,
+                    ints(),
+                    Type::Bool,
+                    Type::Int,
+                ]
+            }
+            FramesFunction::XmlRows => vec![
+                Type::NativeResource("XmlDocument".into()),
+                Type::List(Box::new(Type::Int)),
+                Type::Bool,
+                Type::Bool,
+                Type::Bool,
+                Type::Int,
+            ],
             FramesFunction::BytesGather => vec![
                 Type::Bytes,
                 Type::Int,
@@ -7823,7 +8254,7 @@ impl FramesFunction {
     }
 
     pub fn arity(self) -> usize {
-        self.operand_types().len()
+        operand_count!(self)
     }
 
     pub fn result_type(self) -> Type {
@@ -7884,6 +8315,34 @@ impl FramesFunction {
             ),
             FramesFunction::HtmlParse => Type::Result(
                 Box::new(Type::Record("HtmlNodes".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::XlsxSharedStrings => Type::Result(
+                Box::new(Type::List(Box::new(Type::Text))),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::XlsxSheet => Type::Result(
+                Box::new(Type::Record("XlsxCells".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::Moments => Type::Array(ElementType::F64),
+            FramesFunction::RoundEven => Type::Array(ElementType::F64),
+            FramesFunction::RunningExtreme => Type::Array(ElementType::F64),
+            FramesFunction::ArrowColumn => Type::Record("ColumnParts".into()),
+            FramesFunction::ArrowText => Type::Result(
+                Box::new(Type::List(Box::new(Type::Bytes))),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::PackedText => Type::Result(
+                Box::new(Type::Record("PackedTexts".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::HtmlTable => Type::Result(
+                Box::new(Type::Record("HtmlTableCells".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::XmlRows => Type::Result(
+                Box::new(Type::Record("XmlRows".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
             FramesFunction::RuntimeLimit => Type::Int,
@@ -8391,7 +8850,7 @@ impl Op {
                 Value::List(items) => items.iter().for_each(|item| walk(item, found)),
                 Value::Map(items) => {
                     let mut entries: Vec<_> = items.iter_unordered().collect();
-                    entries.sort_by(|left, right| left.0.cmp(right.0));
+                    entries.cold_sort_by(|left, right| left.0.cmp(right.0));
                     for (key, item) in entries {
                         found(key);
                         walk(item, found);
@@ -8596,6 +9055,10 @@ pub enum Op {
     Regex(RegexFunction),
     /// `std:xml` (format 105).
     Xml(XmlFunction),
+    /// `std:html` (format 118).
+    Html(HtmlFunction),
+    /// Reading PDF files, office documents and images (format 118).
+    Document(DocumentFunction),
     /// Legacy text decoding and quoted-printable (format 105).
     Charset(CharsetFunction),
     /// `std:parquet` with keys and nested columns (format 112).
@@ -8682,6 +9145,8 @@ pub enum Op {
     UnicodeCaselessEq,
     UnicodeVersion,
     UnicodeLocales,
+    UnicodeBidiLevels,
+    UnicodeBidiReorder,
     IntToTextRadix,
     TextParseIntRadix,
     TomlGetTextList,
@@ -8812,6 +9277,242 @@ pub struct ExternalFunction {
     pub parameter_names: Vec<String>,
     pub parameters: Vec<Type>,
     pub result: Type,
+}
+
+/// The first artifact format with `Op::Html`.
+pub const HTML_FIRST_FORMAT: u32 = 118;
+
+/// `std:html` operations behind `Op::Html` (artifact format 118, written in group 25 of tag 254), run
+/// by `guion-html`. All are pure. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HtmlFunction {
+    /// `(source: Bytes, context: Text, sniff: Bool, limits: List[Int])` ->
+    /// `Result[Record[HtmlDocument], Record[StdError]]`: a document, or with a context element the
+    /// fragment `innerHTML` would read.
+    Read,
+    /// `(source: Text, context: Text, links: Bool, images: Bool, bullet: Text, quote: Text)` ->
+    /// `Result[Text, Record[StdError]]`: the page as plain text.
+    InnerText,
+    /// `(source: Text, elements: List[Text], attributes: List[Text], schemes: List[Text],
+    /// data_images: Bool, remote_images: Bool, styles: Bool)` ->
+    /// `Result[Record[HtmlSanitized], Record[StdError]]`.
+    Sanitize,
+    /// `(text: Text, in_attribute: Bool)` -> `Text`: character references replaced.
+    Decode,
+    /// `(text: Text)` -> `Text`: written in ASCII with character references.
+    Encode,
+}
+
+impl HtmlFunction {
+    pub const ALL: [Self; 5] = [
+        Self::Read,
+        Self::InnerText,
+        Self::Sanitize,
+        Self::Decode,
+        Self::Encode,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::Read => "HtmlRead",
+            Self::InnerText => "HtmlInnerText",
+            Self::Sanitize => "HtmlSanitize",
+            Self::Decode => "HtmlDecode",
+            Self::Encode => "HtmlEncode",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|function| function.op_name() == name)
+    }
+
+    /// The operand types, in push order.
+    pub fn operand_types(self) -> Vec<Type> {
+        let (t, b) = (Type::Text, Type::Bool);
+        let texts = Type::List(Box::new(Type::Text));
+        match self {
+            Self::Read => vec![Type::Bytes, t, b, Type::List(Box::new(Type::Int))],
+            Self::InnerText => vec![t.clone(), t.clone(), b.clone(), b, t.clone(), t],
+            Self::Sanitize => vec![
+                t,
+                texts.clone(),
+                texts.clone(),
+                texts,
+                b.clone(),
+                b.clone(),
+                b,
+            ],
+            Self::Decode => vec![t, b],
+            Self::Encode => vec![t],
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        operand_count!(self)
+    }
+
+    /// The type the function pushes.
+    pub fn result_type(self) -> Type {
+        let fallible =
+            |ok: Type| Type::Result(Box::new(ok), Box::new(Type::Record("StdError".into())));
+        match self {
+            Self::Read => fallible(Type::Record("HtmlDocument".into())),
+            Self::InnerText => fallible(Type::Text),
+            Self::Sanitize => fallible(Type::Record("HtmlSanitized".into())),
+            Self::Decode | Self::Encode => Type::Text,
+        }
+    }
+}
+
+/// The first artifact format with `Op::Document`.
+pub const DOCUMENT_FIRST_FORMAT: u32 = 118;
+/// `unicode_bidi_levels` and `unicode_bidi_reorder`.
+pub const BIDI_FIRST_FORMAT: u32 = 118;
+
+/// The `std:pdf` reader, `std:document` and `std:image` behind `Op::Document` (artifact format
+/// 118, written in group 26 of tag 254), run by `guion-pdf`, `guion-office` and `guion-image`.
+/// All are pure. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentFunction {
+    /// `(data: Bytes, password: Text, parts: Int, first: Int, count: Int, limits: List[Int])` ->
+    /// `Result[Record[PdfContent], Record[StdError]]`: what a PDF says. `parts` adds 1 for page
+    /// text, 2 for positioned runs and 4 for the outline; pages are counted from 0, and a count
+    /// of 0 is all of them from `first`.
+    PdfRead,
+    /// `(data: Bytes, format: Text, parts: Int, limits: List[Int])` ->
+    /// `Result[Record[Document], Record[StdError]]`: an office document as blocks. `format` is
+    /// "" to tell from the bytes; `parts` 1 lists tracked changes.
+    DocumentRead,
+    /// `(data: Bytes)` -> `Record[RtfText]`: the words of an RTF text, or the HTML inside it.
+    RtfText,
+    /// `(data: Bytes)` -> `Result[Record[ImageInfo], Record[StdError]]`: what a picture's header
+    /// says.
+    ImageProbe,
+    /// `(data: Bytes, parts: Int, max_pixels: Int)` ->
+    /// `Result[List[Record[ImageFrame]], Record[StdError]]`: a picture's pixels. `parts` adds 1
+    /// to turn it as its Exif orientation says and 2 for every frame or page; `max_pixels` 0 is
+    /// the most the instance's limits allow.
+    ImageRead,
+    /// `(data: Bytes)` -> `Result[Record[ImageMetadata], Record[StdError]]`.
+    ImageMetadata,
+    /// `(frames: List[Record[ImageFrame]], format: Text, options: List[Int])` ->
+    /// `Result[Bytes, Record[StdError]]`: a PNG, JPEG, GIF, BMP or TIFF.
+    ImageEncode,
+    /// `(image: Record[Image], operation: Text, detail: Text, arguments: List[Int])` ->
+    /// `Result[Record[Image], Record[StdError]]`: "convert", "crop", "resize", "rotate",
+    /// "flip" or "alpha".
+    ImageTransform,
+    /// `(data: Bytes, limits: List[Int])` -> `Result[Record[Workbook], Record[StdError]]`: a
+    /// spreadsheet workbook's sheets, cells and styles.
+    WorkbookRead,
+    /// `(workbook: Record[Workbook], format: Text)` -> `Result[Bytes, Record[StdError]]`: an
+    /// "xlsx" or "ods" file.
+    WorkbookWrite,
+}
+
+impl DocumentFunction {
+    pub const ALL: [Self; 10] = [
+        Self::PdfRead,
+        Self::DocumentRead,
+        Self::RtfText,
+        Self::ImageProbe,
+        Self::ImageRead,
+        Self::ImageMetadata,
+        Self::ImageEncode,
+        Self::ImageTransform,
+        Self::WorkbookRead,
+        Self::WorkbookWrite,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::PdfRead => "PdfRead",
+            Self::DocumentRead => "DocumentRead",
+            Self::RtfText => "RtfText",
+            Self::ImageProbe => "ImageProbe",
+            Self::ImageRead => "ImageRead",
+            Self::ImageMetadata => "ImageMetadata",
+            Self::ImageEncode => "ImageEncode",
+            Self::ImageTransform => "ImageTransform",
+            Self::WorkbookRead => "WorkbookRead",
+            Self::WorkbookWrite => "WorkbookWrite",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|function| function.op_name() == name)
+    }
+
+    /// The operand types, in push order.
+    pub fn operand_types(self) -> Vec<Type> {
+        let limits = Type::List(Box::new(Type::Int));
+        match self {
+            Self::PdfRead => vec![
+                Type::Bytes,
+                Type::Text,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                limits,
+            ],
+            Self::DocumentRead => vec![Type::Bytes, Type::Text, Type::Int, limits],
+            Self::RtfText | Self::ImageProbe | Self::ImageMetadata => vec![Type::Bytes],
+            Self::ImageRead => vec![Type::Bytes, Type::Int, Type::Int],
+            Self::ImageEncode => vec![
+                Type::List(Box::new(Type::Record("ImageFrame".into()))),
+                Type::Text,
+                limits,
+            ],
+            Self::ImageTransform => {
+                vec![Type::Record("Image".into()), Type::Text, Type::Text, limits]
+            }
+            Self::WorkbookRead => vec![Type::Bytes, limits],
+            Self::WorkbookWrite => vec![Type::Record("Workbook".into()), Type::Text],
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        operand_count!(self)
+    }
+
+    /// The type the function pushes.
+    pub fn result_type(self) -> Type {
+        let or_error =
+            |ok: Type| Type::Result(Box::new(ok), Box::new(Type::Record("StdError".into())));
+        let fallible = |ok: &str| or_error(Type::Record(ok.into()));
+        match self {
+            Self::ImageProbe => fallible("ImageInfo"),
+            Self::ImageRead => or_error(Type::List(Box::new(Type::Record("ImageFrame".into())))),
+            Self::ImageMetadata => fallible("ImageMetadata"),
+            Self::ImageEncode => or_error(Type::Bytes),
+            Self::ImageTransform => fallible("Image"),
+            Self::PdfRead => fallible("PdfContent"),
+            Self::DocumentRead => fallible("Document"),
+            Self::RtfText => Type::Record("RtfText".into()),
+            Self::WorkbookRead => fallible("Workbook"),
+            Self::WorkbookWrite => or_error(Type::Bytes),
+        }
+    }
 }
 
 /// The first artifact format with `Op::Show`, `Op::Format`, `Op::AssertFail` and enum variants.
@@ -8994,7 +9695,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 117;
+    pub const CURRENT_VERSION: u32 = 118;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -9409,6 +10110,29 @@ impl Artifact {
                 "data labels on record fields (`labelled`) require artifact format 106",
             ));
         }
+        if self.format_version < HTML_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| matches!(instruction.op, Op::Html(_)))
+            })
+        {
+            return Err(ArtifactError::new("E_ARTIFACT_VERSION", HTML_REQUIRES_118));
+        }
+        if self.format_version < DOCUMENT_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| matches!(instruction.op, Op::Document(_)))
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                DOCUMENT_REQUIRES_118,
+            ));
+        }
         if self.format_version < SHOW_FIRST_FORMAT
             && self.functions.iter().any(|function| {
                 function.code.iter().any(|instruction| {
@@ -9471,6 +10195,21 @@ impl Artifact {
                 "the frames package's LZO, LZF and Blosc kernels require artifact format 116",
             ));
         }
+        if self.format_version < FramesFunction::XLSX_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::Frames(f) if f.min_format() == FramesFunction::XLSX_FIRST_FORMAT
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's workbook scans and column kernels require artifact format 118",
+            ));
+        }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -9492,6 +10231,19 @@ impl Artifact {
                 PARQUET_KEYED_REQUIRES_112,
             ));
         }
+        if self.format_version < XML_EVENT_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| instruction.op == Op::Xml(XmlFunction::NextEvent))
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                XML_EVENT_REQUIRES_118,
+            ));
+        }
         if self.format_version < 105 && artifact_uses_xml_or_charset(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -9503,6 +10255,18 @@ impl Artifact {
                 "E_ARTIFACT_VERSION",
                 REGEX_COMPLETE_REQUIRES_104,
             ));
+        }
+        if self.format_version < BIDI_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::UnicodeBidiLevels | Op::UnicodeBidiReorder
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new("E_ARTIFACT_VERSION", BIDI_REQUIRES_118));
         }
         if self.format_version < 103 && artifact_uses_unicode_complete(self) {
             return Err(ArtifactError::new(
@@ -10046,6 +10810,16 @@ impl Artifact {
                         w.u8(183);
                         w.u8(function.code());
                     }
+                    Op::Html(function) => {
+                        w.u8(254);
+                        w.u8(25);
+                        w.u8(function.code());
+                    }
+                    Op::Document(function) => {
+                        w.u8(254);
+                        w.u8(26);
+                        w.u8(function.code());
+                    }
                     Op::Xml(function) => {
                         w.u8(254);
                         w.u8(6);
@@ -10237,6 +11011,16 @@ impl Artifact {
                         w.u8(254);
                         w.u8(4);
                         w.u8(10);
+                    }
+                    Op::UnicodeBidiLevels => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(12);
+                    }
+                    Op::UnicodeBidiReorder => {
+                        w.u8(254);
+                        w.u8(4);
+                        w.u8(13);
                     }
                     Op::UnicodeLocales => {
                         w.u8(254);
@@ -11269,6 +12053,14 @@ impl Artifact {
                                 9 => Op::UnicodeCaselessEq,
                                 10 => Op::UnicodeVersion,
                                 11 => Op::UnicodeLocales,
+                                12 if format_version >= BIDI_FIRST_FORMAT => Op::UnicodeBidiLevels,
+                                13 if format_version >= BIDI_FIRST_FORMAT => Op::UnicodeBidiReorder,
+                                12 | 13 => {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_VERSION",
+                                        BIDI_REQUIRES_118,
+                                    ));
+                                }
                                 _ => {
                                     return Err(ArtifactError::new(
                                         "E_ARTIFACT_ENCODING",
@@ -11302,6 +12094,14 @@ impl Artifact {
                                 ));
                             }
                             6 if format_version >= 105 => match XmlFunction::from_code(code) {
+                                Some(XmlFunction::NextEvent)
+                                    if format_version < XML_EVENT_FIRST_FORMAT =>
+                                {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_VERSION",
+                                        XML_EVENT_REQUIRES_118,
+                                    ));
+                                }
                                 Some(function) => Op::Xml(function),
                                 None => {
                                     return Err(ArtifactError::new(
@@ -11336,6 +12136,38 @@ impl Artifact {
                                         ),
                                     )
                                 })?)
+                            }
+                            25 if format_version >= HTML_FIRST_FORMAT => {
+                                Op::Html(HtmlFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "HTML instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?)
+                            }
+                            25 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    HTML_REQUIRES_118,
+                                ));
+                            }
+                            26 if format_version >= DOCUMENT_FIRST_FORMAT => Op::Document(
+                                DocumentFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "document instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?,
+                            ),
+                            26 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    DOCUMENT_REQUIRES_118,
+                                ));
                             }
                             19 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
                                 Op::Format(r.string()?)
@@ -12638,6 +13470,16 @@ fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
     })
 }
 
+const HTML_REQUIRES_118: &str = "std:html (html_parse and the rest) requires artifact format 118";
+
+const DOCUMENT_REQUIRES_118: &str = "reading PDF files, documents and images (pdf_read, document_read, image_decode and the rest) requires artifact format 118";
+
+/// The first format with `XmlFunction::NextEvent`.
+pub const XML_EVENT_FIRST_FORMAT: u32 = 118;
+
+const XML_EVENT_REQUIRES_118: &str =
+    "reading an XML event as a record (native_xml_next_event) requires artifact format 118";
+
 const XML_CHARSET_REQUIRES_105: &str = "std:xml (xml_parse and the rest), encoding_decode, encoding_decode_strict, encoding_name, quoted_printable_decode and quoted_printable_encode require artifact format 105";
 
 fn artifact_uses_xml_or_charset(artifact: &Artifact) -> bool {
@@ -12650,6 +13492,8 @@ fn artifact_uses_xml_or_charset(artifact: &Artifact) -> bool {
 }
 
 const REGEX_COMPLETE_REQUIRES_104: &str = "regex_compile, regex_match, regex_fullmatch, regex_search_from, regex_find_match, regex_find_all_matches, regex_group_names, regex_sub, regex_split_limit and regex_replace_count require artifact format 104";
+const BIDI_REQUIRES_118: &str =
+    "unicode_bidi_levels and unicode_bidi_reorder require artifact format 118";
 const UNICODE_COMPLETE_REQUIRES_103: &str = "unicode_case, unicode_is_normalized, unicode_segments, unicode_width, unicode_property, unicode_flag, unicode_lookup, unicode_compare, unicode_sort_key, unicode_caseless_eq, unicode_version, unicode_locales require artifact format 103";
 
 fn artifact_uses_regex_complete(artifact: &Artifact) -> bool {
@@ -12677,6 +13521,8 @@ fn artifact_uses_unicode_complete(artifact: &Artifact) -> bool {
                     | Op::UnicodeCaselessEq
                     | Op::UnicodeVersion
                     | Op::UnicodeLocales
+                    | Op::UnicodeBidiLevels
+                    | Op::UnicodeBidiReorder
             )
         })
     })
@@ -13391,6 +14237,8 @@ fn artifact_uses_task5_services(artifact: &Artifact) -> bool {
                         | Op::UnicodeCaselessEq
                         | Op::UnicodeVersion
                         | Op::UnicodeLocales
+                        | Op::UnicodeBidiLevels
+                        | Op::UnicodeBidiReorder
                         | Op::CalendarParse
                 )
             })
@@ -14417,4 +15265,47 @@ pub fn reaches_instruction(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod key_hash_tests {
+    use super::*;
+
+    /// A text remembers its map hash, and forgets it when an append changes its bytes.
+    #[test]
+    fn an_append_changes_the_remembered_hash() {
+        let mut text = SharedText::concat("ab", "c", 16, true);
+        assert_eq!(text.key_hash(), TextMap::hash_key("abc"));
+        assert_eq!(text.key_hash(), TextMap::hash_key("abc"));
+        assert!(SharedText::try_append(&mut text, "d"));
+        assert_eq!(text.key_hash(), TextMap::hash_key("abcd"));
+    }
+
+    /// A large text that must grow reserves what it is told it may and no more, a small one
+    /// doubles without asking, and the bytes are the same either way.
+    #[test]
+    fn shared_text_grows_by_what_it_may_spare() {
+        let piece = "0123456789abcdef".repeat(4096);
+        let mut text = SharedText::concat("", "", 16, true);
+        let asked = std::cell::Cell::new(0);
+        let spare = || {
+            asked.set(asked.get() + 1);
+            4096
+        };
+        let mut whole = String::new();
+        while whole.len() < 3 * SharedText::SPARING_GROWTH_BYTES {
+            let before = text.capacity();
+            assert!(SharedText::try_append_sparing(&mut text, &piece, &spare));
+            whole.push_str(&piece);
+            if text.capacity() != before && text.capacity() >= SharedText::SPARING_GROWTH_BYTES {
+                assert_eq!(text.capacity(), text.len() + 4096);
+            }
+        }
+        assert!(asked.get() > 0);
+        assert_eq!(&*text, whole.as_str());
+        // Told there is no room to spare, it takes exactly what it needs.
+        assert!(SharedText::try_append_sparing(&mut text, &piece, &|| 0));
+        assert_eq!(text.capacity(), text.len());
+        assert!(text.ends_with(piece.as_str()));
+    }
 }

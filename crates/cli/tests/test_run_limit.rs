@@ -150,10 +150,11 @@ fn memory_freed_by_one_size_of_value_serves_the_next() {
     assert!(run.status.success(), "{shown}");
 }
 
-/// The same program keeping one text in 500, so that something lives in every chunk and none can be
-/// reused: little is in use, but the process holds the sum of the sizes, and the limit stops it.
+/// The same program keeping one text in 500, so that something lives in every chunk: the rest of
+/// each chunk serves the sizes that follow, and the program stays inside the limit as the one
+/// that keeps nothing does.
 #[test]
-fn a_program_that_keeps_every_chunk_alive_is_held_to_the_limit() {
+fn a_program_that_keeps_one_value_in_every_chunk_reuses_the_rest() {
     let source = CLASSES
         .replace(
             "fn fill(width: Int, count: Int) -> Int:",
@@ -180,8 +181,8 @@ fn a_program_that_keeps_every_chunk_alive_is_held_to_the_limit() {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
-    assert!(!run.status.success(), "{shown}");
-    assert!(shown.contains("R_ALLOCATION_LIMIT"), "{shown}");
+    assert!(run.status.success(), "{shown}");
+    assert_eq!(shown.trim(), "9", "{shown}");
 }
 
 /// Eight tests of one file that each hold 24 MB for a while fit the 40 MB limit one at a time and

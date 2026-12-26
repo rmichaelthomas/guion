@@ -10,6 +10,7 @@ use crate::{
 use guion_model::{
     ArrayData, ArrayValue, BigInt, FramesFunction, RuntimeError, Shared, Span, Value,
 };
+use guion_sort::ColdSort as _;
 
 fn text_of(value: &Value, span: Span) -> Result<String, RuntimeError> {
     match value {
@@ -170,7 +171,7 @@ pub fn csv_options(
         pairs.push((key.to_string(), value.to_string()));
     }
     // Options that depend on each other are applied in a fixed order.
-    pairs.sort();
+    pairs.cold_sort();
     Ok(csv_table::Options::from_pairs(
         pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
     ))
@@ -293,6 +294,11 @@ pub fn run_frames(
         | FramesFunction::FormatInstants => {
             crate::frames_text::run_text(function, &operands, budget, span)?
         }
+        FramesFunction::ArrowText => crate::frames_text::arrow_text(&operands, budget, span)?,
+        FramesFunction::PackedText => crate::frames_packed::packed_text(&operands, budget, span)?,
+        FramesFunction::HtmlTable => {
+            crate::frames_html_table::html_table(&operands, limits, budget, span)?
+        }
         FramesFunction::HtmlParse => {
             let Value::Bytes(data) = &operands[0] else {
                 return Err(RuntimeError::new(
@@ -303,14 +309,14 @@ pub fn run_frames(
             };
             // What the tree takes is charged as it grows, 4,096 nodes at a time, and the page's text twice at the
             // start. A page that needs more is an `Err`, not a fault.
-            let node_cap = limits.max_collection_items.min(crate::html_tree::MAX_NODES);
+            let node_cap = limits.max_collection_items.min(guion_html::lxml::MAX_NODES);
             if !budget.allocate(data.len().saturating_mul(2)) {
                 return Ok(Value::ResultErr(Box::new(entropy_error_value(
                     "E_HTML_LIMIT",
                     "the page needs more memory than the allocation limit allows".to_owned(),
                 ))));
             }
-            match crate::html_tree::parse(data, node_cap, &mut |bytes| budget.allocate(bytes)) {
+            match guion_html::lxml::parse(data, node_cap, &mut |bytes| budget.allocate(bytes)) {
                 Ok(tree) => {
                     let ints = |items: Vec<i64>| {
                         Value::from_list_items(items.into_iter().map(int_value).collect())
@@ -341,6 +347,22 @@ pub fn run_frames(
                 }
             }
         }
+        FramesFunction::XlsxSheet => {
+            crate::frames_xlsx::xlsx_sheet(&operands, limits, decompress_ceiling, budget, span)?
+        }
+        FramesFunction::XlsxSharedStrings => crate::frames_xlsx::xlsx_shared_strings(
+            &operands,
+            limits,
+            decompress_ceiling,
+            budget,
+            span,
+        )?,
+        FramesFunction::Moments => crate::frames_kernels::moments(&operands, budget, span)?,
+        FramesFunction::RoundEven => crate::frames_kernels::round_even(&operands, budget, span)?,
+        FramesFunction::RunningExtreme => {
+            crate::frames_kernels::running_extreme(&operands, budget, span)?
+        }
+        FramesFunction::ArrowColumn => crate::frames_arrow::arrow_column(&operands, budget, span)?,
         FramesFunction::BytesGather => crate::frames_text::bytes_gather(&operands, budget, span)?,
         FramesFunction::BytesTextColumn => {
             crate::frames_text::bytes_text_column(&operands, budget, span)?
@@ -439,12 +461,12 @@ pub fn run_frames(
                     span,
                 ));
             };
-            let (lines, nrows) = crate::frames_json::read_options(&operands[1], span)?;
+            let (lines, nrows, pack) = crate::frames_json::read_options(&operands[1], span)?;
             let mut charge = |bytes: usize| budget.allocate(bytes);
             let mut release = |bytes: usize| budget.refund_allocation(bytes);
             let cancelled = || budget.is_cancelled();
             let mut meter = csv_meter(budget, &mut charge, &mut release, &cancelled);
-            match crate::frames_json::read_columns(data, lines, nrows, &mut meter) {
+            match crate::frames_json::read_columns(data, lines, nrows, pack, &mut meter) {
                 Ok(columns) => {
                     let value = crate::frames_json::columns_value(columns);
                     charge_allocation(budget, columns_overhead(&value), span)?;

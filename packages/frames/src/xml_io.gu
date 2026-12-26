@@ -225,7 +225,7 @@ fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, 
                 set seen = map_set(seen, key, len(order))
                 set order = list_push(order, key)
     # The table is rows by columns; one that would not fit in memory is an error, not a fault.
-    let cap = docio_min(20000000, docio_limit("allocation_bytes") // 256)
+    let cap = table_cap()
     if len(order) > 0 and len(rows) > cap // len(order):
         return Err(frame_error("E_FRAME_PARSE", "the document gives " + int_to_text(len(rows)) + " rows of " + int_to_text(len(order)) + " different names, more cells than a table can hold (" + int_to_text(cap) + ")"))
     # One list of cell texts for each row, in the order of the columns; the columns are cut from them one at a time
@@ -252,6 +252,9 @@ fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, 
             set cells = list_push(cells, filled[column])
         set columns = list_push(columns, cells)
         set column = column + 1
+    return columns_to_frame(order, columns, options)
+
+fn columns_to_frame(order: List[Text], columns: List[List[Text]], options: XmlReadOptions) -> Result[Frame, StdError]:
     var names = order
     if len(options.names) > 0:
         if len(options.names) < len(order):
@@ -261,7 +264,12 @@ fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, 
     return docio_floaten_frame(built, options.rules)
 
 fn selected_elements(doc: XmlDocument, options: XmlReadOptions, path: Text) -> Result[List[XmlNode], StdError]:
-    let found = xpath_elements(doc, options.xpath, options.namespaces)?
+    var found: List[XmlNode] = []
+    if options.xpath == "./*":
+        # The default: the root's child elements, taken without the general XPath evaluator.
+        set found = child_elements(doc, xml_root(doc))
+    else:
+        set found = xpath_elements(doc, options.xpath, options.namespaces)?
     if len(found) == 0:
         return Err(StdError("E_FRAME_PARSE", path + ": xpath `" + options.xpath + "` does not return any nodes", path, 0, 0))
     return Ok(found)
@@ -304,8 +312,39 @@ fn read_xml_bytes(data: Bytes, options: XmlReadOptions, path: Text) -> Result[Fr
     if len(options.iterparse) > 0:
         return read_iterparse(xml_reader(data, xml_limits_default()), options, path)
     let doc = parse_document(data, options, path)?
-    let elements = selected_elements(doc, options, path)?
+    let nodes = selected_nodes(doc, options, path)?
+    match native_xml_rows(doc, nodes, options.attrs_only, options.elems_only, len(options.names) > 0, table_cap()):
+        Ok(found):
+            if found.rows == 0:
+                return Err(no_nodes(options, path))
+            return columns_to_frame(found.names, found.cells, options)
+        Err(problem):
+            return Err(problem)
+
+# The Guion reading of the same rows: the reference the native walk is tested against.
+pub fn xml_read_reference(data: Bytes, options: XmlReadOptions) -> Result[Frame, StdError]:
+    let doc = parse_document(data, options, "<bytes>")?
+    let elements = selected_elements(doc, options, "<bytes>")?
     return rows_to_frame(element_rows(doc, elements, options), options)
+
+# The most cells a table of rows may hold: one that would not fit in memory is an error, not a fault.
+fn table_cap() -> Int:
+    return docio_min(20000000, docio_limit("allocation_bytes") // 256)
+
+fn no_nodes(options: XmlReadOptions, path: Text) -> StdError:
+    return StdError("E_FRAME_PARSE", path + ": xpath `" + options.xpath + "` does not return any nodes", path, 0, 0)
+
+# The numbers of the nodes the XPath selects. For the default the root's children are passed as they are: the walk
+# passes over the ones that are not elements.
+fn selected_nodes(doc: XmlDocument, options: XmlReadOptions, path: Text) -> Result[List[Int], StdError]:
+    if options.xpath == "./*":
+        return Ok(native_xml_children(doc, xml_root(doc).id))
+    var ids: List[Int] = []
+    for element in xpath_elements(doc, options.xpath, options.namespaces)?:
+        set ids = list_push(ids, element.id)
+    if len(ids) == 0:
+        return Err(no_nodes(options, path))
+    return Ok(ids)
 
 # Reads the XML file at `path`: the children of the root are the rows (see the top of this file).
 pub fn frame_read_xml(path: Text) -> Result[Frame, StdError]:

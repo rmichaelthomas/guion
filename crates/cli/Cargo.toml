@@ -21,8 +21,7 @@ guion-toml.workspace = true
 sha2.workspace = true
 libc.workspace = true
 guion-json.workspace = true
-reqwest.workspace = true
-tokio.workspace = true
+guion-http.workspace = true
 ring.workspace = true
 
 [build-dependencies]

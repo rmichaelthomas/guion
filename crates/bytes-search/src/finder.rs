@@ -7,6 +7,7 @@
 //! quadratic time.
 
 use crate::find_byte;
+use guion_sort::ColdSort as _;
 
 /// How common each byte is in typical text, 0 (never) to 255 (very common): the prefilter looks for
 /// the needle byte with the lowest rank.
@@ -221,7 +222,7 @@ impl Finder {
         let mut order: Vec<usize> = (0..needle.len()).collect();
         // Rarest bytes first; among equals prefer the ones far apart (earlier offsets first, then
         // the last), which makes a candidate more selective.
-        order.sort_by_key(|&offset| (RANK[usize::from(needle[offset])], offset));
+        order.cold_sort_by_key(|&offset| (RANK[usize::from(needle[offset])], offset));
         // Short needles match often, so they get four bytes of selectivity at once. Longer ones
         // first look at their two rarest bytes; a haystack that keeps producing false candidates
         // (text that repeats the needle's start) moves the search to four offsets, adding the

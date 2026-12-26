@@ -18,6 +18,8 @@ pub trait Builder {
     type Value;
     type Array;
     type Object;
+    /// A member's key as the object keeps it.
+    type Key;
 
     fn null(&mut self) -> Self::Value;
     fn boolean(&mut self, value: bool) -> Self::Value;
@@ -29,8 +31,27 @@ pub trait Builder {
     fn new_object(&mut self) -> Self::Object;
     /// Whether `key` is already a member; asked only when the parser rejects duplicate keys.
     fn contains(&self, object: &Self::Object, key: &str) -> bool;
+    /// The key to keep for a member whose key reads `text`.
+    fn key(&mut self, text: &str) -> Self::Key;
     /// Adds a member. When the key is already present the later value replaces the earlier.
-    fn insert(&mut self, object: &mut Self::Object, key: String, value: Self::Value);
+    fn insert(&mut self, object: &mut Self::Object, key: Self::Key, value: Self::Value);
+    /// Where a member whose key reads `key` would be added, or `None` when the key is already
+    /// a member; asked only when the parser rejects duplicate keys. The answer goes to
+    /// [`Builder::insert_new`] with the member, so a builder that can use it searches once.
+    fn vacancy(&self, object: &Self::Object, key: &str) -> Option<usize> {
+        (!self.contains(object, key)).then_some(usize::MAX)
+    }
+    /// Adds a member that [`Builder::vacancy`] answered `place` for.
+    fn insert_new(
+        &mut self,
+        object: &mut Self::Object,
+        place: usize,
+        key: Self::Key,
+        value: Self::Value,
+    ) {
+        let _ = place;
+        self.insert(object, key, value);
+    }
     fn finish_object(&mut self, object: Self::Object) -> Self::Value;
 }
 
@@ -42,6 +63,7 @@ impl Builder for ValueBuilder {
     type Value = Value;
     type Array = Vec<Value>;
     type Object = Map<String, Value>;
+    type Key = String;
 
     fn null(&mut self) -> Value {
         Value::Null
@@ -79,6 +101,10 @@ impl Builder for ValueBuilder {
         object.contains_key(key)
     }
 
+    fn key(&mut self, text: &str) -> String {
+        text.to_owned()
+    }
+
     fn insert(&mut self, object: &mut Map<String, Value>, key: String, value: Value) {
         object.insert(key, value);
     }
@@ -103,6 +129,9 @@ pub mod de;
 /// A parser over one piece of text.
 pub struct Parser<'a> {
     input: &'a [u8],
+    /// The input as text, when it was given as text. A string or a number is then a slice of
+    /// it and is not checked again.
+    text: Option<&'a str>,
     index: usize,
     remaining_depth: usize,
     scratch: Vec<u8>,
@@ -122,7 +151,9 @@ impl<'a> Parser<'a> {
     /// A parser over text that is already valid UTF-8.
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(text: &'a str) -> Self {
-        Parser::new(text.as_bytes(), false)
+        let mut parser = Parser::new(text.as_bytes(), false);
+        parser.text = Some(text);
+        parser
     }
 
     /// A parser over bytes. Strings that are not valid UTF-8 are errors.
@@ -133,6 +164,7 @@ impl<'a> Parser<'a> {
     fn new(input: &'a [u8], check_utf8: bool) -> Self {
         Parser {
             input,
+            text: None,
             index: 0,
             remaining_depth: MAX_DEPTH + 1,
             scratch: Vec::new(),
@@ -397,20 +429,28 @@ impl<'a> Parser<'a> {
             }
             let key_start = self.index;
             self.discard();
-            let key = match self.parse_str()? {
-                Text::Input(start, end) => self.str_at(start, end).to_owned(),
-                Text::Scratch => self.scratch_str().to_owned(),
+            let text = match self.parse_str()? {
+                Text::Input(start, end) => self.str_at(start, end),
+                Text::Scratch => self.scratch_str(),
             };
-            if self.duplicates == Duplicates::Reject && builder.contains(&object, &key) {
-                return Err(self.duplicate_error(key, key_start));
-            }
+            let place = match self.duplicates {
+                Duplicates::Reject => match builder.vacancy(&object, text) {
+                    Some(place) => Some(place),
+                    None => return Err(self.duplicate_error(text.to_owned(), key_start)),
+                },
+                _ => None,
+            };
+            let key = builder.key(text);
             match self.parse_whitespace() {
                 Some(b':') => self.discard(),
                 Some(_) => return Err(self.peek_error(Code::ExpectedColon)),
                 None => return Err(self.peek_error(Code::EofWhileParsingObject)),
             }
             let value = self.parse_value(builder)?;
-            builder.insert(&mut object, key, value);
+            match place {
+                Some(place) => builder.insert_new(&mut object, place, key, value),
+                None => builder.insert(&mut object, key, value),
+            }
         }
     }
 
@@ -441,26 +481,24 @@ impl<'a> Parser<'a> {
             b'.' => {
                 self.scan_decimal()?;
                 if matches!(self.peek_or_null(), b'e' | b'E') {
-                    return Ok(Number::from_text(self.scan_exponent(start)?));
+                    return Ok(Number::from_text(&self.scan_exponent(start)?));
                 }
-                return Ok(Number::from_text(
-                    self.text_between(start, self.index).to_owned(),
-                ));
+                return Ok(Number::from_text(self.text_between(start, self.index)));
             }
-            b'e' | b'E' => return Ok(Number::from_text(self.scan_exponent(start)?)),
+            b'e' | b'E' => return Ok(Number::from_text(&self.scan_exponent(start)?)),
             _ => {}
         }
         let text = self.text_between(start, integer_end);
         if text.len() <= 20 {
             if positive {
                 if text.parse::<u64>().is_ok() {
-                    return Ok(Number::from_text(text.to_owned()));
+                    return Ok(Number::from_text(text));
                 }
             } else if let Ok(integer) = text.parse::<i64>() {
-                return Ok(Number::from_text(integer.to_string()));
+                return Ok(Number::from_text(&integer.to_string()));
             }
         }
-        Ok(Number::from_text(text.to_owned()))
+        Ok(Number::from_text(text))
     }
 
     fn scan_decimal(&mut self) -> Result<()> {
@@ -522,18 +560,22 @@ impl<'a> Parser<'a> {
 
     fn text_between(&self, start: usize, end: usize) -> &str {
         // Only ASCII digits, signs, `.` and `e` are in these ranges.
-        std::str::from_utf8(&self.input[start..end]).expect("number text is ASCII")
+        match self.text {
+            Some(text) => text.get(start..end).expect("number text is ASCII"),
+            None => std::str::from_utf8(&self.input[start..end]).expect("number text is ASCII"),
+        }
     }
 
     // ------------------------------------------------------------ strings
 
     fn str_at(&self, start: usize, end: usize) -> &'a str {
-        let bytes = &self.input[start..end];
-        if self.check_utf8 {
-            std::str::from_utf8(bytes).expect("checked when the string was parsed")
-        } else {
-            // The input is a `str`, and a string's bounds are at ASCII quotes.
-            std::str::from_utf8(bytes).expect("a string of valid UTF-8 text is valid")
+        match self.text {
+            // A string's bounds are at ASCII quotes, which are character boundaries.
+            Some(text) => text
+                .get(start..end)
+                .expect("a string's bounds are character boundaries"),
+            None => std::str::from_utf8(&self.input[start..end])
+                .expect("checked when the string was parsed"),
         }
     }
 
@@ -960,6 +1002,7 @@ impl Builder for Discard {
     type Value = ();
     type Array = ();
     type Object = ();
+    type Key = ();
 
     fn null(&mut self) {}
     fn boolean(&mut self, _: bool) {}
@@ -972,7 +1015,8 @@ impl Builder for Discard {
     fn contains(&self, _: &(), _: &str) -> bool {
         false
     }
-    fn insert(&mut self, _: &mut (), _: String, _: ()) {}
+    fn key(&mut self, _: &str) {}
+    fn insert(&mut self, _: &mut (), _: (), _: ()) {}
     fn finish_object(&mut self, _: ()) {}
 }
 

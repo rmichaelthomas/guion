@@ -28,6 +28,7 @@ mod scratch;
 mod source_run_cache;
 mod templates;
 mod terms;
+mod web;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: pool_alloc::PoolAllocator = pool_alloc::PoolAllocator;
@@ -38,6 +39,11 @@ fn main() -> ExitCode {
     // `allocation_limit_bytes` bounds the memory a program holds, measured by this binary's
     // allocator, rather than the total it ever allocates.
     guion_runtime::set_live_memory_probe(pool_alloc::held_by_program);
+    // A worker thread hands the memory it freed to the others when its job ends.
+    guion_runtime::set_thread_memory_release(pool_alloc::release_thread_memory);
+    // What a machine-code call that gave up held leaves the process before the interpreter
+    // makes it again.
+    guion_runtime::set_freed_page_return(pool_alloc::return_freed_pages);
     let args = env::args().skip(1).collect();
     match execute(args) {
         Ok(code) => code,
@@ -1502,18 +1508,24 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 instance.python_native_image_observation().to_owned();
             let python_native_images = instance.python_native_images().to_vec();
             let runtime_profile = instance.runtime_profile();
-            let native_backend = guion_json::json!({
-                "compiled_functions": instance.native_function_names(),
-                "compilations": instance.native_compilations(),
-                "bytecode_instructions": instance.native_bytecode_instructions(),
-                "bytecode_blocks": instance.native_bytecode_blocks(),
-                "cranelift_ir_blocks": instance.native_cranelift_ir_blocks(),
-                "cranelift_ir_instructions": instance.native_cranelift_ir_instructions(),
-                "compile_profile": instance.native_compile_profile(),
-                "calls": instance.native_calls(),
-                "deoptimizations": instance.native_deoptimizations(),
-                "deoptimization_sites": instance.native_deoptimization_sites()
-            });
+            // Only a report asks for these; the compile profile of a program with no machine
+            // code is worked out from the whole program.
+            let native_backend = if json_run {
+                guion_json::json!({
+                    "compiled_functions": instance.native_function_names(),
+                    "compilations": instance.native_compilations(),
+                    "bytecode_instructions": instance.native_bytecode_instructions(),
+                    "bytecode_blocks": instance.native_bytecode_blocks(),
+                    "cranelift_ir_blocks": instance.native_cranelift_ir_blocks(),
+                    "cranelift_ir_instructions": instance.native_cranelift_ir_instructions(),
+                    "compile_profile": instance.native_compile_profile(),
+                    "calls": instance.native_calls(),
+                    "deoptimizations": instance.native_deoptimizations(),
+                    "deoptimization_sites": instance.native_deoptimization_sites()
+                })
+            } else {
+                guion_json::Value::Null
+            };
             let effects = instance
                 .effect_report()
                 .iter()
@@ -3217,7 +3229,7 @@ fn library_literal_hosts(
                     .iter()
                     .any(|scheme| text.starts_with(scheme))
                 {
-                    reqwest::Url::parse(text)
+                    guion_http::Url::parse(text)
                         .ok()
                         .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
                 } else {
@@ -5617,6 +5629,8 @@ const TEST_USAGE: &str =
 /// `guion test`: every file that `test_files` finds, each compiled and run on its own, in order.
 /// It fails if any of them does.
 fn test_command(arguments: &[String]) -> Result<ExitCode, String> {
+    // The tests run side by side in this process, each under its own limit.
+    guion_runtime::set_live_memory_shared(true);
     let mut options = TestOptions::default();
     let mut path = None;
     let mut remaining = arguments.iter();

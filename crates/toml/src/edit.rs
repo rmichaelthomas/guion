@@ -8,6 +8,7 @@ use crate::error::Error;
 use crate::ser;
 use crate::tree::{Body, Node, Origin, Span, Table};
 use crate::value::Value;
+use guion_sort::ColdSort as _;
 
 /// Where a path ends up in the document: the deepest table, array or array of tables it reaches.
 struct Anchor<'d> {
@@ -108,7 +109,7 @@ impl Document {
     fn spliced(&self, edits: &[(usize, usize, String)]) -> String {
         let mut text = self.source.clone();
         let mut ordered: Vec<&(usize, usize, String)> = edits.iter().collect();
-        ordered.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+        ordered.cold_sort_by_key(|edit| std::cmp::Reverse(edit.0));
         for (start, end, replacement) in ordered {
             text.replace_range(*start..*end, replacement);
         }
@@ -591,7 +592,7 @@ impl Document {
                     _ => None,
                 })
                 .collect();
-            children.sort_by_key(|(time, _)| *time);
+            children.cold_sort_by_key(|(time, _)| *time);
             for (_, entry) in children {
                 match &entry.node.body {
                     Body::Table(inner) => {
@@ -646,7 +647,7 @@ impl Document {
         }
         let mut ordinals = Vec::new();
         headers(&self.root, &mut ordinals);
-        ordinals.sort_unstable();
+        ordinals.cold_sort_unstable();
         let mut walk = Walk {
             ordinals,
             last: 0,
@@ -661,7 +662,7 @@ impl Document {
             .iter()
             .filter(|table| (table.0, table.1) < (id, index))
             .collect();
-        before.sort_by_key(|table| (table.0, table.1));
+        before.cold_sort_by_key(|table| (table.0, table.1));
         match before.last() {
             Some(previous) => (previous.2, true),
             None if self.root.body_end > 0 => (self.root.body_end, true),
@@ -818,7 +819,7 @@ impl Document {
                 (start, *end)
             })
             .collect();
-        ranges.sort();
+        ranges.cold_sort();
         let mut merged: Vec<Span> = Vec::new();
         for range in ranges {
             match merged.last_mut() {
@@ -869,7 +870,7 @@ impl Document {
     fn removed_items(&self, items: &[Span]) -> String {
         let mut text = self.source.clone();
         let mut ordered: Vec<Span> = items.to_vec();
-        ordered.sort();
+        ordered.cold_sort();
         for (start, end) in ordered.into_iter().rev() {
             let bytes = text.as_bytes();
             let mut look = end;

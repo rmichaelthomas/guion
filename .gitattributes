@@ -25,3 +25,4 @@ evaluation/development/mail/samples/** -text
 evaluation/development/mail/expected/** -text
 evaluation/development/mail/transcripts/** -text
 *.pst binary
+crates/html/tests/fixtures/** -text

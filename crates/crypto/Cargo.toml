@@ -29,6 +29,7 @@ license.workspace = true
 #   aes-gcm   =0.10.3   aead 0.5 (the version chacha20poly1305 uses), default-features = false, aes + alloc
 #   ark-*     =0.5.0    (bls12-381, ec, ff, serialize) digest 0.10, no `std` feature so no getrandom or rayon
 [dependencies]
+guion-sort.workspace = true
 sha2 = { workspace = true, features = ["oid"] }
 sha3.workspace = true
 # SHA-1 only for the RFC 3161 ESSCertID hash (RFC 2634), never for a signature.

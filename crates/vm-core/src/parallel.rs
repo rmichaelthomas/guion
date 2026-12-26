@@ -164,6 +164,8 @@ fn serve(pool: &'static Pool) {
         // `pending` reaches zero, and this worker counts in `pending` until it reports below.
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*job.0)() }));
+        // What this job freed serves the other threads while this one waits.
+        crate::release_thread_memory();
         state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
         state.panicked |= outcome.is_err();
         state.pending -= 1;
@@ -179,17 +181,37 @@ fn serve(pool: &'static Pool) {
 /// call, or another caller's job) or has no workers, `worker` runs once, on the caller only.
 /// A panic in any invocation is re-raised on the caller.
 pub fn run_on_pool(threads: usize, worker: &(dyn Fn() + Sync)) {
+    if !lend(threads.saturating_sub(1), worker, |_| worker()) {
+        worker();
+    }
+}
+
+/// Runs `worker` once on each of up to `threads` pool threads while `beside` runs on the calling
+/// thread, and returns when all have returned. `beside` is told how many invocations of
+/// `worker` there are, so that it can wait for what they send. `false`, with nothing run, when
+/// the pool is busy or has no workers: the caller then does the work its own way.
+pub fn run_beside_pool(
+    threads: usize,
+    worker: &(dyn Fn() + Sync),
+    beside: impl FnOnce(usize),
+) -> bool {
+    lend(threads, worker, beside)
+}
+
+/// Lends `worker` to up to `wanted` pool threads and runs `own` here meanwhile; `false`, with
+/// neither run, when no thread can take it.
+fn lend(wanted: usize, worker: &(dyn Fn() + Sync), own: impl FnOnce(usize)) -> bool {
     let pool = pool();
     let available = if refuse_spawn() {
         0
     } else {
         pool.workers.load(Ordering::Relaxed)
     };
-    let joining = threads.saturating_sub(1).min(available);
+    let joining = wanted.min(available);
     #[cfg(test)]
     LAST_JOINING.with(|last| last.set(joining));
     if joining == 0 || pool.busy.swap(true, Ordering::Acquire) {
-        return worker();
+        return false;
     }
     // SAFETY: only the lifetime is erased. The closure is not dropped or moved before the wait
     // below sees `pending == 0` and clears the loan, and that wait runs even if this thread's
@@ -207,7 +229,7 @@ pub fn run_on_pool(threads: usize, worker: &(dyn Fn() + Sync)) {
         state.panicked = false;
     }
     pool.wake.notify_all();
-    let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(worker));
+    let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| own(joining)));
     let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
     state = pool
         .done
@@ -221,6 +243,7 @@ pub fn run_on_pool(threads: usize, worker: &(dyn Fn() + Sync)) {
         std::panic::resume_unwind(payload);
     }
     assert!(!helper_panicked, "an array worker thread panicked");
+    true
 }
 
 /// Runs `work(offset, chunk)` over disjoint chunks of `out` on the pool's threads and the
@@ -332,6 +355,33 @@ mod tests {
         for caller in callers {
             caller.join().expect("no panic");
         }
+    }
+
+    #[test]
+    fn the_caller_works_beside_the_pool_and_hears_from_every_invocation() {
+        for _ in 0..50 {
+            let (send, heard) = std::sync::mpsc::channel();
+            let send = Mutex::new(send);
+            let mut total = 0;
+            let ran = run_beside_pool(
+                4,
+                &|| {
+                    let send = send.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    send.send(1usize).expect("the caller listens");
+                },
+                |joined| total = heard.iter().take(joined).sum(),
+            );
+            if ran {
+                assert!((1..=4).contains(&total));
+            } else {
+                assert_eq!(total, 0);
+            }
+        }
+        NO_NEW_THREADS.with(|flag| flag.set(true));
+        assert!(!run_beside_pool(4, &|| panic!("not run"), |_| panic!(
+            "not run"
+        )));
+        NO_NEW_THREADS.with(|flag| flag.set(false));
     }
 
     #[test]

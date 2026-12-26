@@ -3,6 +3,7 @@
 //! classes and simple case folding, all from `guion-unicode`.
 
 use crate::names::{BINARY, PROPERTY_NAMES, PROPERTY_VALUES};
+use guion_sort::ColdSort as _;
 use guion_unicode::{case, props, query};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,7 +14,7 @@ const MAX: u32 = 0x10FFFF;
 
 /// Sorts and merges ranges, dropping the surrogate gap's contents.
 pub fn normalize(mut ranges: Ranges) -> Ranges {
-    ranges.sort_unstable();
+    ranges.cold_sort_unstable();
     let mut out: Ranges = Vec::with_capacity(ranges.len());
     for (lo, hi) in ranges {
         if let Some(last) = out.last_mut() {
@@ -137,16 +138,16 @@ fn orbits() -> &'static Orbits {
         }
         let mut orbits: Vec<Vec<u32>> = by_fold.into_values().collect();
         for orbit in &mut orbits {
-            orbit.sort_unstable();
+            orbit.cold_sort_unstable();
         }
-        orbits.sort();
+        orbits.cold_sort();
         let mut members = Vec::new();
         for (index, orbit) in orbits.iter().enumerate() {
             for &c in orbit {
                 members.push((c, index as u32));
             }
         }
-        members.sort_unstable();
+        members.cold_sort_unstable();
         Orbits { members, orbits }
     })
 }

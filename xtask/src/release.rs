@@ -1842,14 +1842,17 @@ mod tests {
 
     /// The package a prebuilt binary gets, for a target, in a fresh output directory.
     fn package_for(slug: &str, binary: Vec<u8>) -> (std::path::PathBuf, super::Value) {
+        // Two tests that start in the same clock tick still get a directory each.
+        static PACKAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let work = std::env::temp_dir().join(format!(
-            "guion-package-binary-{slug}-{}-{}",
+            "guion-package-binary-{slug}-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            PACKAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         fs::create_dir_all(&work).unwrap();
         let input = work.join("input-binary");

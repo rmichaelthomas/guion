@@ -8,9 +8,8 @@
 
 use guion_model::{
     Artifact, BigInt, CodecFunction, CryptoFunction, ExternalFunction, FileErrorValue, Float64,
-    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, NativeResourceValue, Op,
-    RegexFunction, RuntimeError, ShareAcrossThreads, Shared, SharedJson, SharedText, Span,
-    TaskErrorValue, TextMap, Type, Value,
+    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, Op, RegexFunction, RuntimeError,
+    ShareAcrossThreads, Shared, SharedJson, SharedText, Span, TaskErrorValue, TextMap, Type, Value,
 };
 use std::{
     cell::Cell,
@@ -59,23 +58,21 @@ mod constant_host;
 pub use constant_host::ConstantHost;
 pub mod csv_table;
 pub mod data;
-#[allow(
-    clippy::needless_range_loop,
-    clippy::manual_memcpy,
-    clippy::too_many_arguments,
-    clippy::type_complexity
-)]
-pub mod deflate;
+pub use guion_deflate as deflate;
+mod frames_arrow;
 mod frames_hdf;
 mod frames_hdf_pack;
 pub mod frames_host;
+mod frames_html_table;
 mod frames_json;
+mod frames_kernels;
 mod frames_orc;
+mod frames_packed;
 mod frames_sas;
 mod frames_text;
+mod frames_xlsx;
+mod frames_xml;
 pub use frames_text::pickle_texts_in;
-mod html_entities;
-mod html_tree;
 pub mod lz4;
 pub mod lz4_frame;
 #[allow(
@@ -98,8 +95,14 @@ pub mod json_try;
 mod matmul;
 pub mod ordering;
 pub mod parallel;
-pub use parallel::run_on_pool;
+pub use parallel::{run_beside_pool, run_on_pool};
+pub mod calendar_host;
+pub mod document_host;
+pub mod html_host;
 mod register;
+
+/// The longest function the register interpreter runs in its caller's frame.
+pub const INLINED_CALL_INSTRUCTIONS: usize = register::INLINE_MAX_INSTRUCTIONS;
 pub mod services;
 pub mod toml_json;
 mod verify;
@@ -110,7 +113,9 @@ pub mod zstd;
 pub use persist::{SharedSlots, SharedStack};
 pub use verify::{stack_shapes, verify, FlowState, StackShape};
 
-pub use register::{build_register_programs, RegisterProgram, RegisterPrograms};
+pub use register::{
+    build_register_programs, inlined_call_counts, RegisterProgram, RegisterPrograms,
+};
 
 /// Byte offsets of every `TEXT_INDEX_STRIDE`th scalar of the text most recently searched,
 /// so repeated `text_find` calls over one long text seek in constant time instead of
@@ -579,6 +584,48 @@ fn host_call_result_error(
         ));
     }
     value_limit_error_at_boundary(value, limits, span)
+}
+
+/// What `Return` refuses about the value a function returns, if anything.
+///
+/// Checking every item of a returned list or map on every return makes each call cost as much as
+/// the collection is large. The items were checked when they went in (the verifier types every
+/// operation, and each collection update and host result is limit-checked), so a collection is
+/// checked here by its own kind and size only. A record is checked the same way: its name and
+/// field count, its scalar fields' limits and its collections' sizes, not what they hold.
+#[inline]
+fn returned_value_error(
+    result: &Value,
+    f: &guion_model::Function,
+    records: &[guion_model::RecordDefinition],
+    limits: &VmLimits,
+    span: Span,
+) -> Option<RuntimeError> {
+    let shallow = matches!(
+        (result, &f.result),
+        (Value::List(_), Type::List(_)) | (Value::Map(_), Type::Map(_) | Type::IntMap(_))
+    );
+    if shallow {
+        return collection_size_error(result, limits, span);
+    }
+    if holds_record(result) {
+        if !value_matches_shallow(result, &f.result, records) {
+            return Some(RuntimeError::new(
+                "R_RETURN_INVALID",
+                "function returned a value with an invalid type",
+                span,
+            ));
+        }
+        return stored_value_limit_error(result, limits, span);
+    }
+    if !value_matches(result, &f.result, records) {
+        return Some(RuntimeError::new(
+            "R_RETURN_INVALID",
+            "function returned a value with an invalid type",
+            span,
+        ));
+    }
+    value_limit_error(result, limits, span)
 }
 
 /// Build the interpreter frame for a call after the caller has checked depth limits.
@@ -1261,7 +1308,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     let registers = shared
         .registers
         .filter(|_| !H::VALUES_ONLY && instruction_fuel.reserve_locally)
-        .and_then(|programs| programs.get(function_index, f))
+        .and_then(|programs| programs.get(function_index, artifact))
         .filter(|program| program.usable_under(limits));
     // The stack interpreter takes at least one instruction after this form hands back.
     let mut stay_on_stack = false;
@@ -1296,10 +1343,25 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             budget,
                             limits,
                             depth,
+                            shared,
+                            pool: &mut *pool,
+                            nest,
                         },
                     )?;
                     ip = exit.ip;
                     poll_cancellation = exit.poll_cancellation;
+                    if let Some(step) = exit.step {
+                        // As for a callee run in place below that stops at a call.
+                        pool.spilled.push(VmFrame {
+                            function_index,
+                            depth,
+                            call_site,
+                            locals,
+                            stack,
+                            ip,
+                        });
+                        return Ok(*step);
+                    }
                     stay_on_stack = true;
                     continue;
                 }
@@ -1648,17 +1710,43 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             }
                             // The budget counts the appended bytes, as a fresh concatenation
                             // counts its length, so it does not depend on how text grows.
-                            if SharedText::try_append(&mut x, &y) {
+                            // Where the text has the room, nothing grows.
+                            if SharedText::try_append_fitting(&mut x, &y) {
                                 charge_allocation(budget.as_ref(), y.len(), instruction.span)?;
                                 push_stack!(Value::Text(x));
                                 continue;
                             }
+                            // Near the limit the text grows by less than doubling.
+                            // A large piece is charged before the text grows to take it.
+                            let ahead =
+                                y.len() >= SharedText::SPARING_GROWTH_BYTES && x.appends_in_place();
+                            if ahead {
+                                charge_allocation(budget.as_ref(), y.len(), instruction.span)?;
+                            }
+                            if SharedText::try_append_sparing(&mut x, &y, &|| budget.growth_spare())
+                            {
+                                if !ahead {
+                                    charge_allocation(budget.as_ref(), y.len(), instruction.span)?;
+                                }
+                                push_stack!(Value::Text(x));
+                                continue;
+                            }
+                            if ahead {
+                                budget.refund_allocation(y.len());
+                            }
                         }
-                        Value::Text(if appending.is_some() {
+                        // Charged before it is made: a text that does not fit is refused
+                        // while only its operands exist.
+                        let bytes = size_of::<String>()
+                            .saturating_add(x.len())
+                            .saturating_add(y.len());
+                        charge_allocation(budget.as_ref(), bytes, instruction.span)?;
+                        push_stack!(Value::Text(if appending.is_some() {
                             SharedText::concat(&x, &y, TEXT_APPEND_MIN_CAPACITY, true)
                         } else {
                             SharedText::concat(&x, &y, 0, false)
-                        })
+                        }));
+                        continue;
                     }
                     _ => {
                         return Err(RuntimeError::new(
@@ -2109,7 +2197,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                let entry = match (values.get(key.as_ref()), nested_key.as_deref()) {
+                let entry = match (values.get_text(&key), nested_key.as_deref()) {
                     (Some(Value::Record(name, fields)), None) => Some((name, fields)),
                     (Some(Value::Map(inner)), Some(inner_key)) => match inner.get(inner_key) {
                         Some(Value::Record(name, fields)) => Some((name, fields)),
@@ -2210,7 +2298,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
-                let entry = match (values.get(key.as_ref()), nested_key.as_deref()) {
+                let entry = match (values.get_text(&key), nested_key.as_deref()) {
                     (Some(Value::Record(name, fields)), None) => Some((name, fields)),
                     (Some(Value::Map(inner)), Some(inner_key)) => match inner.get(inner_key) {
                         Some(Value::Record(name, fields)) => Some((name, fields)),
@@ -2276,7 +2364,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     let (record_fields_shared, record_field_count) = if let Some(inner_key) =
                         nested_key.as_deref()
                     {
-                        let Some(Value::Map(inner)) = items.get(key.as_ref()) else {
+                        let Some(Value::Map(inner)) = items.get_text(&key) else {
                             return Err(RuntimeError::new(
                                 "R_MAP_KEY",
                                 format!("map_record_set key `{key}` is missing or is not a Map"),
@@ -2302,7 +2390,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         }
                         (map_shared || inner_will_copy || fields_shared, fields.len())
                     } else {
-                        let Some(Value::Record(_, fields)) = items.get(key.as_ref()) else {
+                        let Some(Value::Record(_, fields)) = items.get_text(&key) else {
                             return Err(RuntimeError::new(
                                 "R_MAP_KEY",
                                 format!("map_record_set key `{key}` is missing or is not a record"),
@@ -2351,7 +2439,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 let mut map_copy_bytes = map_clone_allocation(values.as_ref(), None, &Value::Unit);
                 let mut record_fields = None;
                 if let Some(inner_key) = nested_key.as_deref() {
-                    let Some(Value::Map(inner)) = values.get(key.as_ref()) else {
+                    let Some(Value::Map(inner)) = values.get_text(&key) else {
                         unreachable!("map_record_set target was checked before mutation")
                     };
                     let Some(Value::Record(_, fields)) = inner.get(inner_key) else {
@@ -2363,7 +2451,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         &Value::Unit,
                     ));
                     record_fields = Some(fields.len());
-                } else if let Some(Value::Record(_, fields)) = values.get(key.as_ref()) {
+                } else if let Some(Value::Record(_, fields)) = values.get_text(&key) {
                     record_fields = Some(fields.len());
                 }
                 let record_copy_bytes = record_fields.map_or(0, |count| {
@@ -2458,7 +2546,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         .map(|(parent_slot, parent_key)| (child_slot, parent_slot, parent_key))
                     })
                 {
-                    let contains_key = values.contains_key(key.as_ref());
+                    let contains_key = values.contains_text(&key);
                     if !contains_key && values.len() >= limits.max_collection_items {
                         return Err(RuntimeError::new(
                             "R_COLLECTION_LIMIT",
@@ -2539,7 +2627,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 if let Some((parent_slot, parent_key)) =
                     unique_nested_map_update_target(&f.code, ip, &stack, &locals, &values)
                 {
-                    let contains_key = values.contains_key(key.as_ref());
+                    let contains_key = values.contains_text(&key);
                     if !contains_key && values.len() >= limits.max_collection_items {
                         return Err(RuntimeError::new(
                             "R_COLLECTION_LIMIT",
@@ -2685,8 +2773,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     push_stack!(Value::Map(Shared::clone(items)));
                     continue;
                 }
-                if !values.contains_key(key.as_ref()) && values.len() >= limits.max_collection_items
-                {
+                if !values.contains_text(&key) && values.len() >= limits.max_collection_items {
                     return Err(RuntimeError::new(
                         "R_COLLECTION_LIMIT",
                         "map exceeds the configured item limit",
@@ -2702,7 +2789,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
                 if Shared::strong_count(&values) == 1 {
                     // Sole owner: update in place, charging only what a unique map is charged.
-                    let contains_key = values.contains_key(key.as_ref());
+                    let contains_key = values.contains_text(&key);
                     let allocation = if contains_key {
                         0
                     } else {
@@ -2758,7 +2845,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         ));
                     }
                 };
-                push_stack!(Value::Bool(values.contains_key(key.as_ref())));
+                push_stack!(Value::Bool(values.contains_text(&key)));
             }
             Op::Length => {
                 let len = match pop!() {
@@ -3348,34 +3435,13 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     operands.push(pop!());
                 }
                 operands.reverse();
-                if let (CodecFunction::BytesAt, [Value::Bytes(bytes), Value::Int(index)]) =
-                    (function, operands.as_slice())
-                {
-                    if let Some(index) = index.to_usize().filter(|index| *index >= bytes.len()) {
-                        return Err(RuntimeError::new(
-                            "R_INDEX_BOUNDS",
-                            format!(
-                                "bytes index {index} is out of range for length {}",
-                                bytes.len()
-                            ),
-                            instruction.span,
-                        ));
-                    }
-                }
-                let value = apply_codec(function, operands).map_err(|(code, message)| {
-                    RuntimeError::new(code, message, instruction.span)
-                })?;
-                if matches!(value, Value::Int(_)) {
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
-                        return Err(error);
-                    }
-                }
-                charge_allocation(
+                push_stack!(run_codec(
+                    function,
+                    operands,
+                    limits,
                     budget.as_ref(),
-                    new_value_allocation(&value),
-                    instruction.span,
-                )?;
-                push_stack!(value);
+                    instruction.span
+                )?);
             }
             Op::Crypto(function) if !H::VALUES_ONLY => {
                 let function = *function;
@@ -3401,15 +3467,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     operands.push(pop!());
                 }
                 operands.reverse();
-                let value = apply_regex(function, operands).map_err(|(code, message)| {
-                    RuntimeError::new(code, message, instruction.span)
-                })?;
-                charge_allocation(
+                push_stack!(run_regex(
+                    function,
+                    operands,
                     budget.as_ref(),
-                    new_value_allocation(&value),
-                    instruction.span,
-                )?;
-                push_stack!(value);
+                    instruction.span
+                )?);
             }
             Op::IntToFloat => {
                 let Value::Int(value) = pop!() else {
@@ -3514,122 +3577,30 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 push_stack!(Value::Int(value));
             }
             Op::BytesFromInts => {
-                let values = match pop!() {
-                    Value::List(values) => values,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_from_ints requires List[Int]",
-                            instruction.span,
-                        ));
-                    }
-                };
-                if values.len() > limits.max_collection_items {
-                    return Err(RuntimeError::new(
-                        "R_COLLECTION_LIMIT",
-                        "bytes_from_ints exceeds the configured item limit",
-                        instruction.span,
-                    ));
-                }
-                if values.len() > 64 * 1024 * 1024 {
-                    return Err(RuntimeError::new(
-                        "R_ALLOCATION_LIMIT",
-                        "byte value exceeds the 64 MiB limit",
-                        instruction.span,
-                    ));
-                }
-                let mut bytes = Vec::with_capacity(values.len());
-                for value in values.iter() {
-                    let Value::Int(value) = value else {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_from_ints requires List[Int]",
-                            instruction.span,
-                        ));
-                    };
-                    let Some(byte) = value.to_usize().filter(|byte| *byte <= 255) else {
-                        return Err(RuntimeError::new(
-                            "R_BYTE_RANGE",
-                            "bytes_from_ints items must be between 0 and 255",
-                            instruction.span,
-                        ));
-                    };
-                    bytes.push(byte as u8);
-                }
-                charge_allocation(budget.as_ref(), bytes.capacity(), instruction.span)?;
-                push_stack!(Value::Bytes(Shared::new(bytes)));
+                let values = pop!();
+                push_stack!(run_bytes_from_ints(
+                    values,
+                    limits,
+                    budget.as_ref(),
+                    instruction.span
+                )?);
             }
             Op::BytesFromText => {
-                let text = match pop!() {
-                    Value::Text(text) => text,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_from_text requires Text",
-                            instruction.span,
-                        ));
-                    }
-                };
-                if text.len() > 64 * 1024 * 1024 {
-                    return Err(RuntimeError::new(
-                        "R_ALLOCATION_LIMIT",
-                        "byte value exceeds the 64 MiB limit",
-                        instruction.span,
-                    ));
-                }
-                charge_allocation(budget.as_ref(), text.len(), instruction.span)?;
-                push_stack!(Value::Bytes(Shared::new(text.as_bytes().to_vec())));
+                let text = pop!();
+                push_stack!(run_bytes_from_text(
+                    text,
+                    budget.as_ref(),
+                    instruction.span
+                )?);
             }
             Op::BytesJoin => {
-                let values = match pop!() {
-                    Value::List(values) => values,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_join requires List[Bytes]",
-                            instruction.span,
-                        ));
-                    }
-                };
-                if values.len() > limits.max_collection_items {
-                    return Err(RuntimeError::new(
-                        "R_COLLECTION_LIMIT",
-                        "bytes_join exceeds the configured item limit",
-                        instruction.span,
-                    ));
-                }
-                let mut total = 0usize;
-                for value in values.iter() {
-                    let Value::Bytes(bytes) = value else {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_join requires List[Bytes]",
-                            instruction.span,
-                        ));
-                    };
-                    total = total.checked_add(bytes.len()).ok_or_else(|| {
-                        RuntimeError::new(
-                            "R_ALLOCATION_LIMIT",
-                            "joined byte value length overflow",
-                            instruction.span,
-                        )
-                    })?;
-                    if total > 64 * 1024 * 1024 {
-                        return Err(RuntimeError::new(
-                            "R_ALLOCATION_LIMIT",
-                            "joined byte value exceeds the 64 MiB limit",
-                            instruction.span,
-                        ));
-                    }
-                }
-                charge_allocation(budget.as_ref(), total, instruction.span)?;
-                let mut bytes = Vec::with_capacity(total);
-                for value in values.iter() {
-                    if let Value::Bytes(part) = value {
-                        bytes.extend_from_slice(part);
-                    }
-                }
-                push_stack!(Value::Bytes(Shared::new(bytes)));
+                let values = pop!();
+                push_stack!(run_bytes_join(
+                    values,
+                    limits,
+                    budget.as_ref(),
+                    instruction.span
+                )?);
             }
             Op::Float64Bits => match pop!() {
                 Value::Float64(value) => {
@@ -3703,7 +3674,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         push_stack!(value);
                     }
                     (Value::Map(items), Value::Text(key)) => {
-                        let value = items.get(key.as_ref()).cloned().ok_or_else(|| {
+                        let value = items.get_text(&key).cloned().ok_or_else(|| {
                             RuntimeError::new(
                                 "R_MAP_KEY_MISSING",
                                 format!("map has no key `{key}`"),
@@ -3824,7 +3795,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                             return Err(error);
                         }
-                        Shared::make_mut(shared).push(value);
+                        let items = Shared::make_mut(shared);
+                        if items.len() == items.capacity() {
+                            limit_list_growth(items, budget.as_ref());
+                        }
+                        items.push(value);
                         push_stack!(list_value);
                         continue;
                     }
@@ -3837,7 +3812,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         let Value::Float64(value) = value else {
                             unreachable!()
                         };
-                        Shared::make_mut(shared).push(value);
+                        let items = Shared::make_mut(shared);
+                        if items.len() == items.capacity() {
+                            limit_list_growth(items, budget.as_ref());
+                        }
+                        items.push(value);
                         push_stack!(list_value);
                         continue;
                     }
@@ -3918,6 +3897,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             ));
                         }
                         let shared = Shared::strong_count(items) > 1;
+                        let reserved = if !shared && items.capacity() == len {
+                            limit_list_growth(Shared::make_mut(items), budget.as_ref())
+                        } else {
+                            0
+                        };
+                        charge_allocation(budget.as_ref(), reserved, instruction.span)?;
                         let capacity = items.capacity();
                         let allocation = if shared || capacity == len {
                             let grown_capacity =
@@ -3947,6 +3932,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             ));
                         }
                         let shared = Shared::strong_count(items) > 1;
+                        let reserved = if !shared && items.capacity() == len {
+                            limit_list_growth(Shared::make_mut(items), budget.as_ref())
+                        } else {
+                            0
+                        };
+                        charge_allocation(budget.as_ref(), reserved, instruction.span)?;
                         let capacity = items.capacity();
                         let allocation = if shared || capacity == len {
                             let grown_capacity =
@@ -4682,44 +4673,14 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
             }
             Op::Return => {
                 let result = pop!();
-                // Checking every item of a returned list or map on every return makes each call
-                // cost as much as the collection is large. The items were checked when they went
-                // in (the verifier types every operation, and each collection update and host
-                // result is limit-checked), so a collection is checked here by its own kind and
-                // size only. A record is checked the same way: its name and field count, its
-                // scalar fields' limits and its collections' sizes, not what they hold.
-                let shallow = matches!(
-                    (&result, &f.result),
-                    (Value::List(_), Type::List(_))
-                        | (Value::Map(_), Type::Map(_) | Type::IntMap(_))
-                );
-                if shallow {
-                    if let Some(error) = collection_size_error(&result, limits, instruction.span) {
-                        return Err(error);
-                    }
-                } else if holds_record(&result) {
-                    if !value_matches_shallow(&result, &f.result, &host.artifact().records) {
-                        return Err(RuntimeError::new(
-                            "R_RETURN_INVALID",
-                            "function returned a value with an invalid type",
-                            instruction.span,
-                        ));
-                    }
-                    if let Some(error) = stored_value_limit_error(&result, limits, instruction.span)
-                    {
-                        return Err(error);
-                    }
-                } else {
-                    if !value_matches(&result, &f.result, &host.artifact().records) {
-                        return Err(RuntimeError::new(
-                            "R_RETURN_INVALID",
-                            "function returned a value with an invalid type",
-                            instruction.span,
-                        ));
-                    }
-                    if let Some(error) = value_limit_error(&result, limits, instruction.span) {
-                        return Err(error);
-                    }
+                if let Some(error) = returned_value_error(
+                    &result,
+                    f,
+                    &host.artifact().records,
+                    limits,
+                    instruction.span,
+                ) {
+                    return Err(error);
                 }
                 pool.give(locals);
                 pool.give(stack);
@@ -4830,7 +4791,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
 /// These operations were reached through forwarding wrappers whose return applied the
 /// value limits; the check stays now that they are called directly. `CsvNext` checks its own
 /// row, where it knows the shape.
-fn host_result_needs_limit_check(op: &Op) -> bool {
+#[doc(hidden)]
+pub fn host_result_needs_limit_check(op: &Op) -> bool {
     matches!(
         op,
         Op::JsonTryGet
@@ -5893,6 +5855,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Fs(function) => function.op_name(),
         Op::Regex(function) => function.op_name(),
         Op::Xml(function) => function.op_name(),
+        Op::Html(function) => function.op_name(),
+        Op::Document(function) => function.op_name(),
         Op::Charset(function) => function.op_name(),
         Op::Parquet(function) => function.op_name(),
         Op::Frames(function) => function.op_name(),
@@ -5979,6 +5943,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::UnicodeCaselessEq => "UnicodeCaselessEq",
         Op::UnicodeVersion => "UnicodeVersion",
         Op::UnicodeLocales => "UnicodeLocales",
+        Op::UnicodeBidiLevels => "UnicodeBidiLevels",
+        Op::UnicodeBidiReorder => "UnicodeBidiReorder",
         Op::IntToTextRadix => "IntToTextRadix",
         Op::TextParseIntRadix => "TextParseIntRadix",
         Op::StdinReadLine => "StdinReadLine",
@@ -6153,6 +6119,37 @@ pub struct AllocationPool {
     /// what the process holds, as every worker would be given the whole limit that way: a worker
     /// that needs more than its share is refused and its item runs again after the others.
     share_only: AtomicBool,
+    /// Numberings of packed text columns kept for this run, oldest first. Their bytes are charged
+    /// to this pool, and they are dropped before a charge is refused.
+    kept: std::sync::Mutex<Vec<frames_packed::Kept>>,
+    /// The bytes charged for `kept`.
+    kept_bytes: AtomicUsize,
+    /// Whether machine code is running under this allowance: its charges are measured.
+    measured: AtomicBool,
+    /// The part of the allowance set aside while machine code runs: `remaining` then holds
+    /// only what may be charged before the allowance is next compared with the memory the
+    /// process holds, and the charge that runs it out makes the comparison (`take_parked`).
+    /// A charge that fits costs nothing more for it. 0 when no comparison is due: machine
+    /// code is not running, there is nothing to compare with (no probe, a worker's share),
+    /// or worker threads share the pool.
+    parked: AtomicUsize,
+    /// The least the whole allowance was up to the last change of `parked`, and what parallel
+    /// calls committed: `low` counts `remaining` alone since then.
+    low_before: AtomicUsize,
+    /// The bytes machine code may still charge before the next comparison, as it was when
+    /// machine code was last left: what the interpreter charges in between does not count.
+    /// `usize::MAX` where there is nothing to compare with.
+    unchecked: AtomicUsize,
+    /// The bytes of the last charge that was refused, 0 when none was since it was last
+    /// cleared (`Budget::take_refused_bytes`).
+    last_refused: AtomicUsize,
+}
+
+/// The bytes charged between two comparisons of the allowance with the memory held: a 32nd of
+/// the limit, between 256 KiB and 4 MiB. What a charge leaves out (the spare room of a list
+/// that doubles, the room an allocator keeps) is found within this much charging.
+fn live_check_step(limit: usize) -> usize {
+    (limit / 32).clamp(256 * 1024, 4 * 1024 * 1024)
 }
 
 thread_local! {
@@ -6198,9 +6195,69 @@ pub fn set_live_memory_probe(probe: fn() -> usize) {
     let _ = LIVE_MEMORY_PROBE.set(probe);
 }
 
+static THREAD_MEMORY_RELEASE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Registers what a worker thread calls when a job of its ends, to hand the memory it freed
+/// to the other threads (an allocator that keeps free lists for each thread). Only the first
+/// registration counts.
+pub fn set_thread_memory_release(release: fn()) {
+    let _ = THREAD_MEMORY_RELEASE.set(release);
+}
+
+/// Hands on the memory this thread freed, where a release is registered.
+pub fn release_thread_memory() {
+    if let Some(release) = THREAD_MEMORY_RELEASE.get() {
+        release();
+    }
+}
+
+static FREED_PAGE_RETURN: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Registers what makes large blocks give their pages back to the system as they are freed
+/// (on) and stops it (off), for an allocator under which a freed block's pages stay with the
+/// process until a request of its size comes. Only the first registration counts.
+pub fn set_freed_page_return(switch: fn(bool)) {
+    let _ = FREED_PAGE_RETURN.set(switch);
+}
+
+/// Runs `free` with large blocks giving their pages back to the system as they are freed,
+/// where that is registered: for a megabyte or more of one form of a value that the run is
+/// about to make again in another.
+pub fn returning_freed_pages<R>(free: impl FnOnce() -> R) -> R {
+    match FREED_PAGE_RETURN.get() {
+        Some(switch) => {
+            switch(true);
+            let freed = free();
+            switch(false);
+            freed
+        }
+        None => free(),
+    }
+}
+
 /// The memory the process holds, when a probe is registered.
 pub fn live_memory() -> Option<usize> {
     LIVE_MEMORY_PROBE.get().map(|probe| probe())
+}
+
+static LIVE_MEMORY_SHARED: AtomicBool = AtomicBool::new(false);
+
+/// Says the process runs several programs at once, each under its own limit (`guion test`
+/// runs its tests side by side). The memory the process holds is then no measure of one of
+/// them, so growth is not held to it and machine code's charges are not compared with it;
+/// each program is held by its charges, refilled from the memory held as before.
+pub fn set_live_memory_shared(shared: bool) {
+    LIVE_MEMORY_SHARED.store(shared, Ordering::Relaxed);
+}
+
+/// The memory this run holds, where the process holds no other run's (`live_memory`, unless
+/// `set_live_memory_shared` said otherwise).
+pub fn run_live_memory() -> Option<usize> {
+    if LIVE_MEMORY_SHARED.load(Ordering::Relaxed) {
+        None
+    } else {
+        live_memory()
+    }
 }
 
 impl AllocationPool {
@@ -6220,12 +6277,25 @@ impl AllocationPool {
             refused: AtomicBool::new(false),
             nested: AtomicBool::new(false),
             share_only: AtomicBool::new(false),
+            kept: std::sync::Mutex::new(Vec::new()),
+            kept_bytes: AtomicUsize::new(0),
+            measured: AtomicBool::new(false),
+            parked: AtomicUsize::new(0),
+            low_before: AtomicUsize::new(usize::MAX),
+            last_refused: AtomicUsize::new(0),
+            unchecked: AtomicUsize::new(if LIVE_MEMORY_PROBE.get().is_some() {
+                live_check_step(limit)
+            } else {
+                usize::MAX
+            }),
         }
     }
 
     /// Makes this allowance a worker's share: see `share_only`.
     pub fn limit_to_share(&self) {
         self.share_only.store(true, Ordering::Relaxed);
+        self.unchecked.store(usize::MAX, Ordering::Relaxed);
+        self.unpark();
     }
 
     /// Notes that a parallel call was made under this allowance.
@@ -6243,6 +6313,27 @@ impl AllocationPool {
         self.low
             .load(Ordering::Relaxed)
             .min(self.remaining.load(Ordering::Relaxed))
+            .saturating_add(self.parked.load(Ordering::Relaxed))
+            .min(self.low_before.load(Ordering::Relaxed))
+    }
+
+    /// Divides the allowance anew: `left` to charge from and `parked` set aside. Only the
+    /// thread that runs under the pool does it, and never while worker threads share it.
+    fn repark(&self, left: usize, parked: usize) {
+        self.low_before
+            .fetch_min(self.low_water(), Ordering::Relaxed);
+        self.remaining.store(left, Ordering::Relaxed);
+        self.parked.store(parked, Ordering::Relaxed);
+        self.low.store(left, Ordering::Relaxed);
+    }
+
+    /// Puts what was set aside back into the allowance charges are taken from.
+    fn unpark(&self) {
+        let parked = self.parked.load(Ordering::Relaxed);
+        if parked != 0 {
+            let left = self.remaining.load(Ordering::Relaxed);
+            self.repark(left.saturating_add(parked), 0);
+        }
     }
 
     /// Notes that a limit refused something under this allowance.
@@ -6262,6 +6353,11 @@ impl AllocationPool {
     /// mark shows it. The committed charges fit by construction.
     pub fn commit_parallel(&self, started_at: usize, net: usize, peak: usize, refused: bool) {
         let left = self.remaining.load(Ordering::Relaxed);
+        if net > left {
+            // More than the part charges are taken from: the part set aside pays too.
+            self.unpark();
+        }
+        let left = self.remaining.load(Ordering::Relaxed);
         self.remaining
             .store(left.saturating_sub(net), Ordering::Relaxed);
         // What the workers used is charged here, on the thread that made the call, so a tally
@@ -6269,30 +6365,54 @@ impl AllocationPool {
         if self.tallies.load(Ordering::Relaxed) != 0 {
             tally_add(net.min(i64::MAX as usize) as i64);
         }
-        self.low
+        self.low_before
             .fetch_min(started_at.saturating_sub(peak), Ordering::Relaxed);
         if refused {
             self.note_refusal();
         }
     }
 
+    /// The whole allowance: what charges are taken from and what is set aside.
     pub fn remaining(&self) -> usize {
-        self.remaining.load(Ordering::Relaxed)
+        self.remaining
+            .load(Ordering::Relaxed)
+            .saturating_add(self.parked.load(Ordering::Relaxed))
     }
 
-    /// Mark the pool as shared with worker threads; call it before starting them.
+    /// Mark the pool as shared with worker threads; call it before starting them. Nothing
+    /// stays set aside while they charge it.
     pub fn begin_sharing(&self) {
+        if self.sharers.load(Ordering::Relaxed) == 0 {
+            self.unpark();
+        }
         self.sharers.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Call it after every worker started since `begin_sharing` has been joined.
     pub fn end_sharing(&self) {
-        self.sharers.fetch_sub(1, Ordering::Relaxed);
+        if self.sharers.fetch_sub(1, Ordering::Relaxed) == 1
+            && self.measured.load(Ordering::Relaxed)
+        {
+            self.park_unchecked();
+        }
+    }
+
+    /// Sets aside all but what machine code may charge before the next comparison.
+    fn park_unchecked(&self) {
+        let unchecked = self.unchecked.load(Ordering::Relaxed);
+        let left = self.remaining.load(Ordering::Relaxed);
+        // Nothing to compare with, or less left than may go unchecked: no comparison.
+        if left > unchecked && self.parked.load(Ordering::Relaxed) == 0 {
+            self.repark(unchecked, left - unchecked);
+        }
     }
 
     #[inline]
     fn take(&self, bytes: usize, floor: usize) -> bool {
-        self.try_take(bytes, floor) || self.refill_from_live_memory(bytes, floor)
+        self.try_take(bytes, floor)
+            || self.take_parked(bytes, floor)
+            || self.refill_from_live_memory(bytes, floor)
+            || self.take_by_dropping_kept(bytes, floor)
     }
 
     #[inline]
@@ -6312,6 +6432,71 @@ impl AllocationPool {
             .is_ok()
     }
 
+    /// `take` without giving up anything kept for reuse.
+    fn take_keeping(&self, bytes: usize, floor: usize) -> bool {
+        self.try_take(bytes, floor)
+            || self.take_parked(bytes, floor)
+            || self.refill_from_live_memory(bytes, floor)
+    }
+
+    /// Starts or stops measuring the charges made under this allowance (machine code is
+    /// entered or left), and says whether they were measured before. What was left to charge
+    /// before the next comparison is carried from one stretch of machine code to the next.
+    #[inline]
+    fn measure(&self, on: bool) -> bool {
+        let was = self.measured.load(Ordering::Relaxed);
+        if was != on {
+            self.measured.store(on, Ordering::Relaxed);
+            if self.sharers.load(Ordering::Relaxed) == 0 {
+                if on {
+                    self.park_unchecked();
+                } else if self.parked.load(Ordering::Relaxed) != 0 {
+                    self.unchecked
+                        .store(self.remaining.load(Ordering::Relaxed), Ordering::Relaxed);
+                    self.unpark();
+                }
+            }
+        }
+        was
+    }
+
+    /// A charge found less than it needs in `remaining` while part of the allowance is set
+    /// aside: machine code has charged a `live_check_step` since the last comparison. Lowers
+    /// the allowance to the limit minus the memory actually held when the charges made so far
+    /// left more than that, sets aside all but the next step, then retries. Machine code
+    /// charges what the interpreter would for the same values and holds them in an arena that
+    /// takes room of its own, so its charges fall short of what it holds, and the process
+    /// would hold more than the limit until the allowance ran out.
+    #[cold]
+    fn take_parked(&self, bytes: usize, floor: usize) -> bool {
+        let parked = self.parked.load(Ordering::Relaxed);
+        if parked == 0 || self.sharers.load(Ordering::Relaxed) != 0 {
+            return false;
+        }
+        let whole = self
+            .remaining
+            .load(Ordering::Relaxed)
+            .saturating_add(parked);
+        let Some(held) = run_live_memory() else {
+            self.repark(whole, 0);
+            self.unchecked.store(usize::MAX, Ordering::Relaxed);
+            return self.try_take(bytes, floor);
+        };
+        self.divide(whole.min(self.limit.saturating_sub(held)), bytes, floor);
+        self.try_take(bytes, floor)
+    }
+
+    /// Divides an allowance of `whole` so that a charge of `bytes` above `floor` and a
+    /// `live_check_step` after it are taken before the next comparison.
+    fn divide(&self, whole: usize, bytes: usize, floor: usize) {
+        let left = whole.min(
+            bytes
+                .saturating_add(floor)
+                .saturating_add(live_check_step(self.limit)),
+        );
+        self.repark(left, whole - left);
+    }
+
     /// Resets the allowance to the limit minus the memory actually held, then retries.
     #[cold]
     fn refill_from_live_memory(&self, bytes: usize, floor: usize) -> bool {
@@ -6322,7 +6507,23 @@ impl AllocationPool {
             return false;
         };
         let refilled = self.limit.saturating_sub(held);
-        self.remaining.fetch_max(refilled, Ordering::Relaxed);
+        let measured = self.measured.load(Ordering::Relaxed);
+        if self.sharers.load(Ordering::Relaxed) == 0 {
+            let whole = self.remaining().max(refilled);
+            if measured {
+                // The allowance is what the memory held leaves: the next comparison is a
+                // step away.
+                self.divide(whole, bytes, floor);
+            } else {
+                self.repark(whole, 0);
+            }
+        } else {
+            self.remaining.fetch_max(refilled, Ordering::Relaxed);
+        }
+        if !measured {
+            self.unchecked
+                .store(live_check_step(self.limit), Ordering::Relaxed);
+        }
         self.try_take(bytes, floor)
     }
 
@@ -6550,6 +6751,33 @@ impl Budget {
         }
     }
 
+    /// Says whether machine code runs under this budget from now on, and returns what was
+    /// said before. While it does, its charges are compared with the memory held as they add
+    /// up, where a probe of it is registered. Turning it on forgets the last refused charge.
+    #[inline]
+    pub fn measure_charges(&self, on: bool) -> bool {
+        if on && self.allocation.last_refused.load(Ordering::Relaxed) != 0 {
+            self.allocation.last_refused.store(0, Ordering::Relaxed);
+        }
+        self.allocation.measure(on)
+    }
+
+    /// Whether machine code is running under this budget (`measure_charges`).
+    #[inline]
+    pub fn charges_measured(&self) -> bool {
+        self.allocation.measured.load(Ordering::Relaxed)
+    }
+
+    /// The bytes of the last charge this budget refused since machine code was entered or
+    /// this was last called, and 0 when it refused none. It is forgotten.
+    pub fn take_refused_bytes(&self) -> usize {
+        let refused = self.allocation.last_refused.load(Ordering::Relaxed);
+        if refused != 0 {
+            self.allocation.last_refused.store(0, Ordering::Relaxed);
+        }
+        refused
+    }
+
     #[inline]
     pub fn allocate(&self, bytes: usize) -> bool {
         // A zero-byte charge never changes the remaining budget and always fits.
@@ -6559,6 +6787,7 @@ impl Budget {
         let allocated = self.allocation.take(bytes, self.allocation_floor);
         if !allocated {
             self.allocation.note_refusal();
+            self.allocation.last_refused.store(bytes, Ordering::Relaxed);
         }
         if allocated {
             if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
@@ -6577,7 +6806,7 @@ impl Budget {
         if bytes == 0 {
             return true;
         }
-        let allocated = self.allocation.take(bytes, self.allocation_floor);
+        let allocated = self.allocation.take_keeping(bytes, self.allocation_floor);
         if allocated {
             if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
                 tally_add(bytes as i64);
@@ -6599,7 +6828,26 @@ impl Budget {
             .unwrap_or(0);
         remaining
             .max(refilled)
+            // What is kept for reuse is given up when it is needed.
+            .saturating_add(self.allocation.kept_bytes())
             .saturating_sub(self.allocation_floor)
+    }
+
+    /// The bytes this run may still hold by the memory the process holds now, when a probe is
+    /// registered: what a growth step is measured against before it is taken.
+    pub fn live_room(&self) -> Option<usize> {
+        run_live_memory().map(|held| {
+            self.allocation
+                .limit()
+                .saturating_sub(held)
+                .saturating_sub(self.allocation_floor)
+        })
+    }
+
+    /// The bytes a growing text or list may reserve beyond what it needs: half the room the
+    /// memory held leaves, or any number where no probe is registered.
+    pub fn growth_spare(&self) -> usize {
+        self.live_room().map_or(usize::MAX, |room| room / 2)
     }
 
     /// The most bytes an in-memory decompression may produce under this run: `ceiling`, and half of
@@ -6744,6 +6992,45 @@ pub fn allocation_limit_error(budget: &Budget, bytes: usize, span: Span) -> Runt
     RuntimeError::new("R_ALLOCATION_LIMIT", message, span)
 }
 
+/// The size of list storage from which a push that must grow it looks at the memory held.
+pub const LIST_GROWTH_CHECK_BYTES: usize = 1024 * 1024;
+
+/// Before a push grows a full list of `LIST_GROWTH_CHECK_BYTES` or more: where the memory the
+/// process holds leaves less than twice the room that doubling takes, the list is given room
+/// for an eighth more items, or for as many as half the room left holds, and the push that
+/// follows finds room and does not double. Returns the bytes reserved, for the caller to
+/// charge. Where not even a sixty-fourth more fits, the list is left as it is, and the charge
+/// for doubling it meets the limit. Nothing happens where no probe of the memory held is
+/// registered.
+#[inline]
+pub fn limit_list_growth<T>(items: &mut Vec<T>, budget: &Budget) -> usize {
+    let bytes = items.capacity().saturating_mul(size_of::<T>());
+    if bytes >= LIST_GROWTH_CHECK_BYTES {
+        grow_list_within_room(items, budget, bytes)
+    } else {
+        0
+    }
+}
+
+#[cold]
+fn grow_list_within_room<T>(items: &mut Vec<T>, budget: &Budget, doubling: usize) -> usize {
+    let Some(room) = budget.live_room() else {
+        return 0;
+    };
+    if doubling <= room / 2 {
+        return 0;
+    }
+    let capacity = items.capacity();
+    let fitting = room / 2 / size_of::<T>().max(1);
+    let more = (capacity / 8).min(fitting);
+    if more < capacity / 64 {
+        return 0;
+    }
+    // A failure leaves the list as it is, and the push reports it.
+    let _ = items.try_reserve_exact(more);
+    (items.capacity() - capacity).saturating_mul(size_of::<T>())
+}
+
 /// The clone charge for the common values, without a call.
 #[inline(always)]
 pub fn cloned_value_allocation_fast(value: &Value) -> usize {
@@ -6752,6 +7039,24 @@ pub fn cloned_value_allocation_fast(value: &Value) -> usize {
         Value::Json(_) | Value::Map(_) | Value::List(_) | Value::Text(_) => 0,
         // As `cloned_payload_allocation` charges a record.
         Value::Record(name, _) => size_of::<String>().saturating_add(name.len()),
+        // As `cloned_value_allocation` charges one wrapper around a scalar or shared data:
+        // the wrapper.
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner)
+            if matches!(
+                **inner,
+                Value::Int(_)
+                    | Value::Bool(_)
+                    | Value::Float64(_)
+                    | Value::Unit
+                    | Value::OptionNone
+                    | Value::Json(_)
+                    | Value::Map(_)
+                    | Value::List(_)
+                    | Value::Text(_)
+            ) =>
+        {
+            size_of::<Value>()
+        }
         _ => cloned_value_allocation(value),
     }
 }
@@ -6857,6 +7162,11 @@ pub fn cloned_value_allocation(value: &Value) -> usize {
         .saturating_add(cloned_payload_allocation(value))
 }
 
+/// What a copy of a resource handle is charged beside its kind's name. The charge is part of
+/// what a program can observe at an allocation limit, so it is a number of its own and not the
+/// size of the handle's layout.
+const NATIVE_RESOURCE_BYTES: usize = 40;
+
 #[inline]
 fn cloned_payload_allocation(value: &Value) -> usize {
     match value {
@@ -6883,7 +7193,7 @@ fn cloned_payload_allocation(value: &Value) -> usize {
             .saturating_add(error.message.len())
             .saturating_add(error.trace.len().saturating_mul(size_of::<Span>())),
         Value::NativeResource(resource) => {
-            size_of::<NativeResourceValue>().saturating_add(resource.kind().len())
+            NATIVE_RESOURCE_BYTES.saturating_add(resource.kind().len())
         }
         // Lists, maps, and JSON trees use shared immutable storage.
         Value::List(_) | Value::Float64List(_) | Value::Map(_) | Value::Json(_) => 0,
@@ -6893,7 +7203,7 @@ fn cloned_payload_allocation(value: &Value) -> usize {
 
 #[inline]
 fn replace_map_value(values: &mut TextMap, key: &SharedText, value: Value) {
-    if let Some(existing_value) = values.get_mut(key) {
+    if let Some(existing_value) = values.get_text_mut(key) {
         *existing_value = value;
     } else {
         values.insert(SharedText::clone(key), value);
@@ -7092,12 +7402,7 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
                 item_count: items.len(),
                 oversized_integer: false,
                 allocation_bytes: size_of::<SharedJson>()
-                    .saturating_add(size_of::<Vec<Shared<SharedJson>>>())
-                    .saturating_add(
-                        items
-                            .capacity()
-                            .saturating_mul(size_of::<Shared<SharedJson>>()),
-                    ),
+                    .saturating_add(json_array_bytes(items.capacity())),
                 encoded_len: 2usize.saturating_add(items.len().saturating_sub(1)),
             };
             for item in items.iter() {
@@ -7114,8 +7419,7 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
                 depth: 1,
                 item_count: items.len(),
                 oversized_integer: false,
-                allocation_bytes: size_of::<SharedJson>()
-                    .saturating_add(size_of::<guion_json::Members<String, Shared<SharedJson>>>()),
+                allocation_bytes: size_of::<SharedJson>().saturating_add(json_object_bytes()),
                 encoded_len: 2usize.saturating_add(items.len().saturating_sub(1)),
             };
             for (key, child_value) in items.iter() {
@@ -7125,8 +7429,7 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
                 metrics.oversized_integer |= child.oversized_integer;
                 metrics.allocation_bytes = metrics
                     .allocation_bytes
-                    .saturating_add(size_of::<String>() + key.len())
-                    .saturating_add(size_of::<Shared<SharedJson>>() * 3);
+                    .saturating_add(json_member_bytes(key));
                 metrics.encoded_len = metrics
                     .encoded_len
                     .saturating_add(encoded_json_string_len(key))
@@ -7136,6 +7439,43 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
             metrics
         }
     }
+}
+
+/// What a shared JSON array is charged beyond its node: the list and its slots. These charges are
+/// the language's accounting and stay as they are whatever the value's layout.
+#[inline]
+pub(crate) fn json_array_bytes(capacity: usize) -> usize {
+    size_of::<Vec<Shared<SharedJson>>>()
+        .saturating_add(capacity.saturating_mul(size_of::<Shared<SharedJson>>()))
+}
+
+/// What a shared JSON object is charged beyond its node, without its members.
+#[inline]
+pub(crate) fn json_object_bytes() -> usize {
+    JSON_OBJECT_BYTES
+}
+
+/// What an object is charged for itself. The charge is part of what a program can observe at an
+/// allocation limit, so it is a number of its own and not the size of the object's layout.
+const JSON_OBJECT_BYTES: usize = 24;
+
+/// What one member of a shared JSON object is charged beyond its value.
+#[inline]
+pub(crate) fn json_member_bytes(key: &str) -> usize {
+    (size_of::<String>() + key.len()).saturating_add(size_of::<Shared<SharedJson>>() * 3)
+}
+
+/// [`finish_shared_json`] for a value measured while it was built.
+pub fn finish_measured_json(
+    value: SharedJson,
+    metrics: &JsonMetrics,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    validate_json_metrics(metrics, limits, span)?;
+    charge_allocation(budget, metrics.allocation_bytes, span)?;
+    Ok(Value::Json(Shared::new(value)))
 }
 
 pub fn finish_shared_json(
@@ -7231,8 +7571,7 @@ pub fn shared_json_set_local_allocation(value: &Shared<SharedJson>, key: &str) -
         0
     };
     if outer_shared || Shared::strong_count(fields) > 1 {
-        allocation =
-            allocation.saturating_add(size_of::<guion_json::Members<String, Shared<SharedJson>>>());
+        allocation = allocation.saturating_add(JSON_OBJECT_BYTES);
         for existing_key in fields.keys() {
             allocation = allocation
                 .saturating_add(size_of::<String>() + existing_key.len())
@@ -7288,11 +7627,40 @@ fn find_record<'a>(
     records
         .iter()
         .find(|record| guion_model::RecordName::ptr_eq(&record.name, name))
-        .or_else(|| {
-            records
-                .iter()
-                .find(|record| record.name.as_str() == name.as_str())
-        })
+        .or_else(|| find_record_by_text(records, name.as_str()))
+}
+
+thread_local! {
+    /// The records [`find_record_by_text`] searched last, by address, and where it found the
+    /// name.
+    static LAST_RECORD_FOUND: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The definition named `name`, for a record the runtime made with a name of its own (an
+/// error, an instant, a row). A loop makes the same kind of record again and again, so the
+/// definition found last is tried before the definitions are searched.
+#[inline(never)]
+fn find_record_by_text<'a>(
+    records: &'a [guion_model::RecordDefinition],
+    name: &str,
+) -> Option<&'a guion_model::RecordDefinition> {
+    let address = records.as_ptr() as usize;
+    let (last_address, last) = LAST_RECORD_FOUND.get();
+    if last_address == address {
+        // The name is compared, so an address that now holds other records only costs the
+        // search below.
+        if let Some(record) = records.get(last) {
+            if record.name.as_str() == name {
+                return Some(record);
+            }
+        }
+    }
+    let found = records
+        .iter()
+        .position(|record| record.name.as_str() == name)?;
+    LAST_RECORD_FOUND.set((address, found));
+    records.get(found)
 }
 
 pub use guion_model::adopt_record_names;
@@ -8664,7 +9032,8 @@ pub fn splitmix64_mix(state: u64) -> u64 {
 }
 
 /// The `Result[T, FileError]` type a filesystem function pushes.
-fn fs_result_type(function: FsFunction) -> Type {
+#[doc(hidden)]
+pub fn fs_result_type(function: FsFunction) -> Type {
     let ok = match function {
         FsFunction::Exists | FsFunction::IsLink => Type::Bool,
         FsFunction::Kind | FsFunction::TempDir | FsFunction::TempFile => Type::Text,
@@ -8738,7 +9107,8 @@ fn net_signature(function: guion_model::NetFunction) -> (Vec<Type>, Type) {
 /// The type a regex function pushes: `Result[T, Text]` for the original functions (the error is the
 /// pattern's compile message) and `Result[T, StdError]` for the format 104 ones; `escape` cannot
 /// fail.
-pub(crate) fn regex_result_type(function: RegexFunction) -> Type {
+#[doc(hidden)]
+pub fn regex_result_type(function: RegexFunction) -> Type {
     let list = |t: Type| Type::List(Box::new(t));
     let (ok, error) = match function {
         RegexFunction::IsMatch => (Type::Bool, Type::Text),
@@ -9741,7 +10111,8 @@ fn apply_crypto(
 }
 
 /// Operand and result types of a codec function; operands are listed in push order.
-fn codec_signature(function: CodecFunction) -> (Vec<Type>, Type) {
+#[doc(hidden)]
+pub fn codec_signature(function: CodecFunction) -> (Vec<Type>, Type) {
     let option = |inner: Type| Type::Option(Box::new(inner));
     match function {
         CodecFunction::Base64Encode
@@ -10222,6 +10593,174 @@ fn bytes_count(data: &[u8], needle: &[u8]) -> usize {
     count
 }
 
+/// A `Codec` instruction over its operands (in push order), with its errors and charges. The
+/// interpreter and machine code both run it.
+#[doc(hidden)]
+pub fn run_codec(
+    function: CodecFunction,
+    operands: Vec<Value>,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    if let (CodecFunction::BytesAt, [Value::Bytes(bytes), Value::Int(index)]) =
+        (function, operands.as_slice())
+    {
+        if let Some(index) = index.to_usize().filter(|index| *index >= bytes.len()) {
+            return Err(RuntimeError::new(
+                "R_INDEX_BOUNDS",
+                format!(
+                    "bytes index {index} is out of range for length {}",
+                    bytes.len()
+                ),
+                span,
+            ));
+        }
+    }
+    let value = apply_codec(function, operands)
+        .map_err(|(code, message)| RuntimeError::new(code, message, span))?;
+    if matches!(value, Value::Int(_)) {
+        if let Some(error) = value_limit_error(&value, limits, span) {
+            return Err(error);
+        }
+    }
+    charge_allocation(budget, new_value_allocation(&value), span)?;
+    Ok(value)
+}
+
+/// A regex operation, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_regex(
+    function: RegexFunction,
+    operands: Vec<Value>,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let value = apply_regex(function, operands)
+        .map_err(|(code, message)| RuntimeError::new(code, message, span))?;
+    charge_allocation(budget, new_value_allocation(&value), span)?;
+    Ok(value)
+}
+
+/// `bytes_from_ints`, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_bytes_from_ints(
+    values: Value,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let invalid =
+        || RuntimeError::new("R_TYPE_INVALID", "bytes_from_ints requires List[Int]", span);
+    let Value::List(values) = values else {
+        return Err(invalid());
+    };
+    if values.len() > limits.max_collection_items {
+        return Err(RuntimeError::new(
+            "R_COLLECTION_LIMIT",
+            "bytes_from_ints exceeds the configured item limit",
+            span,
+        ));
+    }
+    if values.len() > 64 * 1024 * 1024 {
+        return Err(RuntimeError::new(
+            "R_ALLOCATION_LIMIT",
+            "byte value exceeds the 64 MiB limit",
+            span,
+        ));
+    }
+    let mut bytes = Vec::with_capacity(values.len());
+    for value in values.iter() {
+        let Value::Int(value) = value else {
+            return Err(invalid());
+        };
+        let Some(byte) = value.to_usize().filter(|byte| *byte <= 255) else {
+            return Err(RuntimeError::new(
+                "R_BYTE_RANGE",
+                "bytes_from_ints items must be between 0 and 255",
+                span,
+            ));
+        };
+        bytes.push(byte as u8);
+    }
+    charge_allocation(budget, bytes.capacity(), span)?;
+    Ok(Value::Bytes(Shared::new(bytes)))
+}
+
+/// `bytes_join`, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_bytes_join(
+    values: Value,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let invalid = || RuntimeError::new("R_TYPE_INVALID", "bytes_join requires List[Bytes]", span);
+    let Value::List(values) = values else {
+        return Err(invalid());
+    };
+    if values.len() > limits.max_collection_items {
+        return Err(RuntimeError::new(
+            "R_COLLECTION_LIMIT",
+            "bytes_join exceeds the configured item limit",
+            span,
+        ));
+    }
+    let mut total = 0usize;
+    for value in values.iter() {
+        let Value::Bytes(bytes) = value else {
+            return Err(invalid());
+        };
+        total = total.checked_add(bytes.len()).ok_or_else(|| {
+            RuntimeError::new(
+                "R_ALLOCATION_LIMIT",
+                "joined byte value length overflow",
+                span,
+            )
+        })?;
+        if total > 64 * 1024 * 1024 {
+            return Err(RuntimeError::new(
+                "R_ALLOCATION_LIMIT",
+                "joined byte value exceeds the 64 MiB limit",
+                span,
+            ));
+        }
+    }
+    charge_allocation(budget, total, span)?;
+    let mut bytes = Vec::with_capacity(total);
+    for value in values.iter() {
+        if let Value::Bytes(part) = value {
+            bytes.extend_from_slice(part);
+        }
+    }
+    Ok(Value::Bytes(Shared::new(bytes)))
+}
+
+/// `bytes_from_text`, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_bytes_from_text(
+    text: Value,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Text(text) = text else {
+        return Err(RuntimeError::new(
+            "R_TYPE_INVALID",
+            "bytes_from_text requires Text",
+            span,
+        ));
+    };
+    if text.len() > 64 * 1024 * 1024 {
+        return Err(RuntimeError::new(
+            "R_ALLOCATION_LIMIT",
+            "byte value exceeds the 64 MiB limit",
+            span,
+        ));
+    }
+    charge_allocation(budget, text.len(), span)?;
+    Ok(Value::Bytes(Shared::new(text.as_bytes().to_vec())))
+}
+
 fn apply_codec(
     function: CodecFunction,
     mut operands: Vec<Value>,
@@ -10601,6 +11140,61 @@ mod tests {
         assert_eq!(taken, 60);
         assert_eq!(pool.remaining(), 0);
         assert!(!pool.take(1, 0));
+    }
+
+    /// While machine code runs, part of the allowance is set aside. Every reading of the
+    /// allowance counts it, a charge past what is left out takes from it, and leaving machine
+    /// code puts it back.
+    #[test]
+    fn an_allowance_set_aside_is_still_the_pools() {
+        let pool = AllocationPool::new(1_000);
+        assert!(pool.take(100, 0));
+        // As where a probe is registered: 50 bytes may be charged before a comparison.
+        pool.unchecked.store(50, Ordering::Relaxed);
+        assert!(!pool.measure(true));
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 850);
+        assert_eq!(pool.remaining(), 900);
+        assert_eq!(pool.low_water(), 900);
+        assert!(pool.take(20, 0));
+        assert_eq!(pool.remaining(), 880);
+        pool.give_back(5);
+        assert_eq!(pool.remaining(), 885);
+        assert_eq!(pool.low_water(), 880);
+        // Leaving machine code keeps what was left to charge before the comparison.
+        assert!(pool.measure(false));
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.unchecked.load(Ordering::Relaxed), 35);
+        assert_eq!(pool.remaining(), 885);
+        assert!(pool.take(300, 0));
+        assert_eq!(pool.low_water(), 585);
+        // The interpreter's charges in between did not count toward it.
+        pool.measure(true);
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 550);
+        // A parallel call's charges come out of the part set aside too.
+        pool.commit_parallel(585, 100, 150, false);
+        assert_eq!(pool.remaining(), 485);
+        assert_eq!(pool.low_water(), 435);
+        // No probe is registered here, so the charge that runs the part out finds nothing to
+        // compare with and takes from the whole allowance.
+        assert!(pool.take(400, 0));
+        assert_eq!(pool.remaining(), 85);
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 0);
+        assert!(!pool.take(86, 0));
+        assert!(pool.take(85, 0));
+        assert_eq!(pool.low_water(), 0);
+        pool.measure(false);
+        // Nothing stays set aside while worker threads share the pool.
+        pool.give_back(500);
+        pool.unchecked.store(50, Ordering::Relaxed);
+        pool.measure(true);
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 450);
+        pool.begin_sharing();
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 0);
+        assert!(pool.take(450, 0));
+        pool.end_sharing();
+        assert_eq!(pool.remaining(), 50);
+        pool.measure(false);
+        assert_eq!(pool.remaining(), 50);
     }
 
     #[test]
@@ -11021,13 +11615,43 @@ mod tests {
         })
     }
 
+    /// A `Load` is left out of the charges only for a local whose every `Load` gives a value
+    /// that is copied for nothing: the `Int` locals are, the `Option` local is not, and a local
+    /// that is never loaded stays charged.
+    #[test]
+    fn only_locals_of_values_copied_for_nothing_are_left_uncharged() {
+        let mut artifact = Artifact::clone(&register_test_artifact());
+        let ops = vec![
+            Op::Load(0),
+            Op::Store(2),
+            Op::Load(1),
+            Op::IsSome,
+            Op::JumpIfFalse(7),
+            Op::Load(2),
+            Op::Return,
+            Op::Load(0),
+            Op::Return,
+        ];
+        let function = &mut artifact.functions[0];
+        function.parameters = vec![Type::Int, Type::Option(Box::new(Type::Int))];
+        function.code = ops
+            .into_iter()
+            .map(|op| Instruction {
+                op,
+                span: Span::default(),
+            })
+            .collect();
+        let free = verify::locals_copied_without_charge(&artifact.functions[0], &artifact);
+        assert_eq!(free, [true, false, true, false]);
+    }
+
     #[test]
     fn register_form_matches_plain_execution_at_every_instruction_limit() {
         let artifact = register_test_artifact();
         let tables = Arc::new(build_register_programs(&artifact));
         assert!(
             tables
-                .get(0, &artifact.functions[0])
+                .get(0, &artifact)
                 .unwrap()
                 .covers_instruction_ranges(),
             "the test program must contain register instructions"
@@ -11148,10 +11772,7 @@ mod tests {
         let tables = Arc::new(build_register_programs(&artifact));
         for kind in ["Index", "MapHas", "CallSome", "CallNone"] {
             assert!(
-                tables
-                    .get(0, &artifact.functions[0])
-                    .unwrap()
-                    .has_kind(kind),
+                tables.get(0, &artifact).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11329,10 +11950,7 @@ mod tests {
             "ListPush",
         ] {
             assert!(
-                tables
-                    .get(0, &artifact.functions[0])
-                    .unwrap()
-                    .has_kind(kind),
+                tables.get(0, &artifact).unwrap().has_kind(kind),
                 "the test program must reach {kind}"
             );
         }
@@ -11573,7 +12191,7 @@ mod tests {
             records: vec![],
         });
         let tables = Arc::new(build_register_programs(&artifact));
-        let program = tables.get(0, &artifact.functions[0]).unwrap();
+        let program = tables.get(0, &artifact).unwrap();
         for kind in [
             "MapAddLocal { unwrap: false }",
             "MapAddLocal { unwrap: true }",
@@ -12013,7 +12631,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     tables
-                        .get(work, &host.artifact().functions[work])
+                        .get(work, host.artifact())
                         .is_some_and(|program| program.covers_instruction_ranges()),
                     "the loop in `work` has a register program"
                 );

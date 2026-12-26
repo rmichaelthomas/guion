@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bytes-search", "crates/regex", "crates/json", "crates/toml", "crates/encodings", "crates/xml", "crates/unicode", "crates/tz", "crates/ical", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
+members = ["crates/bytes-search", "crates/sort", "crates/zstd", "crates/deflate", "crates/pdf", "crates/office", "crates/workbook", "crates/image", "crates/regex", "crates/json", "crates/toml", "crates/encodings", "crates/xml", "crates/html", "crates/unicode", "crates/url", "crates/http", "crates/tz", "crates/ical", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
 exclude = ["embedding/ios-smoke"]
 
 [workspace.package]
@@ -10,12 +10,22 @@ license = "MIT"
 
 [workspace.dependencies]
 guion-bytes-search = { path = "crates/bytes-search" }
+guion-sort = { path = "crates/sort" }
+guion-zstd = { path = "crates/zstd" }
 guion-regex = { path = "crates/regex" }
 guion-json = { path = "crates/json" }
 guion-toml = { path = "crates/toml" }
 guion-encodings = { path = "crates/encodings" }
 guion-xml = { path = "crates/xml" }
+guion-html = { path = "crates/html" }
+guion-deflate = { path = "crates/deflate" }
+guion-pdf = { path = "crates/pdf" }
+guion-office = { path = "crates/office" }
+guion-workbook = { path = "crates/workbook" }
+guion-image = { path = "crates/image" }
 guion-unicode = { path = "crates/unicode" }
+guion-url = { path = "crates/url" }
+guion-http = { path = "crates/http" }
 guion-tz = { path = "crates/tz" }
 guion-ical = { path = "crates/ical" }
 guion-model = { path = "crates/model" }
@@ -45,8 +55,6 @@ ctr = "=0.9.2"
 aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
 rusqlite = { version = "=0.37.0", default-features = false, features = ["bundled", "hooks"] }
 libc = "=0.2.189"
-reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls"] }
-tokio = { version = "=1.53.2", features = ["rt-multi-thread", "time", "net", "macros"] }
 ring = "=0.17.14"
 
 
@@ -62,3 +70,23 @@ codegen-units = 1
 [profile.wasm-release]
 inherits = "release"
 strip = true
+
+# The readers of documents are optimised for size in the browser VM: the interpreter and the
+# kernels of the columns keep opt-level 3. vm-size-verification.md has the sizes and times.
+[profile.wasm-release.package.guion-pdf]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-office]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-workbook]
+opt-level = "z"
+
+[profile.wasm-release.package.guion-image]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-xml]
+opt-level = "s"
+
+[profile.wasm-release.package.guion-html]
+opt-level = "s"

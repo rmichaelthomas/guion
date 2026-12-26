@@ -35,7 +35,8 @@ fn parse_entries(column: Column, how: Text, format: Text) -> Result[List[Int], S
     var parsed: List[Int] = []
     var failed: List[Bool] = []
     var reasons: List[Text] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         var ok = false
         var value = 0
         var reason = ""
@@ -69,27 +70,35 @@ fn parse_entries(column: Column, how: Text, format: Text) -> Result[List[Int], S
         set reasons = list_push(reasons, reason)
     if len(parsed) == 0:
         return Ok(parsed)
-    let bad = array_take(array_bool(failed), column_codes(column))
+    let bad = array_take(array_bool(failed), column_codes(coded_column))
     let row = first_row(column, bad)
     if row >= 0:
-        let code = array_get(column_codes(column), row)
+        let code = array_get(column_codes(coded_column), row)
         return Err(cast_error(column, row, reasons[code]))
     return Ok(parsed)
 
 fn text_to_i64(column: Column, how: Text, format: Text) -> Result[Column, StdError]:
-    if how == "time" and len(column_dictionary(column)) > 0:
+    if how == "time" and column_packed(column):
+        # Text held as offsets and bytes is read where it lies; a row that does not read is worded below.
+        match column_packed_op(column, 21, [format], []):
+            Ok(made):
+                return Ok(column_from_timestamp(column_name(column), made.ints, column_valid(column)))
+            Err(problem):
+                let worded_below = true
+    let coded_column = column_coded(column)
+    if how == "time" and len(column_dictionary(coded_column)) > 0:
         # One native call reads every distinct text; a text that does not read falls back to the per-entry loop below, which
         # words the error for the first bad row.
-        match time_parse_timestamps(column_dictionary(column), format):
+        match time_parse_timestamps(column_dictionary(coded_column), format):
             Ok(batch):
                 if batch.first_error < 0:
-                    return Ok(column_from_timestamp(column_name(column), array_take(batch.micros, column_codes(column)), column_valid(column)))
+                    return Ok(column_from_timestamp(column_name(column), array_take(batch.micros, column_codes(coded_column)), column_valid(column)))
             Err(problem):
                 let nothing = 0
     let parsed = parse_entries(column, how, format)?
     var values = array_i64_zeros([column_len(column)])
     if len(parsed) > 0:
-        set values = array_take(array_i64(parsed), column_codes(column))
+        set values = array_take(array_i64(parsed), column_codes(coded_column))
     if how == "time":
         return Ok(column_from_timestamp(column_name(column), values, column_valid(column)))
     return Ok(column_from_i64(column_name(column), values, column_valid(column)))
@@ -97,7 +106,8 @@ fn text_to_i64(column: Column, how: Text, format: Text) -> Result[Column, StdErr
 fn text_to_f64(column: Column) -> Result[Column, StdError]:
     var parsed: List[Float64] = []
     var failed: List[Bool] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         match text_parse_decimal(text_trim(entry)):
             Ok(number):
                 set parsed = list_push(parsed, number)
@@ -107,10 +117,10 @@ fn text_to_f64(column: Column) -> Result[Column, StdError]:
                 set failed = list_push(failed, true)
     if len(parsed) == 0:
         return Ok(column_from_f64(column_name(column), array_f64_zeros([column_len(column)]), column_valid(column)))
-    let row = first_row(column, array_take(array_bool(failed), column_codes(column)))
+    let row = first_row(column, array_take(array_bool(failed), column_codes(coded_column)))
     if row >= 0:
         return Err(cast_error(column, row, "`" + column_cell_text(column, row) + "` is not a number"))
-    return Ok(column_from_f64(column_name(column), array_take(array_f64(parsed), column_codes(column)), column_valid(column)))
+    return Ok(column_from_f64(column_name(column), array_take(array_f64(parsed), column_codes(coded_column)), column_valid(column)))
 
 # The text of every row, in a text column (missing rows stay missing).
 fn to_text(column: Column) -> Column:
@@ -123,7 +133,10 @@ fn to_text(column: Column) -> Column:
             set texts = list_push(texts, column_cell_text(column, row))
             set row = row + 1
     let built = column_text(column_name(column), texts)
-    return unwrap(column_from_codes(column_name(column), column_codes(built), column_dictionary(built), column_valid(column)))
+    if column_packed(built):
+        return column_with_valid(built, column_valid(column))
+    let coded_built = column_coded(built)
+    return unwrap(column_from_codes(column_name(column), column_codes(coded_built), column_dictionary(coded_built), column_valid(column)))
 
 # The truthiness of one dictionary entry of a json column: false for `false`, `0`, `0.0`, `""`, `[]`
 # and `{}`, true for everything else.
@@ -298,7 +311,8 @@ fn parse_time_entry(text: Text) -> Option[Int]:
 fn text_to_counted(column: Column, kind: Text) -> Result[Column, StdError]:
     var values: List[Int] = []
     var failed: List[Bool] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         var found: Option[Int] = None
         if kind == "date":
             set found = parse_date_entry(entry)
@@ -313,7 +327,7 @@ fn text_to_counted(column: Column, kind: Text) -> Result[Column, StdError]:
                 set failed = list_push(failed, true)
     if len(values) == 0:
         return Ok(column_from_ints_kind(column_name(column), kind, array_i64_zeros([column_len(column)]), column_valid(column)))
-    let row = first_row(column, array_take(array_bool(failed), column_codes(column)))
+    let row = first_row(column, array_take(array_bool(failed), column_codes(coded_column)))
     if row >= 0:
         return Err(cast_error(column, row, "`" + column_cell_text(column, row) + "` is not a " + kind))
     if kind == "time":
@@ -323,12 +337,12 @@ fn text_to_counted(column: Column, kind: Text) -> Result[Column, StdError]:
             if value % 1000 != 0:
                 set fine = true
         if fine:
-            return Ok(column_with_meta(column_from_ints_kind(column_name(column), kind, array_take(array_i64(values), column_codes(column)), column_valid(column)), "unit", "ns"))
+            return Ok(column_with_meta(column_from_ints_kind(column_name(column), kind, array_take(array_i64(values), column_codes(coded_column)), column_valid(column)), "unit", "ns"))
         var micros: List[Int] = []
         for value in values:
             set micros = list_push(micros, value // 1000)
-        return Ok(column_from_ints_kind(column_name(column), kind, array_take(array_i64(micros), column_codes(column)), column_valid(column)))
-    return Ok(column_from_ints_kind(column_name(column), kind, array_take(array_i64(values), column_codes(column)), column_valid(column)))
+        return Ok(column_from_ints_kind(column_name(column), kind, array_take(array_i64(micros), column_codes(coded_column)), column_valid(column)))
+    return Ok(column_from_ints_kind(column_name(column), kind, array_take(array_i64(values), column_codes(coded_column)), column_valid(column)))
 
 fn cast_decimal(column: Column, params: List[Text]) -> Result[Column, StdError]:
     var precision = 38

@@ -618,10 +618,11 @@ fn rows_that_do_not_cast(column: Column, kind: Text) -> Array[bool]:
     let valid = column_valid(column)
     var bad: List[Bool] = []
     let dictionary_coded = column_kind(column) == "text" or column_kind(column) == "json"
+    let coded = column_coded(column)
     var verdicts: List[Int] = []
     if dictionary_coded:
         var at = 0
-        while at < len(column_dictionary(column)):
+        while at < len(coded.dictionary):
             set verdicts = list_push(verdicts, -1)
             set at = at + 1
     var row = 0
@@ -629,7 +630,7 @@ fn rows_that_do_not_cast(column: Column, kind: Text) -> Array[bool]:
         if not array_get(valid, row):
             set bad = list_push(bad, false)
         else if dictionary_coded:
-            let code = array_get(column_codes(column), row)
+            let code = array_get(coded.codes, row)
             if verdicts[code] < 0:
                 var failed = 0
                 if not is_ok(column_cast(column_take(column, array_i64([row])), kind)):
@@ -711,7 +712,8 @@ fn to_numeric_plain(column: Column, errors: Text, downcast: Text) -> Result[Colu
     var ints: List[Int] = []
     var floats: List[Float64] = []
     var status: List[Int] = []
-    for entry in column_dictionary(text):
+    let coded_text = column_coded(text)
+    for entry in column_dictionary(coded_text):
         let trimmed = text_trim_native(entry)
         var done = false
         if is_nan_text(trimmed):
@@ -744,7 +746,7 @@ fn to_numeric_plain(column: Column, errors: Text, downcast: Text) -> Result[Colu
     var mask = valid
     if len(status) == 0:
         return Ok(column_from_f64(column_name(column), array_f64_zeros([rows]), valid))
-    let per_row = array_take(array_i64(status), column_codes(text))
+    let per_row = array_take(array_i64(status), column_codes(coded_text))
     let unreadable = array_and(valid, array_eq_scalar(per_row, 3))
     if array_any(unreadable):
         if errors == "raise":
@@ -753,8 +755,8 @@ fn to_numeric_plain(column: Column, errors: Text, downcast: Text) -> Result[Colu
         set mask = array_and(mask, array_not(unreadable))
     set mask = array_and(mask, array_ne_scalar(per_row, 2))
     if array_any(array_and(mask, array_eq_scalar(per_row, 1))):
-        return Ok(column_from_f64(column_name(column), array_take(array_f64(floats), column_codes(text)), mask))
-    return Ok(column_from_i64(column_name(column), array_take(array_i64(ints), column_codes(text)), mask))
+        return Ok(column_from_f64(column_name(column), array_take(array_f64(floats), column_codes(coded_text)), mask))
+    return Ok(column_from_i64(column_name(column), array_take(array_i64(ints), column_codes(coded_text)), mask))
 
 # Narrows a text or json column to the narrowest kind every value reads as, as pandas'
 # `infer_objects` and `convert_dtypes` do: `i64`, then `f64`, then `bool` (`true` and `false` in
@@ -781,11 +783,12 @@ pub fn column_infer_kind(column: Column) -> Column:
         return inferred
     if column_kind(column) != "text" or column_count(column) == 0:
         return column
+    let coded = column_coded(column)
     var used: Map[Text, Int] = {}
     var row = 0
     while row < column_len(column):
         if array_get(column_valid(column), row):
-            set used = map_set(used, column_dictionary(column)[array_get(column_codes(column), row)], 1)
+            set used = map_set(used, coded.dictionary[array_get(coded.codes, row)], 1)
         set row = row + 1
     var all_int = true
     var all_float = true
@@ -811,9 +814,9 @@ pub fn column_infer_kind(column: Column) -> Column:
         return unwrap(column_cast(column, "f64"))
     if all_bool:
         var entry_flags: List[Bool] = []
-        for entry in column_dictionary(column):
+        for entry in coded.dictionary:
             set entry_flags = list_push(entry_flags, entry == "true" or entry == "True" or entry == "TRUE")
-        return column_from_bool(column_name(column), array_take(array_bool(entry_flags), column_codes(column)), column_valid(column))
+        return column_from_bool(column_name(column), array_take(array_bool(entry_flags), coded.codes), column_valid(column))
     if all_time:
         return unwrap(column_cast(column, "timestamp"))
     return column

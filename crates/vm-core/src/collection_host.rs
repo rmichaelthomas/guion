@@ -11,6 +11,7 @@ use guion_model::{
     int_text_order, BigInt, CollectionFunction, Float64, Op, RuntimeError, Shared, SharedText,
     Span, TextMap, Value,
 };
+use guion_sort::ColdSort as _;
 use std::mem::size_of;
 
 /// Runs `Op::Collection` or `Op::CollectionLocal` on the frame in `context`. `Ok(false)` means
@@ -326,7 +327,7 @@ fn take_item(
 /// The entries of a map with `Int` keys, in ascending order.
 pub(crate) fn int_entries(map: &TextMap) -> Vec<(&SharedText, &Value)> {
     let mut entries: Vec<_> = map.iter_unordered().collect();
-    entries.sort_unstable_by(|left, right| int_text_order(left.0, right.0));
+    entries.cold_sort_unstable_by(|left, right| int_text_order(left.0, right.0));
     entries
 }
 

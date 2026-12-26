@@ -11,6 +11,10 @@ Three parts.
    named `control_*` are patterns the known issues say already work; they are the control.
    The deep_recursion project is built to an artifact first because the call depth limit is
    read from the artifact's build metadata, not from the project, by `inspect --speed`.
+   A function that has machine code can still hand an instruction back to the interpreter
+   while it runs. `guion run --json` counts those, and `left_machine_code` lists them for each
+   program and workload (function, line, operation, count): a pattern runs as machine code
+   when its function has machine code and the list does not name it.
 2. The programs in lifted/ (the two language limits of issue 22, refused when the kit was
    written) and bugs/ (a defect the kit found) are run on both tiers; the error code, if any,
    and the output are recorded. `--lifted-only` runs just this part.
@@ -76,6 +80,9 @@ WORKLOADS = {
     "text_append_to_local": ("text_append_to_local.gu", ["build"], "other"),
     "record_list_field_read": ("record_list_field_read.gu", ["total"], "other"),
     "native_loop_value_arena_retention": ("loop_arena_retention.gu", ["build"], "other"),
+    "list parameter updated through a second name": ("second_name_update.gu", ["work"], "50"),
+    "list_insert and list_remove on a list of records":
+        ("record_list_insert_remove.gu", ["work"], "50"),
     "List[Text] built with list_push (control: machine code)":
         ("list_text_pushes.gu", ["build"], "50"),
     "recursive_function at call depth limit 128 (control: machine code)":
@@ -101,6 +108,19 @@ def speed_rows(target):
     if "diagnostic" in data:
         raise SystemExit(f"{target}: {data['diagnostic']}")
     return {row["function"]: row for row in data["functions"]}
+
+
+def left_machine_code(path):
+    """Where machine code handed an instruction back to the interpreter in a run of `path`."""
+    done = subprocess.run([GUION, "run", "--json", "--no-cache", path],
+                          capture_output=True, text=True, cwd=HERE)
+    try:
+        backend = json.loads(done.stdout).get("native_backend") or {}
+    except json.JSONDecodeError:
+        return None
+    return [{"function": site["function"], "line": site["line"],
+             "operation": site["operation"], "count": site["count"]}
+            for site in backend.get("deoptimization_sites", [])]
 
 
 def coverage(path, issue):
@@ -182,7 +202,8 @@ def main():
         _, native = run([GUION, "run", "--no-cache", path], HERE)
         _, vm = run(interpreter_command(path, scratch), HERE)
         program_outputs[path] = {"same_output_on_both_tiers": native.stdout == vm.stdout,
-                                 "native_exit": native.returncode, "vm_exit": vm.returncode}
+                                 "native_exit": native.returncode, "vm_exit": vm.returncode,
+                                 "left_machine_code": left_machine_code(path)}
     artifact = os.path.join(scratch, "deep_recursion.gnx")
     subprocess.run([GUION, "build", ".", "-o", artifact], cwd=os.path.join(HERE, "deep_recursion"),
                    check=True, capture_output=True)
@@ -209,6 +230,7 @@ def main():
             "file": source, "issue": issue,
             "functions": {t: {"machine_code": status[t]["runs_as"] == "machine code",
                               "reason_code": status[t]["reason_code"]} for t in targets},
+            "left_machine_code": left_machine_code(source),
             "samples_seconds": {"machine_code_tier": [], "interpreter_tier": []},
         }
         lanes[label] = source

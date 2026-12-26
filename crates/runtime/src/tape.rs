@@ -221,7 +221,7 @@ pub(crate) fn decode_value(value: &Json) -> Result<Value, String> {
             message: body["message"].as_str().ok_or_else(bad)?.to_owned(),
             trace: spans_from_json(&body["trace"]),
         })),
-        "resource" => Value::NativeResource(Box::new(NativeResourceValue::new(
+        "resource" => Value::NativeResource(Shared::new(NativeResourceValue::new(
             body["kind"].as_str().ok_or_else(bad)?,
             body["owner"]
                 .as_str()

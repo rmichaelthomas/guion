@@ -1,7 +1,7 @@
 //! Guion's own Unicode.
 //!
-//! Properties, case mapping, normalization, text segmentation (UAX #29), line breaking (UAX #14), display
-//! width, character names and collation (UCA with the CLDR root and every CLDR tailoring), all from the
+//! Properties, case mapping, normalization, text segmentation (UAX #29), line breaking (UAX #14), bidirectional text (UAX #9), display
+//! width, character names, IDNA mapping and collation (UCA with the CLDR root and every CLDR tailoring), all from the
 //! Unicode Character Database and CLDR at one pinned version, [`UNICODE_VERSION`]. The tables in
 //! `generated/` are written by `cargo xtask unicode-data` and committed; nothing here depends on another
 //! crate and nothing is `unsafe`.
@@ -13,10 +13,11 @@
 #[allow(dead_code, clippy::all)]
 mod tables;
 
+pub mod bidi;
 mod blob;
 pub mod case;
 pub mod collation;
-mod compress;
+pub mod idna;
 pub mod linebreak;
 pub mod names;
 pub mod normalize;

@@ -188,17 +188,22 @@ record OwFramed:
 fn ow_frame(data: Bytes, codec: Int, level: Int, block: Int) -> Result[OwFramed, StdError]:
     if codec == 0:
         return Ok(OwFramed(data, []))
-    var pieces: List[Bytes] = []
-    var starts: List[Int] = []
+    var raw: List[Bytes] = []
     var at = 0
-    var total = 0
     let size = len(data)
     while at < size:
         var stop = at + block
         if stop > size:
             set stop = size
-        let piece = bytes_slice(data, at, stop)
-        let packed = ow_compress_block(piece, codec, level)?
+        set raw = list_push(raw, bytes_slice(data, at, stop))
+        set at = at + block
+    let squeezed = ow_compress_blocks(raw, codec, level)?
+    var pieces: List[Bytes] = []
+    var starts: List[Int] = []
+    var total = 0
+    var k = 0
+    for piece in raw:
+        let packed = squeezed[k]
         set starts = list_push(starts, total)
         if codec == 3 or len(packed) >= len(piece):
             set pieces = list_push(pieces, ow_chunk_header(len(piece), true))
@@ -208,9 +213,36 @@ fn ow_frame(data: Bytes, codec: Int, level: Int, block: Int) -> Result[OwFramed,
             set pieces = list_push(pieces, ow_chunk_header(len(packed), false))
             set pieces = list_push(pieces, packed)
             set total = total + 3 + len(packed)
-        set at = at + block
+        set k = k + 1
     set starts = list_push(starts, total)
     return Ok(OwFramed(bytes_join(pieces), starts))
+
+record OwBlock:
+    piece: Bytes
+    codec: Int
+    level: Int
+
+fn ow_compress_one(b: OwBlock) -> Result[Bytes, StdError]:
+    return ow_compress_block(b.piece, b.codec, b.level)
+
+# Every block compressed. The blocks are independent, so zlib and Zstandard, which take most of the time of a write, share
+# them out over the threads; the bytes are the same as one after another.
+fn ow_compress_blocks(raw: List[Bytes], codec: Int, level: Int) -> Result[List[Bytes], StdError]:
+    var out: List[Bytes] = []
+    if len(raw) < 4 or (codec != 1 and codec != 5):
+        for piece in raw:
+            set out = list_push(out, ow_compress_block(piece, codec, level)?)
+        return Ok(out)
+    var blocks: List[OwBlock] = []
+    for piece in raw:
+        set blocks = list_push(blocks, OwBlock(piece, codec, level))
+    let made = parallel_map(blocks, ow_compress_one, 8)
+    if not is_ok(made):
+        let problem = error(made)
+        return Err(StdError(task_code(problem), task_message(problem), "", 0, 0))
+    for result in unwrap(made):
+        set out = list_push(out, result?)
+    return Ok(out)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Statistics
@@ -366,11 +398,16 @@ fn ow_int_stat(slice: Array[i64], nulls: Int, kind: Text) -> OwStat:
     var summed = true
     var total = 0
     if kind == "int":
-        let approx = array_sum(array_to_f64(slice))
-        if approx > 4000000000000000000.0 or approx < -4000000000000000000.0:
-            set summed = false
-        else:
+        # the extremes bound the sum; only a slice that could pass 64 bits is summed as floats to find out
+        let bound = 4000000000000000000 // count
+        if low >= 0 - bound and high <= bound:
             set total = array_sum(slice)
+        else:
+            let approx = array_sum(array_to_f64(slice))
+            if approx > 4000000000000000000.0 or approx < -4000000000000000000.0:
+                set summed = false
+            else:
+                set total = array_sum(slice)
     return OwStat(kind, count, nulls > 0, true, summed, low, high, total, 0.0, 0.0, 0.0, "", "", 0)
 
 fn ow_double_stat(slice: Array[f64], nulls: Int) -> OwStat:
@@ -613,7 +650,7 @@ fn ow_value_bounds(valid: Array[bool], lo: Int, bounds: List[Int]) -> List[Int]:
 fn ow_count_missing(valid: Array[bool], from: Int, to: Int) -> Int:
     if to <= from:
         return 0
-    return (to - from) - array_sum(array_to_i64(array_slice(valid, from, to)))
+    return (to - from) - array_count(array_slice(valid, from, to))
 
 # The values of a column's array for the rows of the stripe that are present, with the validity of the stripe's rows.
 record OwRows:
@@ -625,7 +662,7 @@ fn ow_rows(column: Column, lo: Int, hi: Int, bounds: List[Int]) -> OwRows:
     var valid = array_bool_full([hi - lo], true)
     if column_missing(column) > 0:
         set valid = array_slice(column_valid(column), lo, hi)
-    let nulls = (hi - lo) - array_sum(array_to_i64(valid))
+    let nulls = (hi - lo) - array_count(valid)
     return OwRows(valid, nulls, ow_value_bounds(valid, lo, bounds))
 
 fn ow_present_stream(r: OwRows, lo: Int, bounds: List[Int]) -> List[OwStream]:
@@ -684,7 +721,7 @@ fn ow_bool_stats(values: Array[bool], r: OwRows, bounds: List[Int], lo: Int) -> 
     while g < len(bounds) - 1:
         let part = array_slice(values, r.vb[g], r.vb[g + 1])
         var s = ow_stat_empty("bool", missing[g])
-        set s = OwStat("bool", array_size(part), missing[g] > 0, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", array_sum(array_to_i64(part)))
+        set s = OwStat("bool", array_size(part), missing[g] > 0, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", array_count(part))
         set out = list_push(out, s)
         set g = g + 1
     return out
@@ -718,9 +755,59 @@ fn ow_expand(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Byte
                 return Err(problem)
             return Err(ow_value(problem.message))
 
+# A column held as offsets and bytes whose stripe is written without a dictionary: its bytes are
+# the stream as they are. `None` when the stripe calls for a dictionary.
+fn ow_packed_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows, ctx: OwCtx) -> Result[Option[List[OwNode]], StdError]:
+    let offsets = column.offsets
+    let every_length = array_sub(array_slice(offsets, lo + 1, hi + 1), array_slice(offsets, lo, hi))
+    var lengths = every_length
+    if r.nulls > 0:
+        set lengths = array_filter(every_length, r.valid)
+    let count = array_size(lengths)
+    if ctx.threshold > 0.0 and count > 0:
+        var codes = array_slice(column_packed_op(column, 18, [], [])?.ints, lo, hi)
+        if r.nulls > 0:
+            set codes = array_filter(codes, r.valid)
+        let distinct = array_count(array_gt_scalar(array_count_by(codes, array_max(codes) + 1), 0))
+        if int_to_float(distinct) <= ctx.threshold * int_to_float(count):
+            return Ok(None)
+    var data = ow_no_bytes()
+    var total = 0
+    if count > 0:
+        set total = array_sum(lengths)
+        # a missing row may hold bytes of its own, which are not written
+        if total == array_get(offsets, hi) - array_get(offsets, lo):
+            set data = array_to_bytes(array_slice(column.text_bytes, array_get(offsets, lo), array_get(offsets, hi)))
+        else:
+            let first = array_get(offsets, lo)
+            let run = array_to_bytes(array_slice(column.text_bytes, first, array_get(offsets, hi)))
+            set data = ow_expand(run, array_add_scalar(array_slice(offsets, lo, hi + 1), -first), array_filter(array_i64_range(0, hi - lo, 1), r.valid))?
+    let ends = column_packed_op(column, 19, [], bounds)?.ints
+    let missing = ow_group_counts(r, bounds, lo)
+    var stats: List[OwStat] = []
+    var g = 0
+    while g < len(bounds) - 1:
+        let part = array_slice(lengths, r.vb[g], r.vb[g + 1])
+        if array_size(part) == 0:
+            set stats = list_push(stats, OwStat("text", 0, missing[g] > 0, false, true, 0, 0, 0, 0.0, 0.0, 0.0, "", "", 0))
+        else:
+            let low = column_cell_text(column, array_get(ends, 2 * g))
+            let high = column_cell_text(column, array_get(ends, 2 * g + 1))
+            set stats = list_push(stats, OwStat("text", array_size(part), missing[g] > 0, true, true, 0, 0, array_sum(part), 0.0, 0.0, 0.0, low, high, 0))
+        set g = g + 1
+    let streams = ow_present_streams(r, lo, bounds, [ow_raw_stream(1, data, ow_length_bounds(lengths, r.vb), true), ow_int_stream(2, lengths, r.vb, false)])
+    return Ok(Some([OwNode(id, streams, 2, 0, stats)]))
+
 fn ow_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows, ctx: OwCtx) -> Result[List[OwNode], StdError]:
-    let dictionary = column_dictionary(column)
-    let all_codes = array_slice(column_codes(column), lo, hi)
+    if column_packed(column):
+        match ow_packed_text_node(column, id, lo, hi, bounds, r, ctx)?:
+            Some(nodes):
+                return Ok(nodes)
+            None:
+                let as_codes = 0
+    let coded_column = column_coded(column)
+    let dictionary = column_dictionary(coded_column)
+    let all_codes = array_slice(column_codes(coded_column), lo, hi)
     var present = all_codes
     if r.nulls > 0:
         set present = array_filter(all_codes, r.valid)
@@ -758,7 +845,7 @@ fn ow_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r:
     var uses = ow_no_ints()
     if count > 0:
         set uses = array_count_by(present, size)
-        set distinct = array_sum(array_to_i64(array_gt_scalar(uses, 0)))
+        set distinct = array_count(array_gt_scalar(uses, 0))
     var dict_on = false
     if ctx.threshold > 0.0 and count > 0:
         if int_to_float(distinct) <= ctx.threshold * int_to_float(count):
@@ -1090,8 +1177,9 @@ fn ow_bloom_stream(column: Column, lo: Int, hi: Int, bounds: List[Int], shape: O
         var pieces: List[Bytes] = []
         var lengths: List[Int] = []
         if kind == "text":
-            let dictionary = column_dictionary(plain)
-            var codes = array_slice(column_codes(plain), lo, hi)
+            let coded_plain = column_coded(plain)
+            let dictionary = column_dictionary(coded_plain)
+            var codes = array_slice(column_codes(coded_plain), lo, hi)
             if r.nulls > 0:
                 set codes = array_filter(codes, r.valid)
             var entry_lengths: List[Int] = []
@@ -1148,13 +1236,18 @@ fn ow_estimate(column: Column) -> Float64:
         return 2.0
     if kind == "i32" or kind == "u16" or kind == "f32" or kind == "date":
         return 4.0
+    if kind == "text" and column_packed(plain):
+        if rows == 0:
+            return 1.0
+        return int_to_float(array_size(plain.text_bytes)) / int_to_float(rows) + 2.0
     if kind == "text":
         var total = 0
-        for entry in column_dictionary(plain):
+        let coded_plain = column_coded(plain)
+        for entry in column_dictionary(coded_plain):
             set total = total + len(bytes_from_text(entry))
-        if len(column_dictionary(plain)) == 0:
+        if len(column_dictionary(coded_plain)) == 0:
             return 1.0
-        return int_to_float(total) / int_to_float(len(column_dictionary(plain))) + 2.0
+        return int_to_float(total) / int_to_float(len(column_dictionary(coded_plain))) + 2.0
     if kind == "bytes":
         if rows == 0:
             return 1.0

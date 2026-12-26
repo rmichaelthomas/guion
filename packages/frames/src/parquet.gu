@@ -26,6 +26,14 @@ fn parquet_columns_of(parts: List[ParquetColumn]) -> Result[List[Column], StdErr
         set columns = list_push(columns, parquet_column_of(part)?)
     return Ok(columns)
 
+# The keys with the request for packed text after the algorithm, which a reading does not use.
+fn packing_keys(keys: ParquetKeys) -> ParquetKeys:
+    match map_get(column_packing_options({}), "frames.pack_text"):
+        Some(asked):
+            return ParquetKeys(keys.footer_key, keys.footer_key_metadata, keys.column_names, keys.column_keys, keys.column_metadata, keys.aad_prefix, keys.algorithm + "+frames.pack_text=" + asked, keys.plaintext_footer, keys.store_aad_prefix)
+        None:
+            return keys
+
 fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "i64":
         # A TIME column: `offsets` hold 12 (microseconds) or 13 (nanoseconds; `ints` are whole microseconds and `codes` the
@@ -57,7 +65,9 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
         return column_from_map(part.name, part.offsets, kids[0], kids[1], part.valid)
     if part.kind == "struct":
         return column_from_struct(part.name, parquet_columns_of(part.children)?, part.valid)
-    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+    if part.kind == "text" and array_size(part.offsets) > 0:
+        return Ok(column_from_read_text(part.name, part.offsets, part.dictionary, part.valid))
+    return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 # A timestamp part in the unit the file stores: `ints` are whole microseconds (rounded down) and `offsets` hold the unit code
 # (1 milliseconds, 3 nanoseconds; none for microseconds); for nanoseconds `codes` hold the nanoseconds below the microsecond.
@@ -154,11 +164,11 @@ pub fn frame_read_parquet_columns_with(path: Text, columns: List[Text], keys: Pa
         if not map_has(seen, name):
             set seen = map_set(seen, name, 1)
             set once = list_push(once, name)
-    var read = parquet_read_columns_with(path, once, keys)
+    var read = parquet_read_columns_with(path, once, packing_keys(keys))
     if source_is_url(path):
         # An address: the body's bytes are read as a file's are.
         let body = source_read_bytes(path, "none")?
-        set read = parquet_read_columns_bytes_with(body, once, keys)
+        set read = parquet_read_columns_bytes_with(body, once, packing_keys(keys))
     if not is_ok(read):
         return Err(parquet_failure(error(read), path))
     let frame = parquet_frame(unwrap(read), path)?
@@ -207,6 +217,12 @@ fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
 fn parquet_part_of(column: Column) -> ParquetColumn:
     if column.kind == "json":
         return parquet_part_of(column_json_to_text(column))
+    if column_packed(column):
+        # Text as it is held: the writer numbers it.
+        let no_ints = array_i64_zeros([0])
+        let no_texts: List[Text] = []
+        let no_parts: List[ParquetColumn] = []
+        return ParquetColumn(column.name, "text", no_ints, array_to_f64(no_ints), array_ne_scalar(no_ints, 0), no_ints, unwrap(column_packed_pieces(column)), column_valid(column), column.offsets, bytes_from_text(""), no_parts)
     var dictionary = column.dictionary
     if column.kind == "timestamp":
         match map_get(column_meta(column), "tz"):
@@ -1066,11 +1082,12 @@ pub fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[boo
         set mask = pq_bytes_mask(column, filter)
     else if (kind == "text" or kind == "category") and filter.kind == "text":
         var entries: List[Bool] = []
-        for entry in column_dictionary(column):
+        let coded_column = column_coded(column)
+        for entry in column_dictionary(coded_column):
             set entries = list_push(entries, pq_text_holds(entry, filter.op, filter.texts))
         if len(entries) == 0:
             return Ok(mask)
-        set mask = array_take(array_bool(entries), column_codes(column))
+        set mask = array_take(array_bool(entries), column_codes(coded_column))
     else:
         return Err(frame_error("E_FRAME_KIND", "filter on `" + filter.column + "` compares a " + filter.kind + " value with a " + kind + " column"))
     let valid = column_valid(column)
@@ -1391,18 +1408,18 @@ pub fn frame_read_parquet_options(path: Text, options: ParquetReadOptions) -> Re
             set narrowed = true
     var frame: Frame = frame_new([])?
     if narrowed and len(groups) == 0:
-        let first = parquet_read_columns_groups_with(path, wanted, [0], options.keys)
+        let first = parquet_read_columns_groups_with(path, wanted, [0], packing_keys(options.keys))
         if not is_ok(first):
             return Err(parquet_failure(error(first), path))
         set frame = parquet_frame(unwrap(first), path)?
         set frame = frame_slice(frame, 0, 0)
     else if narrowed:
-        let read = parquet_read_columns_groups_with(path, wanted, groups, options.keys)
+        let read = parquet_read_columns_groups_with(path, wanted, groups, packing_keys(options.keys))
         if not is_ok(read):
             return Err(parquet_failure(error(read), path))
         set frame = parquet_frame(unwrap(read), path)?
     else:
-        let read = parquet_read_columns_with(path, wanted, options.keys)
+        let read = parquet_read_columns_with(path, wanted, packing_keys(options.keys))
         if not is_ok(read):
             return Err(parquet_failure(error(read), path))
         set frame = parquet_frame(unwrap(read), path)?
@@ -1470,7 +1487,8 @@ fn parquet_codec_text(options: ParquetWriteOptions) -> Text:
 
 fn pq_write_part(column: Column) -> ParquetColumn:
     if column_kind(column) == "category":
-        return ParquetColumn(column_name(column), "text", column_ints(column), column_floats(column), column_flags(column), column_codes(column), column_dictionary(column), column_valid(column), column_offsets(column), column_data(column), [])
+        let coded_column = column_coded(column)
+        return ParquetColumn(column_name(column), "text", column_ints(column), column_floats(column), column_flags(column), column_codes(coded_column), column_dictionary(coded_column), column_valid(column), column_offsets(column), column_data(column), [])
     return parquet_part_of(column)
 
 # Writes the frame to `path` (see `ParquetWriteOptions`) and returns the number of rows.

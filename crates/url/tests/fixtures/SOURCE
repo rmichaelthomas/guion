@@ -1,0 +1,3 @@
+urltestdata.json, toascii.json and IdnaTestV2.json are url/resources/ of
+https://github.com/web-platform-tests/wpt at commit a505199f312a5d26a26cc9e79c6d054240ba142b, unmodified.
+web-platform-tests is distributed under the 3-Clause BSD License (LICENSE.md in this directory).

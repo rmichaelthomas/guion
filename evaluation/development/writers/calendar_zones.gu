@@ -1,0 +1,80 @@
+# Writes events in zones of many shapes (two changes a year, half-hour changes, southern, none, rules
+# that changed) and reads them back with the VTIMEZONE written for them: every time must resolve as the
+# time zone database resolves it. Then times decades ahead against the yearly rules of a repeating event.
+import "std:calendar"
+import "std:text"
+import "std:time"
+import "std:types"
+
+fn zones() -> List[Text]:
+    return ["Europe/London", "Europe/Dublin", "Europe/Paris", "Europe/Moscow", "America/New_York", "America/Havana", "America/Santiago", "America/Sao_Paulo", "America/Nuuk", "Africa/Casablanca", "Africa/Cairo", "Asia/Kolkata", "Asia/Tehran", "Asia/Gaza", "Asia/Tokyo", "Australia/Lord_Howe", "Australia/Sydney", "Pacific/Apia", "Pacific/Chatham", "Etc/GMT+5", "/citadel.org/20190914_1/America/Denver"]
+
+fn database_name(zone: Text) -> Text:
+    if text_starts_with(zone, "/"):
+        return "America/Denver"
+    return zone
+
+fn times(year: Int) -> List[LocalDateTime]:
+    var out: List[LocalDateTime] = []
+    for month in [1, 3, 4, 6, 9, 10, 11]:
+        for day in range(1, 29):
+            if day % 7 == 1 or day % 7 == 6 or day > 24:
+                set out = list_push(out, LocalDateTime(year, month, day, (day + month) % 4, 30, 0, 0))
+    return out
+
+fn resolved(zone: Text, local: LocalDateTime) -> List[Instant]:
+    match resolve_local(local, database_name(zone)):
+        Ok(found):
+            return found.instants
+        Err(problem):
+            return []
+
+fn check(zone: Text, label: Text, events: List[CalendarFullEvent]) -> Int:
+    var wrong = 0
+    for full in events:
+        match full.event.start_resolution:
+            Some(start):
+                if start.instants != resolved(zone, start.local):
+                    set wrong = wrong + 1
+                    if wrong <= 3:
+                        print(f"{zone} {label}: {to_text(start.local)} reads {to_text(start.instants)}, the database says {to_text(resolved(zone, start.local))}")
+            None:
+                print(f"{zone} {label}: no time")
+    return wrong
+
+fn at(zone: Text, uid: Text, local: LocalDateTime) -> CalendarFullEvent:
+    let time = CalendarTime(None, Some(TemporalResolution("exact", local, zone, [])))
+    return calendar_event(uid, "", time, time)
+
+fn main() -> Int:
+    var checked = 0
+    for zone in zones():
+        for year in [1890, 1945, 1971, 2000, 2026, 2080]:
+            var events: List[CalendarFullEvent] = []
+            for local in times(year):
+                set events = list_push(events, at(zone, int_to_text(len(events)), local))
+            let written = unwrap(calendar_write(calendar_new(events), Instant(0)))
+            let back = unwrap(calendar_parse_full(written))
+            if len(back.events) != len(events) or len(back.unread) != 0:
+                print(f"{zone} {year}: {len(back.events)} of {len(events)} events read back")
+            set checked = checked + len(back.events)
+            discard(check(zone, int_to_text(year), back.events))
+        # A repeating event: the zone is defined by rules for all the years after it.
+        var repeating = at(zone, "weekly", LocalDateTime(2026, 1, 5, 9, 0, 0, 0))
+        set repeating.event.recurrence_rule = Some("FREQ=WEEKLY")
+        let written = unwrap(calendar_write(calendar_new([repeating]), Instant(0)))
+        var later: List[Text] = []
+        for year in [2029, 2031, 2044, 2090]:
+            for local in times(year):
+                let stamp = f"{local.month:02}{local.day:02}"
+                set later = list_push(later, f"BEGIN:VEVENT\r\nUID:l{len(later)}\r\nDTSTART;TZID={zone}:{local.year}{stamp}T0{local.hour}3000\r\nEND:VEVENT\r\n")
+        let joined = text_replace(written, "END:VCALENDAR\r\n", text_join(later, "") + "END:VCALENDAR\r\n")
+        let back = unwrap(calendar_parse_full(joined))
+        set checked = checked + len(back.events)
+        # Morocco's changes follow Ramadan: no yearly rule holds, and 50 years are listed.
+        discard(check(zone, "rules", back.events))
+    print(f"times checked: {checked}")
+    return 0
+
+fn discard(value: Int) -> Unit:
+    pass

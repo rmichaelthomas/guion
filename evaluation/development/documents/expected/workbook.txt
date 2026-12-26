@@ -1,0 +1,56 @@
+A Z AA XFD
+A1 0,0
+$AB$12 11,27
+XFD1048576 1048575,16383
+XFE1 E_WORKBOOK_FORMAT
+A0 E_WORKBOOK_FORMAT
+1A E_WORKBOOK_FORMAT
+B2:C3 [B2, C2, B3, C3]
+1900-01-01 1900-02-28 1900-02-29 1900-03-01 1904-01-01
+2024-01-01T12:00:00 06:00:00 E_WORKBOOK_INVALID
+60 46086.5 44624 0.25 E_WORKBOOK_INVALID
+[[TextCell(matter), TextCell(open), EmptyCell], [TextCell(Ng), BoolCell(true), EmptyCell], [EmptyCell, ErrorCell(#N/A), EmptyCell], [EmptyCell, EmptyCell, EmptyCell], [EmptyCell, EmptyCell, EmptyCell], [EmptyCell, EmptyCell, DateCell(09:30:00)]]
+Ng|
+xlsx true Matters false
+name Open = Matters!$B$2 []
+name Here = 1 [Old]
+sheet Matters visible frozen 1,1
+  width A 24
+  height 0 30
+  merged A8:B9
+  filter A1:B3
+  A1 matter []  true #ddeeff double
+  B1 open []  false  
+  A2 Ng []  false  
+  B2 TRUE []  false  
+  B3 #N/A []  false  
+  A5  [COUNTA(A2:A3)]  false  
+  C6 09:30:00 [] hh:mm:ss false  
+sheet Old hidden frozen 0,0
+  no filter
+written
+E_WORKBOOK_LIMIT
+ods true Matters false
+name Here = 1 [Old]
+name Open = Matters!$B$2 []
+sheet Matters visible frozen 1,1
+  width A 24
+  height 0 30
+  merged A8:B9
+  filter A1:B3
+  A1 matter []  true #ddeeff double
+  B1 open []  false  
+  A2 Ng []  false  
+  B2 TRUE []  false  
+  B3 #N/A []  false  
+  A5  [COUNTA(A2:A3)]  false  
+  C6 09:30:00 [] hh:mm:ss false  
+sheet Old hidden frozen 0,0
+  no filter
+written
+E_WORKBOOK_LIMIT
+true
+E_WORKBOOK_INVALID: `a/b` is not a sheet name: 1 to 31 characters without [ ] : * ? / \
+E_WORKBOOK_INVALID: a workbook needs at least one sheet
+E_WORKBOOK_FORMAT
+E_WORKBOOK_UNSUPPORTED

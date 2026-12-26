@@ -305,7 +305,7 @@ What remains:
 
 ## The remaining edges after S7 (issues 22, 48 and 50), and before and after for the batch
 
-`results.json` (`python3 run.py --stage "S7" --output results.json`) is the final file of the batch. All 126 rows have machine code: the 113 clauses (12 had machine code at the baseline, of 107 then) and the 13 controls. New rows in S7, each machine code: `kernel_on_an_array_read_from_a_list_item` and `kernel_on_an_array_read_from_a_local_record_field` (issue 48), `pushes_after_handing_to_a_call_that_returns_it`, `pushes_to_a_list_read_from_a_record_field` and the control `control_hands_back` (issue 50), and `calls_a_function_value_in_a_loop_that_allocates` with the controls `control_doubles` and `control_counts_through_a_value` (issue 22). The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/remaining_machine_code.rs`.
+`results_s7.json` (`python3 run.py --stage "S7" --output results_s7.json`; it was `results.json` until S8) is the final file of the batch. All 126 rows have machine code: the 113 clauses (12 had machine code at the baseline, of 107 then) and the 13 controls. New rows in S7, each machine code: `kernel_on_an_array_read_from_a_list_item` and `kernel_on_an_array_read_from_a_local_record_field` (issue 48), `pushes_after_handing_to_a_call_that_returns_it`, `pushes_to_a_list_read_from_a_record_field` and the control `control_hands_back` (issue 50), and `calls_a_function_value_in_a_loop_that_allocates` with the controls `control_doubles` and `control_counts_through_a_value` (issue 22). The patterns are covered on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/remaining_machine_code.rs`.
 
 What changed:
 
@@ -347,6 +347,21 @@ What remains (known issues 48 and 50):
 
 - Issue 48: an in-place update of an array read out of a list or record that may let go of it before the update: one held by a local stored more than once, stored inside a loop, or updated with `list_set`, or a temporary (`array_neg(make_rows()[0])`). The interpreter's holder count then depends on what the container did since the read, which machine code does not follow.
 - Issue 50: a push to a list another name may hold, when it is inside a loop or a loop of the function allocates (machine code would keep every copy until the call returns, and a loop safepoint stores lists again under new handles, so comparing names would not be exact); such a push to a list of `Float64`, `Text`, records or rows; and `list_set` assignment on a list read from a record field or held by another name.
+
+## What known issues 48 and 50 still listed, after S8
+
+`results.json` (`python3 run.py --no-build --stage "S8" --output results.json`, 2026-12-25) adds one function for each case rows 48 and 50 of `docs/known-issues.md` listed as left to the interpreter, and one for each case they list now. 149 rows, 136 with machine code. The two `main` functions are on the interpreter because they call the functions that are.
+
+| Program | Machine code in S8 | Still on the interpreter (`unsupported_types_or_control_flow`) |
+| --- | --- | --- |
+| `issue48_arrays.gu` | `kernel_on_a_temporary_read_from_a_call`, `array_set_on_a_temporary_read_from_a_call` (and `make_rows`, the call they read) | `kernel_on_an_array_read_from_a_list_stored_twice`, `..._stored_in_a_loop`, `..._updated_with_list_set`, `kernel_on_an_array_read_from_a_record_stored_twice` |
+| `issue50_lists.gu` | `updates_a_list_parameter_through_a_second_name`, `list_read_out_of_a_map_named_then_updated`, `update_of_a_list_a_record_literal_also_holds`, `update_of_a_list_a_map_literal_also_holds`, `inserts_into_and_removes_from_a_list_of_records`, `inserts_into_and_removes_from_a_list_of_text_records`, `loop_that_prints_a_map`, `updates_a_float_list_parameter_through_a_second_name`, `updates_a_text_list_parameter_through_a_second_name` | `updates_a_list_parameter_through_a_second_name_in_a_loop`, `update_of_a_list_a_literal_named_twice_also_holds`, `sets_a_field_of_a_record_that_holds_a_list`, `sets_an_item_of_a_list_inside_a_record_in_a_list`, `updates_inside_a_list_of_maps`, `updates_inside_rows_of_records`, `updates_a_list_four_deep` |
+
+The patterns are compared on both tiers, with error cases and allocation and step limit sweeps, by `crates/runtime/tests/held_updates_native.rs`, which also runs random programs of these updates.
+
+`left_machine_code` is new in the results: for each program and workload, where machine code handed an instruction back to the interpreter during the run (from `guion run --json`). A function can have machine code and leave it at every call, and then the pattern is not running there: `list_insert` on a list of records did that until its item was accepted as a push's is. The list is empty for every program and workload: `maps_array_field_records` in `issue49_records.gu` left once at its `map_list` until a function that calls array functions was accepted there.
+
+Two workloads are new. Cycles, least of 7 runs, against the build before S8 (930fa7db), where both functions ran on the interpreter: `list parameter updated through a second name` 151 M against 183 M, `list_insert and list_remove on a list of records` 84 M against 175 M.
 
 ## Lifted in S1 (language limits of issue 22, and one defect)
 

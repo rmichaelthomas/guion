@@ -1124,12 +1124,12 @@ fn snap_ticks(column: Column, freq: Text, how: Text) -> Result[Column, StdError]
     let values = column_ints(column)
     let q = array_div_scalar(values, step)
     let floor_value = array_mul_scalar(q, step)
-    let r = array_sub(values, floor_value)
     var result = floor_value
     if how == "ceil":
+        let r = array_sub(values, floor_value)
         set result = array_where(array_ne_scalar(r, 0), array_add_scalar(floor_value, step), floor_value)
     else if how == "round":
-        let doubled = array_mul_scalar(r, 2)
+        let doubled = array_mul_scalar(array_sub(values, floor_value), 2)
         let odd = array_ne_scalar(ints_mod_scalar(q, 2), 0)
         let up = array_or(array_gt_scalar(doubled, step), array_and(array_eq_scalar(doubled, step), odd))
         set result = array_where(up, array_add_scalar(floor_value, step), floor_value)

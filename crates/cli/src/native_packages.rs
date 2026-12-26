@@ -414,7 +414,7 @@ pub fn add_path(
 }
 
 /// HTTPS, or plain HTTP to the local machine (a registry run for development); never credentials.
-fn package_url_acceptable(url: &reqwest::Url) -> bool {
+fn package_url_acceptable(url: &guion_http::Url) -> bool {
     let local_http = url.scheme() == "http"
         && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     (url.scheme() == "https" || local_http)
@@ -458,7 +458,7 @@ fn add_url_internal(
     validate_exact_version(version)?;
     validate_sha256(archive_sha256)?;
     let parsed =
-        reqwest::Url::parse(url).map_err(|error| format!("invalid package URL: {error}"))?;
+        guion_http::Url::parse(url).map_err(|error| format!("invalid package URL: {error}"))?;
     if !package_url_acceptable(&parsed) {
         return Err("native package URLs must use HTTPS and cannot contain credentials".into());
     }
@@ -511,43 +511,29 @@ fn add_url_internal(
 
 fn download_package_archive(url: &str) -> Result<Vec<u8>, String> {
     const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
+    let web = crate::web::Web::new(std::time::Duration::from_secs(60))
         .map_err(|error| format!("cannot configure package downloader: {error}"))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("cannot start package downloader: {error}"))?;
-    runtime.block_on(async move {
-        let response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|error| format!("package download failed: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "package server returned HTTP {}",
-                response.status()
-            ));
-        }
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_ARCHIVE_BYTES as u64)
-        {
-            return Err("package archive exceeds the 128 MiB limit".into());
-        }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| format!("cannot read package archive: {error}"))?;
-        if bytes.len() > MAX_ARCHIVE_BYTES {
-            return Err("package archive exceeds the 128 MiB limit".into());
-        }
-        Ok(bytes.to_vec())
-    })
+    let answer = web
+        .send("GET", url, &[], &[])
+        .map_err(|error| format!("package download failed: {error}"))?;
+    if !answer.status().is_success() {
+        return Err(format!("package server returned HTTP {}", answer.status()));
+    }
+    let too_large = || "package archive exceeds the 128 MiB limit".to_owned();
+    if answer
+        .content_length()
+        .is_some_and(|length| length > MAX_ARCHIVE_BYTES as u64)
+    {
+        return Err(too_large());
+    }
+    answer
+        .body(MAX_ARCHIVE_BYTES)
+        .map_err(|failure| match failure {
+            crate::web::BodyFailure::TooLarge => too_large(),
+            crate::web::BodyFailure::Unreadable => {
+                format!("cannot read package archive: {failure}")
+            }
+        })
 }
 
 /// Unpacks an archive the way `add` does and checks that its manifest names `name` and `version`.
@@ -1024,7 +1010,7 @@ fn resolve_package_graph(
                     .url
                     .as_deref()
                     .ok_or_else(|| format!("dependency `{dependency_name}` has no source"))?;
-                let parsed = reqwest::Url::parse(url).map_err(|error| {
+                let parsed = guion_http::Url::parse(url).map_err(|error| {
                     format!("invalid URL for native dependency `{dependency_name}`: {error}")
                 })?;
                 if !package_url_acceptable(&parsed) {

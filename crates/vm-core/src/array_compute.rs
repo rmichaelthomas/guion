@@ -1,6 +1,7 @@
 //! Arithmetic, comparison, logic, math, reduction, ordering, linear-algebra and generator
 //! kernels for `Op::Array`.
 
+use guion_sort::ColdSort as _;
 use std::borrow::Cow;
 
 use guion_model::{
@@ -46,61 +47,101 @@ pub(crate) fn collect_chunks<T: Element, E: Send>(
     Ok(out)
 }
 
-/// The operands of one element-wise kernel call over equal-length buffers.
-#[derive(Clone, Copy)]
-enum Operands<'a, T> {
-    Pair(&'a [T], &'a [T]),
-    ScalarRight(&'a [T], T),
-    ScalarLeft(T, &'a [T]),
+/// One element-wise operation over a run: `out[i]` from `a[i]` and `b[i]`, where an operand of
+/// length one stands for every element of the run. Returns whether a result of the `_raw`
+/// operations was not finite, or the failing code and the index of the first failure.
+///
+/// There is one of these per element type and operator, and nothing else is: the shapes, the
+/// threads, the charges and the errors are handled once per element type, by `zip_runs` and
+/// `zip_in_place`.
+type Kernel<A, R> =
+    fn(&[A], &[A], &mut [std::mem::MaybeUninit<R>]) -> Result<bool, (&'static str, usize)>;
+
+/// The same over a run that receives its own result: `items[i]` with `other[i]` (or `other[0]`),
+/// the other way round when `swapped`.
+type InPlace<T> = fn(&mut [T], &[T], bool) -> Result<bool, (&'static str, usize)>;
+
+/// A binary operator that may fail, as a type: `T` is compiled into its loops through `F`.
+#[inline(always)]
+fn run<A: Copy, R: Copy>(
+    a: &[A],
+    b: &[A],
+    out: &mut [std::mem::MaybeUninit<R>],
+    f: impl Fn(A, A) -> Result<R, &'static str>,
+    acceptable: impl Fn(R) -> bool,
+) -> Result<bool, (&'static str, usize)> {
+    let mut bad = false;
+    let length = out.len();
+    if a.len() == length && b.len() == length {
+        for (i, ((slot, x), y)) in out.iter_mut().zip(a).zip(b).enumerate() {
+            let value = f(*x, *y).map_err(|code| (code, i))?;
+            bad |= !acceptable(value);
+            slot.write(value);
+        }
+    } else if a.len() == length {
+        let y = b[0];
+        for (i, (slot, x)) in out.iter_mut().zip(a).enumerate() {
+            let value = f(*x, y).map_err(|code| (code, i))?;
+            bad |= !acceptable(value);
+            slot.write(value);
+        }
+    } else {
+        let x = a[0];
+        for (i, (slot, y)) in out.iter_mut().zip(b).enumerate() {
+            let value = f(x, *y).map_err(|code| (code, i))?;
+            bad |= !acceptable(value);
+            slot.write(value);
+        }
+    }
+    Ok(bad)
 }
 
-/// Writes `f(x, y)` over `out`, which starts at element `offset` of the whole result.
-/// Returns the failing code and global index of the first failure in the chunk, and records
-/// in `unacceptable` whether a result of the `_raw` operations was not finite.
-fn fill_zipped<T: Numeric>(
-    operands: Operands<'_, T>,
-    offset: usize,
-    out: &mut [std::mem::MaybeUninit<T>],
-    f: &impl Fn(T, T) -> Result<T, &'static str>,
-    unacceptable: &std::sync::atomic::AtomicBool,
-) -> Result<(), (&'static str, usize)> {
+#[inline(always)]
+fn run_in_place<T: Numeric>(
+    items: &mut [T],
+    other: &[T],
+    f: impl Fn(T, T) -> Result<T, &'static str>,
+) -> Result<bool, (&'static str, usize)> {
     let mut bad = false;
-    let end = offset + out.len();
-    let result = (|| {
-        match operands {
-            Operands::Pair(a, b) => {
-                for (i, ((slot, x), y)) in out
-                    .iter_mut()
-                    .zip(&a[offset..end])
-                    .zip(&b[offset..end])
-                    .enumerate()
-                {
-                    let value = f(*x, *y).map_err(|code| (code, offset + i))?;
-                    bad |= !value.acceptable();
-                    slot.write(value);
-                }
-            }
-            Operands::ScalarRight(a, y) => {
-                for (i, (slot, x)) in out.iter_mut().zip(&a[offset..end]).enumerate() {
-                    let value = f(*x, y).map_err(|code| (code, offset + i))?;
-                    bad |= !value.acceptable();
-                    slot.write(value);
-                }
-            }
-            Operands::ScalarLeft(x, b) => {
-                for (i, (slot, y)) in out.iter_mut().zip(&b[offset..end]).enumerate() {
-                    let value = f(x, *y).map_err(|code| (code, offset + i))?;
-                    bad |= !value.acceptable();
-                    slot.write(value);
-                }
-            }
+    if other.len() == items.len() {
+        for (i, (slot, y)) in items.iter_mut().zip(other).enumerate() {
+            let value = f(*slot, *y).map_err(|code| (code, i))?;
+            bad |= !value.acceptable();
+            *slot = value;
         }
-        Ok(())
-    })();
-    if bad {
-        unacceptable.store(true, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        let y = other[0];
+        for (i, slot) in items.iter_mut().enumerate() {
+            let value = f(*slot, y).map_err(|code| (code, i))?;
+            bad |= !value.acceptable();
+            *slot = value;
+        }
     }
-    result
+    Ok(bad)
+}
+
+/// The two kernels of one arithmetic operator.
+macro_rules! numeric_kernels {
+    ($f:expr) => {
+        (
+            (|a, b, out| run(a, b, out, $f, |value: T| value.acceptable())) as Kernel<T, T>,
+            (|items, other, swapped| {
+                if swapped {
+                    run_in_place(items, other, |x: T, y: T| ($f)(y, x))
+                } else {
+                    run_in_place(items, other, $f)
+                }
+            }) as InPlace<T>,
+        )
+    };
+}
+
+/// The kernel of an operator that cannot fail (comparisons and boolean logic). With no error to
+/// test for after each element the loop is one the compiler vectorizes.
+macro_rules! pure_kernel {
+    ($f:expr) => {
+        (|a, b, out| run(a, b, out, |x, y| Ok(($f)(x, y)), |_| true)) as Kernel<_, _>
+    };
 }
 
 pub(crate) fn array_arg(args: &[Value], index: usize) -> Result<&ArrayValue, ArrayError> {
@@ -356,48 +397,68 @@ fn broadcast_strides(shape: &[usize], out: &[usize]) -> Vec<usize> {
     strides
 }
 
-/// Applies `f` elementwise with broadcasting.
-fn zip_with<A: Element, B: Element, R: Element>(
+/// The result of a kernel over two operands of any shapes that broadcast together, as a
+/// buffer, with whether any result was not finite. Operands of the result's size, or of one
+/// element, are filled on several threads when large; other shapes run the kernel once per run
+/// of the last axis.
+#[inline(never)]
+fn zip_runs<A: Element, R: Element>(
     left: &ArrayValue,
     right: &ArrayValue,
     charge: &mut Charge<'_>,
     what: &str,
-    f: impl Fn(A, B) -> Result<R, &'static str>,
-) -> Result<Value, ArrayError> {
+    kernel: Kernel<A, R>,
+) -> Result<(Vec<usize>, Vec<R>, bool), ArrayError> {
     let a = A::items(&left.data);
-    let b = B::items(&right.data);
-    let shape = if left.shape == right.shape {
+    let b = A::items(&right.data);
+    let same = left.shape == right.shape;
+    let shape = if same {
         left.shape.clone()
     } else {
         broadcast_shape(&left.shape, &right.shape)?
     };
     let size = shape_size(&shape).ok_or(("R_ARRAY_SHAPE", "shape is too large".to_string()))?;
     charge(array_bytes(R::TYPE, shape.len(), size))?;
-    let mut out = Vec::with_capacity(size);
     let fail = |code, index| element_error(code, what, R::TYPE, index);
-    if left.shape == right.shape {
-        for (index, (x, y)) in a.iter().zip(b).enumerate() {
-            out.push(f(*x, *y).map_err(|code| fail(code, index))?);
-        }
-    } else if b.len() == 1 && left.shape == shape {
-        let y = b[0];
-        for (index, x) in a.iter().enumerate() {
-            out.push(f(*x, y).map_err(|code| fail(code, index))?);
-        }
-    } else if a.len() == 1 && right.shape == shape {
-        let x = a[0];
-        for (index, y) in b.iter().enumerate() {
-            out.push(f(x, *y).map_err(|code| fail(code, index))?);
-        }
-    } else {
-        let left_strides = broadcast_strides(&left.shape, &shape);
-        let right_strides = broadcast_strides(&right.shape, &shape);
-        let rank = shape.len();
-        let mut counter = vec![0usize; rank];
+    let whole_left = same || left.shape == shape;
+    let whole_right = same || right.shape == shape;
+    if same || (whole_left && b.len() == 1) || (whole_right && a.len() == 1) {
+        let unacceptable = std::sync::atomic::AtomicBool::new(false);
+        let out = collect_chunks(size, threads_for_elements(size), |offset, chunk| {
+            let end = offset + chunk.len();
+            let x = if a.len() == size { &a[offset..end] } else { a };
+            let y = if b.len() == size { &b[offset..end] } else { b };
+            if kernel(x, y, chunk).map_err(|(code, index)| (code, offset + index))? {
+                unacceptable.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(())
+        })
+        .map_err(|(code, index)| fail(code, index))?;
+        let unacceptable = unacceptable.load(std::sync::atomic::Ordering::Relaxed);
+        return Ok((shape, out, unacceptable));
+    }
+    let left_strides = broadcast_strides(&left.shape, &shape);
+    let right_strides = broadcast_strides(&right.shape, &shape);
+    // Some axis differs, so the result has at least one.
+    let outer = shape.len() - 1;
+    let last = shape[outer];
+    let (left_step, right_step) = (left_strides[outer], right_strides[outer]);
+    let unacceptable = std::sync::atomic::AtomicBool::new(false);
+    // One thread: the whole result is one chunk, filled a run at a time.
+    let out = collect_chunks(size, 1, |_, chunk| {
+        let mut counter = vec![0usize; outer];
         let (mut li, mut ri) = (0usize, 0usize);
-        for index in 0..size {
-            out.push(f(a[li], b[ri]).map_err(|code| fail(code, index))?);
-            for axis in (0..rank).rev() {
+        let mut start = 0;
+        while start < size {
+            let x = &a[li..li + if left_step == 0 { 1 } else { last }];
+            let y = &b[ri..ri + if right_step == 0 { 1 } else { last }];
+            if kernel(x, y, &mut chunk[start..start + last])
+                .map_err(|(code, index)| (code, start + index))?
+            {
+                unacceptable.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            start += last;
+            for axis in (0..outer).rev() {
                 counter[axis] += 1;
                 li += left_strides[axis];
                 ri += right_strides[axis];
@@ -409,7 +470,22 @@ fn zip_with<A: Element, B: Element, R: Element>(
                 counter[axis] = 0;
             }
         }
-    }
+        Ok(())
+    })
+    .map_err(|(code, index)| fail(code, index))?;
+    let unacceptable = unacceptable.load(std::sync::atomic::Ordering::Relaxed);
+    Ok((shape, out, unacceptable))
+}
+
+/// A comparison or a boolean operator over two arrays.
+fn zip_pure<A: Element, R: Element>(
+    left: &ArrayValue,
+    right: &ArrayValue,
+    charge: &mut Charge<'_>,
+    what: &str,
+    kernel: Kernel<A, R>,
+) -> Result<Value, ArrayError> {
+    let (shape, out, _) = zip_runs(left, right, charge, what, kernel)?;
     finish(shape, out)
 }
 
@@ -502,16 +578,14 @@ fn map_owned<T: Element>(
 
 /// Same-type arithmetic with broadcasting. When an operand is an unshared array already of the
 /// result's shape, its buffer receives the result; float results are checked for finiteness
-/// once, after the loop. `f` is one of the `_raw` operations (`raw` is true) when it leaves
-/// that check to the loop's end, and a checked operation (division, minimum, maximum) when
-/// each result is already known to be acceptable.
+/// once, after the loop: the `_raw` operations leave that check to the end, and the checked ones
+/// (division, minimum, maximum) give only acceptable results.
 fn zip_numeric<T: Numeric>(
     args: &mut [Value],
     scalar: Option<ArrayValue>,
     charge: &mut Charge<'_>,
     what: &str,
-    raw: bool,
-    f: impl Fn(T, T) -> Result<T, &'static str> + Sync,
+    (kernel, in_place): (Kernel<T, T>, InPlace<T>),
 ) -> Result<Value, ArrayError> {
     let (reuse, shape) = {
         let left = array_arg(args, 0)?;
@@ -534,70 +608,20 @@ fn zip_numeric<T: Numeric>(
         };
         (reuse, shape)
     };
+    let fail = |code, index| element_error(code, what, T::TYPE, index);
     let Some(which) = reuse else {
         let left = array_arg(args, 0)?;
         let right = match &scalar {
             Some(scalar) => scalar,
             None => array_arg(args, 1)?,
         };
-        if left.shape == right.shape {
-            charge(array_bytes(T::TYPE, shape.len(), left.size()))?;
-            let fail = |code, index| element_error(code, what, T::TYPE, index);
-            let threads = threads_for_elements(left.size());
-            if threads > 1 {
-                let operands = Operands::Pair(T::items(&left.data), T::items(&right.data));
-                return zip_allocating(shape, operands, threads, &f, fail);
-            }
-            let mut out: Vec<T> = Vec::with_capacity(left.size());
-            let mut unacceptable = false;
-            for (index, (x, y)) in T::items(&left.data)
-                .iter()
-                .zip(T::items(&right.data))
-                .enumerate()
-            {
-                let value = f(*x, *y).map_err(|code| fail(code, index))?;
-                unacceptable |= !value.acceptable();
-                out.push(value);
-            }
-            if unacceptable {
-                if let Some(index) = T::first_nonfinite(&out) {
-                    return Err(fail(NONFINITE, index));
-                }
-            }
-            return finish(shape, out);
-        }
-        let threads = threads_for_elements(shape_size(&shape).unwrap_or(0));
-        if threads > 1 {
-            let operands = if right.size() == 1 && left.shape == shape {
-                Some(Operands::ScalarRight(
-                    T::items(&left.data),
-                    T::items(&right.data)[0],
-                ))
-            } else if left.size() == 1 && right.shape == shape {
-                Some(Operands::ScalarLeft(
-                    T::items(&left.data)[0],
-                    T::items(&right.data),
-                ))
-            } else {
-                None
-            };
-            if let Some(operands) = operands {
-                charge(array_bytes(
-                    T::TYPE,
-                    shape.len(),
-                    shape_size(&shape).unwrap_or(0),
-                ))?;
-                let fail = |code, index| element_error(code, what, T::TYPE, index);
-                return zip_allocating(shape, operands, threads, &f, fail);
+        let (shape, out, unacceptable) = zip_runs(left, right, charge, what, kernel)?;
+        if unacceptable {
+            if let Some(index) = T::first_nonfinite(&out) {
+                return Err(fail(NONFINITE, index));
             }
         }
-        let result = zip_with(left, right, charge, what, &f)?;
-        if let (true, Value::Array(array)) = (raw, &result) {
-            if let Some(index) = T::first_nonfinite(T::items(&array.data)) {
-                return Err(element_error(NONFINITE, what, T::TYPE, index));
-            }
-        }
-        return Ok(result);
+        return finish(shape, out);
     };
     let Value::Array(mut owned) = std::mem::replace(&mut args[which], Value::Unit) else {
         unreachable!("checked by reusable")
@@ -611,84 +635,30 @@ fn zip_numeric<T: Numeric>(
     let target = Shared::get_mut(&mut owned).expect("a unique array");
     let items = T::items_mut(&mut target.data);
     debug_assert_eq!(shape_size(&shape), Some(items.len()));
-    let fail = |code, index| element_error(code, what, T::TYPE, index);
-    let apply = |x: T, y: T| if which == 0 { f(x, y) } else { f(y, x) };
     // Finiteness is accumulated without branching so the loop stays tight; only a result
     // that failed it is searched for the offending element.
     let threads = threads_for_elements(items.len());
-    let mut unacceptable = false;
-    if threads > 1 {
-        let flag = std::sync::atomic::AtomicBool::new(false);
-        let other_whole = other.len() == items.len();
-        let y = other.first().copied().unwrap_or_default();
-        for_each_chunk_mut(&mut *items, threads, |offset, chunk| {
-            let mut bad = false;
-            let result = (|| {
-                if other_whole {
-                    for (i, (slot, y)) in chunk.iter_mut().zip(&other[offset..]).enumerate() {
-                        let value = apply(*slot, *y).map_err(|code| (code, offset + i))?;
-                        bad |= !value.acceptable();
-                        *slot = value;
-                    }
-                } else {
-                    for (i, slot) in chunk.iter_mut().enumerate() {
-                        let value = apply(*slot, y).map_err(|code| (code, offset + i))?;
-                        bad |= !value.acceptable();
-                        *slot = value;
-                    }
-                }
-                Ok(())
-            })();
-            if bad {
-                flag.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            result
-        })
-        .map_err(|(code, index)| fail(code, index))?;
-        unacceptable = flag.load(std::sync::atomic::Ordering::Relaxed);
-    } else if other.len() == items.len() {
-        for (index, (slot, y)) in items.iter_mut().zip(other).enumerate() {
-            let value = apply(*slot, *y).map_err(|code| fail(code, index))?;
-            unacceptable |= !value.acceptable();
-            *slot = value;
+    let swapped = which != 0;
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let whole = other.len() == items.len();
+    for_each_chunk_mut(&mut *items, threads, |offset, chunk| {
+        let other = if whole {
+            &other[offset..offset + chunk.len()]
+        } else {
+            other
+        };
+        if in_place(chunk, other, swapped).map_err(|(code, index)| (code, offset + index))? {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-    } else {
-        let y = other[0];
-        for (index, slot) in items.iter_mut().enumerate() {
-            let value = apply(*slot, y).map_err(|code| fail(code, index))?;
-            unacceptable |= !value.acceptable();
-            *slot = value;
-        }
-    }
-    if unacceptable {
+        Ok(())
+    })
+    .map_err(|(code, index): (&'static str, usize)| fail(code, index))?;
+    if flag.load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(index) = T::first_nonfinite(items) {
             return Err(fail(NONFINITE, index));
         }
     }
     Ok(Value::Array(owned))
-}
-
-/// The threaded allocating path of `zip_numeric`: the result is built chunk by chunk and,
-/// when any result was not finite, searched once for the first such element.
-fn zip_allocating<T: Numeric>(
-    shape: Vec<usize>,
-    operands: Operands<'_, T>,
-    threads: usize,
-    f: &(impl Fn(T, T) -> Result<T, &'static str> + Sync),
-    fail: impl Fn(&'static str, usize) -> ArrayError,
-) -> Result<Value, ArrayError> {
-    let size = shape_size(&shape).unwrap_or(0);
-    let unacceptable = std::sync::atomic::AtomicBool::new(false);
-    let out = collect_chunks(size, threads, |offset, chunk| {
-        fill_zipped(operands, offset, chunk, f, &unacceptable)
-    })
-    .map_err(|(code, index)| fail(code, index))?;
-    if unacceptable.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(index) = T::first_nonfinite(&out) {
-            return Err(fail(NONFINITE, index));
-        }
-    }
-    finish(shape, out)
 }
 
 fn scalar_array<T: Element>(value: &Value) -> Result<ArrayValue, ArrayError> {
@@ -706,19 +676,16 @@ fn arithmetic<T: Numeric>(
         _ => None,
     };
     let name = function.static_guest_name();
-    match function {
-        Add | AddScalar => zip_numeric(args, scalar, charge, name, true, T::add_raw),
-        Sub | SubScalar => zip_numeric(args, scalar, charge, name, true, T::sub_raw),
-        Mul | MulScalar => zip_numeric(args, scalar, charge, name, true, T::mul_raw),
-        Div | DivScalar => zip_numeric(args, scalar, charge, name, false, T::div),
-        Minimum => zip_numeric(args, scalar, charge, name, false, |x: T, y: T| {
-            Ok(if y < x { y } else { x })
-        }),
-        Maximum => zip_numeric(args, scalar, charge, name, false, |x: T, y: T| {
-            Ok(if y > x { y } else { x })
-        }),
+    let kernels = match function {
+        Add | AddScalar => numeric_kernels!(T::add_raw),
+        Sub | SubScalar => numeric_kernels!(T::sub_raw),
+        Mul | MulScalar => numeric_kernels!(T::mul_raw),
+        Div | DivScalar => numeric_kernels!(T::div),
+        Minimum => numeric_kernels!(|x: T, y: T| Ok(if y < x { y } else { x })),
+        Maximum => numeric_kernels!(|x: T, y: T| Ok(if y > x { y } else { x })),
         _ => unreachable!("arithmetic dispatch"),
-    }
+    };
+    zip_numeric(args, scalar, charge, name, kernels)
 }
 
 fn compare<T: Element>(
@@ -737,16 +704,17 @@ fn compare<T: Element>(
         _ => array_arg(args, 1)?,
     };
     let name = function.static_guest_name();
-    let test: fn(&T, &T) -> bool = match function {
-        Eq | EqScalar => |x, y| x == y,
-        Ne | NeScalar => |x, y| x != y,
-        Lt | LtScalar => |x, y| x < y,
-        Le | LeScalar => |x, y| x <= y,
-        Gt | GtScalar => |x, y| x > y,
-        Ge | GeScalar => |x, y| x >= y,
+    // One kernel per operator, so each comparison is compiled into its own loop.
+    let kernel = match function {
+        Eq | EqScalar => pure_kernel!(|x: T, y: T| x == y),
+        Ne | NeScalar => pure_kernel!(|x: T, y: T| x != y),
+        Lt | LtScalar => pure_kernel!(|x: T, y: T| x < y),
+        Le | LeScalar => pure_kernel!(|x: T, y: T| x <= y),
+        Gt | GtScalar => pure_kernel!(|x: T, y: T| x > y),
+        Ge | GeScalar => pure_kernel!(|x: T, y: T| x >= y),
         _ => unreachable!("comparison dispatch"),
     };
-    zip_with(left, right, charge, name, |x: T, y: T| Ok(test(&x, &y)))
+    zip_pure(left, right, charge, name, kernel)
 }
 
 fn math_function(function: ArrayFunction) -> Option<MathFunction> {
@@ -810,19 +778,19 @@ fn logic(
     let left = array_arg(args, 0)?;
     let items = bool::items(&left.data);
     match function {
-        And => zip_with(
+        And => zip_pure(
             left,
             array_arg(args, 1)?,
             charge,
             "array_and",
-            |x: bool, y: bool| Ok(x && y),
+            pure_kernel!(|x: bool, y: bool| x & y),
         ),
-        Or => zip_with(
+        Or => zip_pure(
             left,
             array_arg(args, 1)?,
             charge,
             "array_or",
-            |x: bool, y: bool| Ok(x || y),
+            pure_kernel!(|x: bool, y: bool| x | y),
         ),
         Not => map(left, charge, "array_not", |x: bool| Ok(!x)),
         Any => Ok(Value::Bool(items.iter().any(|item| *item))),
@@ -855,11 +823,19 @@ fn select<T: Element>(
         let flags = bool::items(&mask.data);
         let (a_items, b_items) = (T::items(&a.data), T::items(&b.data));
         charge(array_bytes(T::TYPE, a.shape.len(), flags.len()))?;
-        let out = flags
-            .iter()
-            .zip(a_items.iter().zip(b_items))
-            .map(|(flag, (x, y))| if *flag { *x } else { *y })
-            .collect();
+        let out = collect_chunks::<T, ()>(
+            flags.len(),
+            threads_for_elements(flags.len()),
+            |offset, chunk| {
+                let end = offset + chunk.len();
+                let pairs = a_items[offset..end].iter().zip(&b_items[offset..end]);
+                for ((slot, flag), (x, y)) in chunk.iter_mut().zip(&flags[offset..end]).zip(pairs) {
+                    slot.write(if *flag { *x } else { *y });
+                }
+                Ok(())
+            },
+        )
+        .expect("a selection cannot fail");
         return finish(a.shape.clone(), out);
     }
     let array = array_arg(args, 0)?;
@@ -1301,8 +1277,10 @@ fn order<T: Numeric>(
     }
     hold(charge, held, items.len().saturating_mul(size_of::<usize>()))?;
     let mut indices: Vec<usize> = (0..items.len()).collect();
-    // Elements are finite, so `partial_cmp` is total here; `sort_by` is stable.
-    indices.sort_by(|a, b| items[*a].partial_cmp(&items[*b]).expect("finite elements"));
+    // Elements are finite, so their keys order as the values do, the two zeros of a float
+    // together; the sort is stable.
+    let keys: Vec<u64> = items.iter().map(|item| item.radix_key()).collect();
+    indices.cold_sort_by_key(|&index| keys[index]);
     if function == Argsort {
         charge(array_bytes(ElementType::I64, 1, items.len()))?;
         let out: Vec<i64> = indices.into_iter().map(|index| index as i64).collect();
@@ -1971,6 +1949,62 @@ fn factorize<T: Element>(
     finish(vec![items.len()], out)
 }
 
+/// Folds each row into the slot of its group (`codes` in `0..state.len()`), on several threads
+/// when the codes do not decrease: the rows are cut where the group changes, so a group's rows
+/// are folded by one thread in order and the result is that of one pass, floats included. The
+/// failure reported is the one at the lowest row.
+fn fold_groups<S: Send, E: Send>(
+    codes: &[i64],
+    state: &mut [S],
+    fold: impl Fn(&mut S, usize) -> Result<(), E> + Sync,
+) -> Result<(), E> {
+    let threads = crate::parallel::threads_for_elements(codes.len()).min(state.len());
+    if threads <= 1 || !codes.is_sorted() {
+        for (row, &code) in codes.iter().enumerate() {
+            fold(&mut state[code as usize], row)?;
+        }
+        return Ok(());
+    }
+    let mut parts = Vec::with_capacity(threads * 4);
+    let (mut row, mut group, mut rest) = (0usize, 0usize, state);
+    let step = codes.len().div_ceil(threads * 4).max(1);
+    while row < codes.len() {
+        let mut end = (row + step).min(codes.len());
+        while end < codes.len() && codes[end] == codes[end - 1] {
+            end += 1;
+        }
+        let upto = codes
+            .get(end)
+            .map_or(group + rest.len(), |&code| code as usize);
+        let (slots, after) = rest.split_at_mut(upto - group);
+        parts.push(std::sync::Mutex::new(Some((row..end, group, slots))));
+        (row, group, rest) = (end, upto, after);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed: std::sync::Mutex<Option<(usize, E)>> = std::sync::Mutex::new(None);
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(part) = parts.get(at) else { return };
+        let taken = part.lock().unwrap_or_else(|held| held.into_inner()).take();
+        let Some((rows, base, slots)) = taken else {
+            return;
+        };
+        for row in rows {
+            if let Err(error) = fold(&mut slots[codes[row] as usize - base], row) {
+                let mut held = failed.lock().unwrap_or_else(|held| held.into_inner());
+                if held.as_ref().is_none_or(|(known, _)| row < *known) {
+                    *held = Some((row, error));
+                }
+                break;
+            }
+        }
+    });
+    match failed.into_inner().unwrap_or_else(|held| held.into_inner()) {
+        Some((_, error)) => Err(error),
+        None => Ok(()),
+    }
+}
+
 fn by_code(
     function: ArrayFunction,
     args: &[Value],
@@ -1993,8 +2027,13 @@ fn by_code(
         return finish(vec![groups], out);
     }
     let mut out = vec![0i64; groups];
-    for code in codes {
-        out[*code as usize] += 1;
+    let counted = fold_groups::<i64, std::convert::Infallible>(codes, &mut out, |count, _| {
+        *count += 1;
+        Ok(())
+    });
+    match counted {
+        Ok(()) => {}
+        Err(never) => match never {},
     }
     finish(vec![groups], out)
 }
@@ -2039,12 +2078,12 @@ fn reduce_by<T: Numeric>(
         SumBy => {
             charge(array_bytes(T::TYPE, 1, groups))?;
             let mut out = vec![T::zero(); groups];
-            for (row, (item, code)) in items.iter().zip(codes).enumerate() {
-                let slot = &mut out[*code as usize];
+            fold_groups(codes, &mut out, |slot: &mut T, row| {
                 *slot = slot
-                    .add(*item)
+                    .add(items[row])
                     .map_err(|code| element_error(code, name, T::TYPE, row))?;
-            }
+                Ok::<(), ArrayError>(())
+            })?;
             finish(vec![groups], out)
         }
         MinBy | MaxBy => {
@@ -2069,16 +2108,24 @@ fn reduce_by<T: Numeric>(
         }
         _ => {
             charge(array_bytes(ElementType::F64, 1, groups).saturating_add(groups * 16))?;
-            let mut sums = vec![0.0f64; groups];
-            let mut counts = vec![0u64; groups];
-            for (item, code) in items.iter().zip(codes) {
-                sums[*code as usize] += item.to_f64();
-                counts[*code as usize] += 1;
+            let mut totals = vec![(0.0f64, 0u64); groups];
+            let summed = fold_groups::<_, std::convert::Infallible>(
+                codes,
+                &mut totals,
+                |(sum, count), row| {
+                    *sum += items[row].to_f64();
+                    *count += 1;
+                    Ok(())
+                },
+            );
+            match summed {
+                Ok(()) => {}
+                Err(never) => match never {},
             }
-            let seen: Vec<bool> = counts.iter().map(|count| *count > 0).collect();
+            let seen: Vec<bool> = totals.iter().map(|(_, count)| *count > 0).collect();
             empty_group(&seen)?;
             let mut out = Vec::with_capacity(groups);
-            for (group, (sum, count)) in sums.iter().zip(&counts).enumerate() {
+            for (group, (sum, count)) in totals.iter().enumerate() {
                 let mean = sum / *count as f64;
                 if !mean.is_finite() {
                     return error(NONFINITE, format!("{name} is not finite at group {group}"));
@@ -2204,36 +2251,68 @@ fn rolling(
     if !quantile {
         let better = |new: f64, old: f64| if is_min { new <= old } else { new >= old };
         if monotone {
-            let mut deque: VecDeque<usize> = VecDeque::new();
-            let mut high = 0usize;
-            for row in 0..n {
-                while high < ends[row] {
-                    if present[high] != 0 {
-                        while let Some(back) = deque.back() {
-                            if better(values[high], values[*back]) {
-                                deque.pop_back();
-                            } else {
-                                break;
+            // The queue at any row is what sliding from that row's window start alone would hold,
+            // so chunks of rows slide on their own threads and give the values of one pass.
+            let slide = |offset: usize, values_out: &mut [f64], found_out: &mut [f64]| {
+                let mut deque: VecDeque<usize> = VecDeque::new();
+                let mut high = starts.get(offset).copied().unwrap_or(0);
+                for (at, (value, found)) in values_out.iter_mut().zip(found_out).enumerate() {
+                    let row = offset + at;
+                    while high < ends[row] {
+                        if present[high] != 0 {
+                            while let Some(back) = deque.back() {
+                                if better(values[high], values[*back]) {
+                                    deque.pop_back();
+                                } else {
+                                    break;
+                                }
                             }
+                            deque.push_back(high);
                         }
-                        deque.push_back(high);
+                        high += 1;
                     }
-                    high += 1;
-                }
-                while let Some(front) = deque.front() {
-                    if *front < starts[row] {
-                        deque.pop_front();
-                    } else {
-                        break;
+                    while let Some(front) = deque.front() {
+                        if *front < starts[row] {
+                            deque.pop_front();
+                        } else {
+                            break;
+                        }
+                    }
+                    let seen = counts[ends[row]] - counts[starts[row]];
+                    if seen > 0 && seen >= min_periods {
+                        if let Some(front) = deque.front() {
+                            *value = values[*front];
+                            *found = 1.0;
+                        }
                     }
                 }
-                let seen = counts[ends[row]] - counts[starts[row]];
-                if seen > 0 && seen >= min_periods {
-                    if let Some(front) = deque.front() {
-                        out[row] = values[*front];
-                        out[n + row] = 1.0;
-                    }
-                }
+            };
+            let threads = crate::parallel::threads_for_elements(n).min(16);
+            let chunk = n.div_ceil(threads.max(1)).max(1);
+            // Windows that are long beside a chunk would be read again by every thread.
+            let short = (0..n)
+                .step_by(chunk)
+                .all(|row| ends[row] - starts[row] <= chunk / 4);
+            let (values_out, found_out) = out.split_at_mut(n);
+            if threads > 1 && short {
+                let jobs: Vec<_> = values_out
+                    .chunks_mut(chunk)
+                    .zip(found_out.chunks_mut(chunk))
+                    .enumerate()
+                    .collect();
+                let jobs = std::sync::Mutex::new(jobs.into_iter());
+                crate::parallel::run_on_pool(threads, &|| loop {
+                    let job = jobs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .next();
+                    let Some((index, (values_out, found_out))) = job else {
+                        return;
+                    };
+                    slide(index * chunk, values_out, found_out);
+                });
+            } else {
+                slide(0, values_out, found_out);
             }
         } else {
             for row in 0..n {
@@ -3851,5 +3930,94 @@ mod radix_tests {
         assert_apply_matches_reference(&b);
         let c: Vec<u32> = (0..5000).map(|_| ((next() % 200) as u32) << 16).collect();
         assert_apply_matches_reference(&c);
+    }
+}
+
+#[cfg(test)]
+mod rolling_tests {
+    use super::*;
+
+    fn array(data: ArrayData, len: usize) -> Value {
+        Value::Array(Shared::new(ArrayValue {
+            shape: vec![len],
+            data,
+        }))
+    }
+
+    /// Rows enough to slide on several threads give the extreme each window holds.
+    #[test]
+    fn a_long_rolling_extreme_is_that_of_each_window() {
+        let n = 400_000usize;
+        let values: Vec<f64> = (0..n).map(|row| ((row * 7919) % 10_007) as f64).collect();
+        let present: Vec<i64> = (0..n).map(|row| i64::from(row % 11 != 0)).collect();
+        for width in [1usize, 10, 997] {
+            let mut bounds: Vec<i64> = (0..n)
+                .map(|row| row.saturating_sub(width - 1) as i64)
+                .collect();
+            bounds.extend((0..n).map(|row| row as i64 + 1));
+            bounds.extend(&present);
+            let args = [
+                array(ArrayData::F64(values.clone()), n),
+                array(ArrayData::I64(bounds), 3 * n),
+                array(ArrayData::F64(vec![1.0]), 1),
+            ];
+            let out = rolling(ArrayFunction::RollingMax, &args, &mut |_| Ok(()))
+                .unwrap_or_else(|_| panic!("the rolling maximum"));
+            let Value::Array(out) = out else {
+                panic!("an array")
+            };
+            let ArrayData::F64(out) = &out.data else {
+                panic!("floats")
+            };
+            for row in (0..n).step_by(373) {
+                let from = row.saturating_sub(width - 1);
+                let best = (from..=row)
+                    .filter(|at| present[*at] != 0)
+                    .map(|at| values[at])
+                    .fold(None, |best: Option<f64>, v| {
+                        Some(best.map_or(v, |b| b.max(v)))
+                    });
+                assert_eq!(out[n + row], f64::from(u8::from(best.is_some())));
+                assert_eq!(out[row], best.unwrap_or(0.0));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fold_groups_tests {
+    use super::fold_groups;
+
+    /// The slots are those of one pass, and the failure the one at the lowest row, whatever the
+    /// number of threads.
+    #[test]
+    fn threads_do_not_change_the_groups() {
+        let codes: Vec<i64> = (0..300_000)
+            .map(|row| (row / 7 + row / 1000 * 3) as i64)
+            .collect();
+        let groups = *codes.last().unwrap() as usize + 5;
+        let items: Vec<f64> = (0..codes.len())
+            .map(|row| 1.0 / (row as f64 + 1.0))
+            .collect();
+        let run = |threads: usize, fail_from: usize| {
+            crate::parallel::with_forced_threads(threads, || {
+                let mut sums = vec![0.0f64; groups];
+                let done = fold_groups(&codes, &mut sums, |sum, row| {
+                    if row >= fail_from && row % 3 == 0 {
+                        return Err(row);
+                    }
+                    *sum += items[row];
+                    Ok(())
+                });
+                (
+                    done,
+                    sums.iter().map(|sum| sum.to_bits()).collect::<Vec<_>>(),
+                )
+            })
+        };
+        assert_eq!(run(1, usize::MAX), run(6, usize::MAX));
+        for fail_from in [0, 5, 100_000, 299_999] {
+            assert_eq!(run(1, fail_from).0, run(6, fail_from).0, "{fail_from}");
+        }
     }
 }

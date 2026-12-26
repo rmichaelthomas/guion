@@ -3,6 +3,7 @@
 //! its element type: integers that do not fit raise `R_ARRAY_CONVERSION` or
 //! `R_ARRAY_OVERFLOW`, and floats are always finite.
 
+use crate::parallel::{for_each_chunk_mut, threads_for_elements};
 use guion_model::{
     shape_size, ArrayData, ArrayFunction, ArrayValue, BigInt, ElementType, Float64, Shared, Value,
     MAX_ARRAY_RANK,
@@ -573,7 +574,9 @@ fn full<T: Element>(
     new_array(shape, T::wrap(vec![value; size]))
 }
 
-fn convert<S: Element, D: Element>(
+/// One loop for each pair of types: the fastest form, and what a native build runs.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn convert_pair<S: Element, D: Element>(
     array: &ArrayValue,
     charge: &mut Charge<'_>,
 ) -> Result<Value, ArrayError> {
@@ -598,6 +601,119 @@ fn convert<S: Element, D: Element>(
     new_array(array.shape.clone(), D::wrap(data))
 }
 
+/// One loop for each type, through a run buffer: smaller, slower, and what the browser VM runs.
+#[cfg(any(target_arch = "wasm32", test))]
+fn convert_run(
+    array: &ArrayValue,
+    element: ElementType,
+    charge: &mut Charge<'_>,
+) -> Result<Value, ArrayError> {
+    let source = with_element!(array.element(), S => source_of::<S>(&array.data));
+    with_element!(element, D => convert::<D>(array, source, charge))
+}
+
+fn convert_any(
+    array: &ArrayValue,
+    element: ElementType,
+    charge: &mut Charge<'_>,
+) -> Result<Value, ArrayError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        with_element!(array.element(), S => with_element!(element, D => convert_pair::<S, D>(array, charge)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        convert_run(array, element, charge)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+/// How many elements `convert` carries from one type to the other at a time.
+const CONVERT_RUN: usize = 256;
+
+#[cfg(any(target_arch = "wasm32", test))]
+/// A run of source elements in the widest form of their kind: one buffer on the stack.
+#[allow(clippy::large_enum_variant)]
+enum Run {
+    Ints([i128; CONVERT_RUN]),
+    Floats([f64; CONVERT_RUN]),
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+/// How one source type is read: `load` fills `run` with the elements from `start` on and says how
+/// many; `value` is one element, for an error to name. There is one `load` per source type and one
+/// store per destination type, not a loop for every pair.
+struct Source {
+    length: usize,
+    load: fn(&ArrayData, usize, &mut Run) -> usize,
+    value: fn(&ArrayData, usize) -> Value,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn source_of<S: Element>(data: &ArrayData) -> Source {
+    Source {
+        length: S::items(data).len(),
+        load: |data, start, run| {
+            let items = &S::items(data)[start..];
+            let items = &items[..items.len().min(CONVERT_RUN)];
+            if S::TYPE.is_float() {
+                let mut floats = [0.0; CONVERT_RUN];
+                for (slot, item) in floats.iter_mut().zip(items) {
+                    *slot = item.to_f64();
+                }
+                *run = Run::Floats(floats);
+            } else {
+                let mut ints = [0; CONVERT_RUN];
+                for (slot, item) in ints.iter_mut().zip(items) {
+                    *slot = item.to_int().expect("an integer element");
+                }
+                *run = Run::Ints(ints);
+            }
+            items.len()
+        },
+        value: |data, index| S::items(data)[index].to_value(),
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn convert<D: Element>(
+    array: &ArrayValue,
+    source: Source,
+    charge: &mut Charge<'_>,
+) -> Result<Value, ArrayError> {
+    let mut data = alloc::<D>(charge, array.shape.len(), source.length)?;
+    let mut run = Run::Ints([0; CONVERT_RUN]);
+    let mut start = 0;
+    while start < source.length {
+        let count = (source.load)(&array.data, start, &mut run);
+        let failed = match &run {
+            Run::Ints(ints) => ints[..count].iter().position(|&int| {
+                D::from_int(int)
+                    .map(|converted| data.push(converted))
+                    .is_none()
+            }),
+            Run::Floats(floats) => floats[..count].iter().position(|&float| {
+                D::from_float(float)
+                    .map(|converted| data.push(converted))
+                    .is_none()
+            }),
+        };
+        if let Some(at) = failed {
+            let index = start + at;
+            return Err((
+                "R_ARRAY_CONVERSION",
+                format!(
+                    "element {index} ({}) does not fit in {}",
+                    (source.value)(&array.data, index),
+                    D::TYPE.name()
+                ),
+            ));
+        }
+        start += count;
+    }
+    new_array(array.shape.clone(), D::wrap(data))
+}
+
 fn from_bytes<T: Element>(bytes: &[u8], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
     let width = T::TYPE.width();
     if !bytes.len().is_multiple_of(width) {
@@ -611,11 +727,23 @@ fn from_bytes<T: Element>(bytes: &[u8], charge: &mut Charge<'_>) -> Result<Value
             ),
         );
     }
-    let mut data = alloc::<T>(charge, 1, bytes.len() / width)?;
-    for chunk in bytes.chunks_exact(width) {
-        data.push(T::read_le(chunk)?);
-    }
-    new_array(vec![data.len()], T::wrap(data))
+    let count = bytes.len() / width;
+    let mut data = alloc::<T>(charge, 1, count)?;
+    // Chunks fail in index order, so the error is the first one a single pass would meet.
+    for_each_chunk_mut(
+        &mut data.spare_capacity_mut()[..count],
+        threads_for_elements(count),
+        |offset, chunk| {
+            let raw = bytes[offset * width..].chunks_exact(width);
+            for (slot, raw) in chunk.iter_mut().zip(raw) {
+                slot.write(T::read_le(raw)?);
+            }
+            Ok::<(), ArrayError>(())
+        },
+    )?;
+    // SAFETY: every chunk succeeded, so each of the `count` slots was written.
+    unsafe { data.set_len(count) };
+    new_array(vec![count], T::wrap(data))
 }
 
 fn to_bytes(array: &ArrayValue, charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
@@ -623,8 +751,18 @@ fn to_bytes(array: &ArrayValue, charge: &mut Charge<'_>) -> Result<Value, ArrayE
     charge(std::mem::size_of::<Vec<u8>>().saturating_add(len))?;
     let mut out = Vec::with_capacity(len);
     with_element!(array.element(), T => {
-        for item in T::items(&array.data) {
-            item.write_le(&mut out);
+        let items = T::items(&array.data);
+        if cfg!(target_endian = "little") {
+            // SAFETY: every element type is a plain number or `bool`, without padding, so its
+            // memory is initialized bytes, and on this target they are its little-endian form.
+            let raw = unsafe {
+                std::slice::from_raw_parts(items.as_ptr().cast::<u8>(), std::mem::size_of_val(items))
+            };
+            out.extend_from_slice(raw);
+        } else {
+            for item in items {
+                item.write_le(&mut out);
+            }
         }
     });
     Ok(Value::Bytes(Shared::new(out)))
@@ -695,6 +833,29 @@ fn transpose<T: Element>(array: &ArrayValue, charge: &mut Charge<'_>) -> Result<
     let mut data = alloc::<T>(charge, rank, source.len())?;
     if rank <= 1 {
         data.extend_from_slice(source);
+        return new_array(out_shape, T::wrap(data));
+    }
+    if rank == 2 && !source.is_empty() {
+        // The output is `cols` runs of `rows` elements, each a column of the source.
+        let (rows, cols) = (shape[0], shape[1]);
+        let size = source.len();
+        let out = &mut data.spare_capacity_mut()[..size];
+        let filled: Result<(), std::convert::Infallible> =
+            for_each_chunk_mut(out, threads_for_elements(size), |offset, chunk| {
+                let (mut column, mut row) = (offset / rows, offset % rows);
+                for slot in chunk {
+                    slot.write(source[row * cols + column]);
+                    row += 1;
+                    if row == rows {
+                        row = 0;
+                        column += 1;
+                    }
+                }
+                Ok(())
+            });
+        let Ok(()) = filled;
+        // SAFETY: the chunks tile `0..size` and each closure call writes every slot of its chunk.
+        unsafe { data.set_len(size) };
         return new_array(out_shape, T::wrap(data));
     }
     // Source strides read in output-axis order.
@@ -825,7 +986,7 @@ pub fn apply(
         }
         Convert => {
             let array = array_arg(args, 0)?;
-            with_element!(array.element(), S => with_element!(element, D => convert::<S, D>(array, charge)))
+            convert_any(array, element, charge)
         }
         FromBytes => match &args[0] {
             Value::Bytes(bytes) => with_element!(element, T => from_bytes::<T>(bytes, charge)),
@@ -902,5 +1063,72 @@ pub fn apply(
         ToList => to_list(array_arg(args, 0)?, charge),
         ToBytes => to_bytes(array_arg(args, 0)?, charge),
         _ => crate::array_compute::apply(function, element, args, charge, release),
+    }
+}
+
+#[cfg(test)]
+mod convert_tests {
+    use super::*;
+
+    const TYPES: [ElementType; 11] = [
+        ElementType::I8,
+        ElementType::I16,
+        ElementType::I32,
+        ElementType::I64,
+        ElementType::U8,
+        ElementType::U16,
+        ElementType::U32,
+        ElementType::U64,
+        ElementType::F32,
+        ElementType::F64,
+        ElementType::Bool,
+    ];
+
+    fn show(result: Result<Value, ArrayError>) -> String {
+        match result {
+            Ok(value) => format!("ok {value}"),
+            Err((code, message)) => format!("{code}: {message}"),
+        }
+    }
+
+    /// The loop a native build runs and the run-buffer loop the browser VM runs give the same
+    /// array or the same error for every pair of types, at lengths around the run size, with
+    /// values that fit every type and with one that does not at each of several places.
+    #[test]
+    fn the_pair_loop_and_the_run_loop_agree() {
+        let mut free = |_: usize| -> Result<(), ArrayError> { Ok(()) };
+        let mut compared = 0;
+        for length in [0usize, 1, 255, 256, 257, 600] {
+            for bad in [None, Some(0usize), Some(255), Some(256), Some(599)] {
+                for from in TYPES {
+                    let Value::Array(wide) = new_array(
+                        vec![length],
+                        ArrayData::F64(
+                            (0..length)
+                                .map(|index| match bad {
+                                    Some(at) if at == index => 3.0e9,
+                                    _ => (index % 2) as f64,
+                                })
+                                .collect(),
+                        ),
+                    )
+                    .unwrap() else {
+                        unreachable!()
+                    };
+                    // A source of each type: the values that fit it, by the pair loop.
+                    let source = with_element!(from, D => convert_pair::<f64, D>(&wide, &mut free));
+                    let Ok(Value::Array(source)) = source else {
+                        continue;
+                    };
+                    for to in TYPES {
+                        let pair = with_element!(from, S => with_element!(to, D => convert_pair::<S, D>(&source, &mut free)));
+                        let run = convert_run(&source, to, &mut free);
+                        assert_eq!(show(pair), show(run), "{from:?} to {to:?}, length {length}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 1000, "{compared}");
     }
 }

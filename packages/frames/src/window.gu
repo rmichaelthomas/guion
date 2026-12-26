@@ -53,17 +53,18 @@ fn rolling(column: Column, window: Int, mean: Bool) -> Result[Column, StdError]:
     var values = column_floats(column)
     if column_kind(column) == "i64":
         set values = array_to_f64(column_ints(column))
-    var gaps = array_i64_zeros([rows])
     if column_missing(column) > 0:
         set values = array_where(column_valid(column), values, array_f64_zeros([rows]))
-        set gaps = array_to_i64(array_not(column_valid(column)))
     let totals = array_concat([array_f64_zeros([1]), array_cumsum(values)])
-    let gap_totals = array_concat([array_i64_zeros([1]), array_cumsum(gaps)])
     var sums = array_sub(array_slice(totals, window, rows + 1), array_slice(totals, 0, rows + 1 - window))
     if mean:
         set sums = array_div_scalar(sums, int_to_float(window))
-    let holes = array_sub(array_slice(gap_totals, window, rows + 1), array_slice(gap_totals, 0, rows + 1 - window))
-    let present = array_concat([array_bool_zeros([window - 1]), array_eq_scalar(holes, 0)])
+    var whole = array_bool_full([rows + 1 - window], true)
+    if column_missing(column) > 0:
+        let gap_totals = array_concat([array_i64_zeros([1]), array_cumsum(array_to_i64(array_not(column_valid(column))))])
+        let holes = array_sub(array_slice(gap_totals, window, rows + 1), array_slice(gap_totals, 0, rows + 1 - window))
+        set whole = array_eq_scalar(holes, 0)
+    let present = array_concat([array_bool_zeros([window - 1]), whole])
     return Ok(column_from_f64(column_name(column), array_concat([array_f64_zeros([window - 1]), sums]), present))
 
 # The sum of each run of `window` rows, ending at the row; see `rolling` above. A window of one
@@ -125,6 +126,8 @@ fn running_extreme(column: Column, largest: Bool, skipna: Bool) -> Result[Column
     let valid = column_valid(column)
     if rows == 0 or not array_any(valid):
         return Ok(column_take_or_missing(column, array_i64_full([rows], -1)))
+    if column_kind(column) == "f64" and (skipna or column_missing(column) == 0):
+        return Ok(column_with_meta_map(column_from_f64(column_name(column), native_running_extreme(column_floats(column), valid, largest), valid), column_meta(column)))
     # A missing row is given the first present value, which cannot change a running extreme, so the
     # kernel can run over the whole array. A row that sets or ties the extreme is where the answer
     # moves to; every later present row takes the answer from the last such row.

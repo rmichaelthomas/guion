@@ -845,7 +845,7 @@ fn main() -> Int:
 /// operation per class listed in `docs/browser.md`.
 #[test]
 fn host_capability_operations_stay_unsupported_in_the_browser() {
-    let cases: [(&str, &str); 26] = [
+    let cases: [(&str, &str); 25] = [
         ("args", "let value = args()"),
         ("env", "let value = env(\"HOME\")"),
         ("read_text", "let value = read_text(\"a\")"),
@@ -874,7 +874,6 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
             "log_default_level",
             "let value = native_log_default_level()",
         ),
-        ("calendar_parse", "let value = native_calendar_parse(\"\")"),
         ("fs_exists", "let value = native_fs_exists(\"a\")"),
         (
             "process_run",
@@ -948,17 +947,28 @@ fn keyed_parquet_operations_are_unsupported_in_the_browser() {
     }
 }
 
-/// Resolving a local time needs the packaged timezone library, a native C library.
+/// Resolving a local time and reading a calendar need no host: Guion's own time zone data and
+/// iCalendar reader are in the module.
 #[test]
-fn resolve_local_is_unsupported_in_the_browser() {
-    let artifact = gub_project(
-        "resolve-local",
-        "import \"std:time\"\nfn run() -> Int:\n    let value = resolve_local(LocalDateTime(2026, 1, 1, 0, 0, 0, 0), \"UTC\")\n    return 0\nfn main() -> Int:\n    return 0\n",
-    );
-    assert_eq!(
-        browser(&artifact, "run"),
-        Outcome::Error("R_HOST_UNSUPPORTED".to_owned())
-    );
+fn browser_local_times_and_calendars_match_native() {
+    agree(
+        "local-times",
+        r#"import "std:time"
+import "std:calendar"
+
+fn transcript() -> Text:
+    let fold = resolve_local(LocalDateTime(2026, 11, 1, 1, 30, 0, 0), "America/New_York")
+    let unknown = resolve_local(LocalDateTime(2026, 1, 1, 0, 0, 0, 0), "Nowhere")
+    let events = calendar_parse("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Paris:20260701T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    let bad = calendar_parse("nothing")
+    return to_text(fold) + "|" + to_text(unknown) + "|" + to_text(events) + "|" + to_text(bad)
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["fold", "E_TIMEZONE_UNKNOWN", "Europe/Paris", "E_ICAL"],
+    )
 }
 
 #[test]
@@ -1648,6 +1658,175 @@ fn main() -> Int:
     );
 }
 
+/// The column kernels of `frames` (format 118, codes 58 to 61) answer in the browser VM as
+/// native does.
+#[test]
+fn browser_column_kernels_match_native() {
+    agree(
+        "frames-column-kernels",
+        r##"import "std:types"
+
+fn transcript() -> Text:
+    let values = array_f64([2.5, 0.5, 4.0, 1.0])
+    let found = native_moments(values)
+    var out = float_to_text(array_get(found, 0)) + " " + float_to_text(array_get(found, 4)) + " " + float_to_text(array_get(found, 5))
+    set out = out + "|" + float_to_text(array_get(native_round_even(values, 1.0, true), 0))
+    set out = out + "|" + float_to_text(array_sum(native_running_extreme(values, array_bool_full([4], true), true)))
+    let body = bytes_from_text("abcdefgh")
+    let parts = native_arrow_column([body], array_i64([0, 1, 0, -1, 0, 0, 0, 8, 0, 0]), 0, 1000)
+    set out = out + "|" + int_to_text(array_size(parts.ints))
+    let short = native_arrow_column([body], array_i64([0, 2, 0, -1, 0, 0, 0, 8, 0, 0]), 0, 1000)
+    if not short.ok:
+        set out = out + "|refused"
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["2 0.5 4|2|13|1|refused"],
+    );
+}
+
+/// The native worksheet and shared-strings scans of `frames` (format 118) are pure, so the browser
+/// VM answers as native does.
+#[test]
+fn browser_xlsx_scans_match_native() {
+    agree(
+        "frames-xlsx",
+        r##"import "std:types"
+
+fn transcript() -> Text:
+    let limits = [1073741824, 512, 1024, 4096, 16777216, 10000000]
+    let table = unwrap(native_xlsx_shared_strings(bytes_from_text("<sst><si><t>a</t></si><si><r><t>b</t></r><rPh><t>x</t></rPh></si></sst>"), limits))
+    var out = table[0] + table[1] + int_to_text(len(table))
+    let part = "<w><row r='2'><c r='B2' s='1'><v>45000.5</v></c><c t='inlineStr'><is><t>in</t></is></c><c t='s'><v>1</v></c></row></w>"
+    let found = unwrap(native_xlsx_sheet(bytes_from_text(part), limits, [0, 1], table, 1000))
+    set out = out + "|" + int_to_text(found.rows) + "x" + int_to_text(found.cols) + ":" + int_to_text(array_size(found.kinds))
+    set out = out + ":" + int_to_text(array_to_list(array_to_i64(found.kinds))[3]) + float_to_text(array_get(found.values, 3)) + found.strings[0]
+    match native_xlsx_sheet(bytes_from_text("<w><c t='s'><v>9</v></c></w>"), limits, [], table, 1000):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    match native_xlsx_shared_strings(bytes_from_text("<sst>"), limits):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["ab2|2x4:8:445000.5in|E_FRAME_FORMAT|E_XML_PARSE"],
+    );
+}
+
+/// The native row walk of `read_xml` (format 118) reads a document of the instance, so the browser
+/// VM answers as native does.
+#[test]
+fn browser_xml_rows_match_native() {
+    agree(
+        "frames-xml-rows",
+        r##"import "std:types"
+import "std:xml"
+import "std:text"
+
+fn transcript() -> Text:
+    let doc = unwrap(xml_parse(bytes_from_text("<r><row a='1'><b> 2 </b></row><row><c>x</c></row></r>")))
+    let found = unwrap(native_xml_rows(doc, native_xml_children(doc, xml_root(doc).id), false, false, false, 100))
+    var out = int_to_text(found.rows) + ":" + text_join(found.names, ",")
+    for column in found.cells:
+        set out = out + "|" + text_join(column, ",")
+    match native_xml_rows(doc, native_xml_children(doc, xml_root(doc).id), false, false, false, 2):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["2:a,b,c|1,|2,|,x|E_FRAME_PARSE"],
+    );
+}
+
+/// The native table walk of `read_html` (format 118) is pure, so the browser VM answers as native does.
+#[test]
+fn browser_html_table_cells_match_native() {
+    agree(
+        "frames-html-table",
+        r##"import "std:types"
+import "std:text"
+
+fn transcript() -> Text:
+    let nodes = unwrap(native_html_parse(bytes_from_text("<table><tr><th>a</th></tr><tr><td colspan='2'><a href='u'> x </a></td></tr></table>")))
+    let none: List[Int] = []
+    let tables = unwrap(native_html_table(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value, -1, true, none, 0, none, false, 100))
+    let found = unwrap(native_html_table(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value, tables.tables[0], true, none, 0, none, true, 100))
+    var out = int_to_text(found.rows) + "x" + int_to_text(found.width)
+    for column in found.texts:
+        set out = out + "|" + text_join(column, ",")
+    for column in found.links:
+        set out = out + "|" + text_join(column, ",")
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["2x2|x|x|u|u"],
+    );
+}
+
+/// The offsets and bytes of an Arrow text column (format 118) are pure, so the browser VM answers
+/// as native does.
+#[test]
+fn browser_arrow_text_matches_native() {
+    agree(
+        "frames-arrow-text",
+        r##"fn transcript() -> Text:
+    let parts = unwrap(native_arrow_text(["ab", "é"], array_i64([1, 0, 1]), array_bool([true, true, false]), 2147483647))
+    return int_to_text(len(parts[0])) + "," + int_to_text(len(parts[1])) + "," + text_from_bytes_lossy(parts[1])
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["16,4,éab"],
+    );
+}
+
+/// The operations on a text column held as offsets and bytes (format 118) are pure, so the browser
+/// VM answers as native does, on its one thread.
+#[test]
+fn browser_packed_text_matches_native() {
+    agree(
+        "frames-packed-text",
+        r##"record PackedTexts:
+    offsets: Array[i64]
+    data: Array[u8]
+    ints: Array[i64]
+
+fn transcript() -> Text:
+    let none = array_i64_zeros([0])
+    let made = unwrap(native_packed_text(14, array_u8_zeros([0]), array_i64([0]), none, ["b-b", "é", "a-a"], [0], 1000))
+    let replaced = unwrap(native_packed_text(0, made.data, made.offsets, none, ["-", "/"], [-1], 1000))
+    let ranked = unwrap(native_packed_text(13, replaced.data, replaced.offsets, none, [], [], 1000))
+    return text_from_bytes_lossy(array_to_bytes(replaced.data)) + "," + int_to_text(array_get(ranked.ints, 0)) + int_to_text(array_get(ranked.ints, 1)) + int_to_text(array_get(ranked.ints, 2))
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["b/béa/a,120"],
+    );
+}
+
 /// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
 /// the browser VM answers as native does.
 #[test]
@@ -2197,4 +2376,175 @@ fn main() -> Int:
         Outcome::Error("R_ASSERTION".to_owned())
     );
     assert_eq!(native(&artifact, "fails"), browser(&artifact, "fails"));
+}
+
+#[test]
+fn browser_html_calendar_contact_and_day_functions_match_native() {
+    agree(
+        "html",
+        r#"import "std:html"
+import "std:calendar"
+import "std:vcard"
+import "std:time"
+
+fn transcript() -> Text:
+    let page = unwrap(html_parse(bytes_from_text("<meta charset=windows-1252><ul><li class=a>x<li>y</ul>")))
+    let found = unwrap(html_select(page, html_document_node(page), "li.a + li"))
+    let clean = unwrap(html_sanitize("<p onclick=a()>k<script>s</script><img src=https://t.example/p>"))
+    let event = calendar_event("u", "s", calendar_on(Date(2026, 3, 1)), calendar_on(date_add_months(Date(2026, 3, 1), 1)))
+    let timed = calendar_event("v", "t", unwrap(calendar_at(LocalDateTime(2026, 7, 1, 9, 0, 0, 0), "Europe/Paris")), unwrap(calendar_at(LocalDateTime(2026, 7, 1, 10, 0, 0, 0), "Europe/Paris")))
+    let calendar = unwrap(calendar_write(calendar_new([event, timed]), Instant(0)))
+    let cards = unwrap(vcard_write([vcard_new("Ann; B")]))
+    return html_render(page) + "|" + html_text(page, found[0]) + "|" + clean.html + "|" + unwrap(html_to_text("<p>a</p><p>b &amp; c</p>")) + "|" + html_decode_entities("&notin;&amp") + "|" + html_encode_entities("<é>") + "|" + calendar + "|" + cards
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &[
+            "<li class=\"a\">x</li>",
+            "|y|<p>k<img></p>|a\n\nb & c|∉&|",
+            "DTEND;VALUE=DATE:20260401",
+            "BEGIN:VTIMEZONE",
+            "FN:Ann; B",
+        ],
+    )
+}
+
+#[test]
+fn browser_pdf_reading_matches_native() {
+    agree(
+        "pdf-read",
+        r#"import "std:pdf"
+
+fn build() -> Result[Bytes, StdError]:
+    var w = pdf_new()
+    let font = pdf_alloc(w)
+    set w = pdf_set(font.writer, font.number, "<</Type /Font /Subtype /Type1 /BaseFont /Times-Roman>>")?
+    let stream = pdf_alloc(w)
+    set w = pdf_set_stream(stream.writer, stream.number, "", bytes_from_text("BT /F1 12 Tf 72 700 Td (first line) Tj 0 -14 Td (second) Tj ET"), true)?
+    let page = pdf_alloc(w)
+    let pages = pdf_alloc(page.writer)
+    set w = pdf_set(pages.writer, page.number, f"<</Type /Page /Parent {pdf_ref(pages.number)} /MediaBox [0 0 200 800] /Contents {pdf_ref(stream.number)} /Resources <</Font <</F1 {pdf_ref(font.number)}>>>>>>")?
+    set w = pdf_set(w, pages.number, f"<</Type /Pages /Kids [{pdf_ref(page.number)}] /Count 1>>")?
+    let catalog = pdf_alloc(w)
+    set w = pdf_set(catalog.writer, catalog.number, f"<</Type /Catalog /Pages {pdf_ref(pages.number)}>>")?
+    let file = pdf_finish(w, catalog.number, 0, bytes_from_text("0123456789abcdef"))?
+    return Ok(file.bytes)
+
+fn problem() -> Text:
+    match pdf_info(bytes_from_text("junk")):
+        Err(e):
+            return e.code
+        Ok(c):
+            return c.version
+
+fn transcript() -> Text:
+    let data = unwrap(build())
+    let runs = unwrap(pdf_page_runs(data, 1))
+    return f"{unwrap(pdf_page_texts(data))}|{runs[1].y}|{runs[0].font}|{problem()}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["first line\nsecond", "|686|Times-Roman|E_PDF_READ"],
+    )
+}
+
+#[test]
+fn browser_document_reading_matches_native() {
+    agree(
+        "document-read",
+        r#"import "std:document"
+import "std:types"
+
+fn transcript() -> Text:
+    let rtf = bytes_from_text("{\\rtf1\\ansi One \\b two\\b0\\par Three\\cell Four\\cell\\row}")
+    let found = unwrap(document_read(rtf))
+    var problem = ""
+    match document_read(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(d):
+            set problem = d.format
+    return f"{document_to_html(found)}|{problem}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["<p>One <strong>two</strong></p>\n<table>\n<tr><td><p>Three</p>\n</td><td><p>Four</p>\n</td></tr>\n</table>\n", "|E_DOCUMENT_UNSUPPORTED"],
+    )
+}
+
+#[test]
+fn browser_image_work_matches_native() {
+    agree(
+        "image-work",
+        r#"import "std:image"
+import "std:types"
+
+fn transcript() -> Text:
+    let image = Image(2, 2, "rgb8", bytes_from_text("abcdefghijkl"))
+    let jpeg = unwrap(image_encode_jpeg(image, 100, false))
+    let back = unwrap(image_decode(unwrap(image_encode_png(unwrap(image_resize(image, 4, 4, "nearest"))))))
+    let info = unwrap(image_probe(jpeg))
+    var problem = ""
+    match image_decode(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(found):
+            set problem = found.layout
+    return f"{info.format} {info.width} {back.width} {len(back.pixels)}|{problem}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["jpeg 2 4 48|E_IMAGE_UNSUPPORTED"],
+    )
+}
+
+#[test]
+fn browser_workbook_work_matches_native() {
+    agree(
+        "workbook-work",
+        r#"import "std:workbook"
+import "std:types"
+
+fn transcript() -> Text:
+    let cells = [
+        cell_new(0, 0, TextCell("Fee")),
+        cell_new(1, 0, NumberCell(1250.5)),
+        cell_new(2, 0, DateCell("2026-03-05")),
+        cell_formula(3, 0, "SUM(A2:A2)"),
+    ]
+    let book = workbook_new([sheet_new("Fees", cells)])
+    var out = ""
+    for data in [unwrap(workbook_write(book)), unwrap(workbook_write_ods(book))]:
+        let read = unwrap(workbook_read(data))
+        set out = out + read.format + " " + int_to_text(len(data))
+        for cell in read.sheets[0].cells:
+            set out = out + " " + cell_address(cell.row, cell.column) + "=" + cell_value_text(cell.value) + cell.formula
+        set out = out + "|"
+    var problem = ""
+    match workbook_read(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(found):
+            set problem = found.format
+    return out + problem
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &[
+            "xlsx ",
+            "ods ",
+            " A1=Fee A2=1250.5 A3=2026-03-05 A4=SUM(A2:A2)|",
+            "|E_WORKBOOK_UNSUPPORTED",
+        ],
+    )
 }

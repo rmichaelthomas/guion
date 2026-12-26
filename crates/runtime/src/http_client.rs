@@ -2,25 +2,18 @@
 
 use super::*;
 
+/// The connections one program's requests share. No proxy is used: a request goes to the host
+/// its grant names.
 #[derive(Debug)]
 pub(crate) struct HostHttpClient {
-    client: reqwest::Client,
-    executor: tokio::runtime::Runtime,
+    client: guion_http::Client,
 }
 
 impl HostHttpClient {
-    pub(crate) fn new(max_parallelism: usize) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+    pub(crate) fn new() -> Result<Self, String> {
+        let client = guion_http::Client::new(guion_http::Config::default())
             .map_err(|error| error.to_string())?;
-        let executor = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(max_parallelism.clamp(1, 64))
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
-        Ok(Self { client, executor })
+        Ok(Self { client })
     }
 }
 
@@ -53,7 +46,7 @@ impl HttpBytesResponse {
 }
 
 pub(crate) fn validate_http_url(
-    url: &reqwest::Url,
+    url: &guion_http::Url,
     policy: &HostPolicy,
 ) -> Result<String, HttpErrorValue> {
     if !matches!(url.scheme(), "http" | "https")
@@ -85,11 +78,13 @@ pub(crate) fn validate_http_url(
     Ok(host)
 }
 
+/// The program's headers as they are sent: names in lowercase, a later spelling of a name
+/// replacing an earlier one.
 pub(crate) fn request_headers(
     headers: &BTreeMap<String, String>,
     policy: &HostPolicy,
-) -> Result<reqwest::header::HeaderMap, HttpErrorValue> {
-    let mut result = reqwest::header::HeaderMap::new();
+) -> Result<BTreeMap<String, String>, HttpErrorValue> {
+    let mut result = BTreeMap::new();
     let mut header_bytes = 0usize;
     for (name, value) in headers {
         header_bytes = header_bytes
@@ -101,8 +96,13 @@ pub(crate) fn request_headers(
                 "HTTP request headers exceed the configured byte limit",
             ));
         }
-        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| http_error("R_HTTP_HEADER", "request header name is invalid"))?;
+        if !is_token(name) {
+            return Err(http_error(
+                "R_HTTP_HEADER",
+                "request header name is invalid",
+            ));
+        }
+        let name = name.to_ascii_lowercase();
         if matches!(
             name.as_str(),
             "host" | "content-length" | "connection" | "transfer-encoding"
@@ -112,11 +112,49 @@ pub(crate) fn request_headers(
                 "request header is managed by the HTTP client",
             ));
         }
-        let value = reqwest::header::HeaderValue::from_str(value)
-            .map_err(|_| http_error("R_HTTP_HEADER", "request header value is invalid"))?;
-        result.insert(name, value);
+        if !value
+            .bytes()
+            .all(|byte| byte == b'\t' || (0x20..0x7f).contains(&byte))
+        {
+            return Err(http_error(
+                "R_HTTP_HEADER",
+                "request header value is invalid",
+            ));
+        }
+        result.insert(name, value.clone());
     }
     Ok(result)
+}
+
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+/// A URL that holds a line break inside it is refused rather than joined up: it is the shape of
+/// an attempt to write a second header or request. Surrounding white space is trimmed as usual.
+fn parse_url(input: &str) -> Option<guion_http::Url> {
+    if input
+        .trim_matches(|c: char| c <= ' ')
+        .contains(['\r', '\n'])
+    {
+        return None;
+    }
+    guion_http::Url::parse(input).ok()
+}
+
+/// What a failure to get a response head, or to read a body, is to the program.
+fn transport_error(error: guion_http::Error, failed: &str) -> HttpErrorValue {
+    match error {
+        guion_http::Error::Timeout => http_error("R_HTTP_TIMEOUT", "HTTP request timed out"),
+        guion_http::Error::Cancelled => {
+            http_error("R_HTTP_CANCELLED", "HTTP request was cancelled")
+        }
+        guion_http::Error::TooLarge => response_limit_error(),
+        guion_http::Error::Failed(_) => http_error("R_HTTP_REQUEST", failed),
+    }
 }
 
 /// The client advertises no `Accept-Encoding`, yet some hosts answer with a compressed body anyway
@@ -258,14 +296,14 @@ fn decode_deflate(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> 
     }
 }
 
-async fn execute_http_bytes(
-    client: &reqwest::Client,
+fn execute_http_bytes(
+    client: &guion_http::Client,
     policy: &HostPolicy,
     method: &str,
     input: &str,
     headers: &BTreeMap<String, String>,
     body: &[u8],
-    deadline: Instant,
+    control: guion_http::Control<'_>,
 ) -> Result<HttpBytesResponse, HttpErrorValue> {
     if body.len() > policy.max_http_request_bytes {
         return Err(http_error(
@@ -273,149 +311,116 @@ async fn execute_http_bytes(
             "HTTP request body exceeds the configured byte limit",
         ));
     }
-    let mut method = reqwest::Method::from_bytes(method.as_bytes())
-        .map_err(|_| http_error("R_HTTP_METHOD", "HTTP method is invalid"))?;
+    if !is_token(method) {
+        return Err(http_error("R_HTTP_METHOD", "HTTP method is invalid"));
+    }
     if !matches!(
-        method.as_str(),
+        method,
         "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
     ) {
         return Err(http_error("R_HTTP_METHOD", "HTTP method is not supported"));
     }
-    let mut url =
-        reqwest::Url::parse(input).map_err(|_| http_error("R_HTTP_URL", "URL is invalid"))?;
+    let mut method = method;
+    let mut url = parse_url(input).ok_or_else(|| http_error("R_HTTP_URL", "URL is invalid"))?;
     let initial_host = validate_http_url(&url, policy)?;
-    let initial_origin = url.origin().ascii_serialization();
-    let mut headers = request_headers(headers, policy)?;
-    let mut body = body.to_vec();
+    let initial_origin = url.origin();
+    let mut headers: Vec<(String, String)> =
+        request_headers(headers, policy)?.into_iter().collect();
+    let mut body = body;
 
     for redirect_count in 0..=policy.max_http_redirects {
         let host = validate_http_url(&url, policy)?;
-        if host != initial_host || url.origin().ascii_serialization() != initial_origin {
+        if host != initial_host || url.origin() != initial_origin {
             return Err(http_error(
                 "R_HTTP_REDIRECT",
                 "redirect changed origin; credentials were not forwarded",
             ));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(http_error("R_HTTP_TIMEOUT", "HTTP request timed out"));
-        }
         let response = client
-            .request(method.clone(), url.clone())
-            .headers(headers.clone())
-            .timeout(remaining)
-            .body(body.clone())
-            .send()
-            .await
-            .map_err(|error| {
-                if error.is_timeout() {
-                    http_error("R_HTTP_TIMEOUT", "HTTP request timed out")
-                } else {
-                    http_error("R_HTTP_REQUEST", "HTTP request failed")
-                }
-            })?;
+            .send(
+                &guion_http::Request {
+                    method,
+                    url: &url,
+                    headers: &headers,
+                    body,
+                },
+                control,
+            )
+            .map_err(|error| transport_error(error, "HTTP request failed"))?;
+        if response.framing_error().is_some() {
+            return Err(http_error("R_HTTP_REQUEST", "HTTP request failed"));
+        }
 
         let status = response.status();
-        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-            if let Some(location) = response.headers().get(reqwest::header::LOCATION) {
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(location) = response.header("location") {
                 if redirect_count == policy.max_http_redirects {
                     return Err(http_error(
                         "R_HTTP_REDIRECT",
                         "HTTP redirect limit exceeded",
                     ));
                 }
-                let location = location.to_str().map_err(|_| {
+                let location = visible(location).ok_or_else(|| {
                     http_error("R_HTTP_REDIRECT", "HTTP redirect location is invalid")
                 })?;
                 let next_url = url
                     .join(location)
                     .map_err(|_| http_error("R_HTTP_REDIRECT", "HTTP redirect URL is invalid"))?;
+                // Said before the grant check, which would blame the host for this.
+                if !next_url.username().is_empty() || next_url.password().is_some() {
+                    return Err(http_error(
+                        "R_HTTP_REDIRECT",
+                        "redirect URL carries credentials; it was not followed",
+                    ));
+                }
                 let next_host = validate_http_url(&next_url, policy)
                     .map_err(|_| http_error("R_HTTP_REDIRECT", "redirect host is not granted"))?;
-                if next_host != initial_host
-                    || next_url.origin().ascii_serialization() != initial_origin
-                {
+                if next_host != initial_host || next_url.origin() != initial_origin {
                     return Err(http_error(
                         "R_HTTP_REDIRECT",
                         "redirect changed origin; credentials were not forwarded",
                     ));
                 }
-                if (status.as_u16() == 303 && method != reqwest::Method::HEAD)
-                    || (matches!(status.as_u16(), 301 | 302) && method == reqwest::Method::POST)
+                if (status == 303 && method != "HEAD")
+                    || (matches!(status, 301 | 302) && method == "POST")
                 {
-                    method = reqwest::Method::GET;
-                    body.clear();
-                    for name in [
-                        "content-type",
-                        "content-encoding",
-                        "content-language",
-                        "content-location",
-                    ] {
-                        headers.remove(name);
-                    }
+                    method = "GET";
+                    body = &[];
+                    headers.retain(|(name, _)| {
+                        ![
+                            "content-type",
+                            "content-encoding",
+                            "content-language",
+                            "content-location",
+                        ]
+                        .contains(&name.as_str())
+                    });
                 }
                 url = next_url;
                 continue;
             }
         }
 
-        if response
-            .content_length()
-            .is_some_and(|length| length > policy.max_http_response_bytes as u64)
-        {
-            return Err(http_error(
-                "R_HTTP_LIMIT",
-                "HTTP response exceeds the configured byte limit",
-            ));
-        }
-        let response_headers = response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|value| (name.as_str().to_ascii_lowercase(), value.to_owned()))
-            })
-            .fold(
-                BTreeMap::<String, String>::new(),
-                |mut result, (name, value)| {
-                    result
-                        .entry(name)
-                        .and_modify(|existing| {
-                            existing.push_str(", ");
-                            existing.push_str(&value);
-                        })
-                        .or_insert(value);
-                    result
-                },
-            );
-        let mut response = response;
-        let reserve = response
-            .content_length()
-            .unwrap_or(0)
-            .min(policy.max_http_response_bytes as u64)
-            .min(64 * 1024) as usize;
-        let mut bytes = Vec::with_capacity(reserve);
-        while let Some(chunk) = response.chunk().await.map_err(|error| {
-            if error.is_timeout() {
-                http_error("R_HTTP_TIMEOUT", "HTTP request timed out")
-            } else {
-                http_error("R_HTTP_REQUEST", "could not read HTTP response")
+        // A value that is not visible ASCII is left out; repeated names are joined.
+        let mut response_headers = BTreeMap::<String, String>::new();
+        for (name, value) in response.headers() {
+            if let Some(value) = visible(value) {
+                response_headers
+                    .entry(name.clone())
+                    .and_modify(|existing| {
+                        existing.push_str(", ");
+                        existing.push_str(value);
+                    })
+                    .or_insert_with(|| value.to_owned());
             }
-        })? {
-            if bytes.len().saturating_add(chunk.len()) > policy.max_http_response_bytes {
-                return Err(http_error(
-                    "R_HTTP_LIMIT",
-                    "HTTP response exceeds the configured byte limit",
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
         }
+        let bytes = response
+            .read_body(policy.max_http_response_bytes)
+            .map_err(|error| transport_error(error, "could not read HTTP response"))?;
         let (response_headers, bytes) =
             decode_content_encoding(response_headers, bytes, policy.max_http_response_bytes)?;
         return Ok(HttpBytesResponse {
-            status: status.as_u16(),
+            status,
             headers: response_headers,
             body: bytes,
         });
@@ -424,6 +429,14 @@ async fn execute_http_bytes(
         "R_HTTP_REDIRECT",
         "HTTP redirect limit exceeded",
     ))
+}
+
+fn visible(value: &[u8]) -> Option<&str> {
+    value
+        .iter()
+        .all(|&byte| byte == b'\t' || (0x20..0x7f).contains(&byte))
+        .then(|| std::str::from_utf8(value).ok())
+        .flatten()
 }
 
 pub(crate) struct HttpRequestBytes<'a> {
@@ -453,35 +466,19 @@ pub(crate) fn perform_http_request_bytes(
             "HTTP timeout is outside the supported range",
         )
     })?;
-    host.executor.block_on(async {
-        let request = execute_http_bytes(
-            &host.client,
-            policy,
-            method,
-            input,
-            headers,
-            body,
+    let cancelled = || budget.is_cancelled();
+    execute_http_bytes(
+        &host.client,
+        policy,
+        method,
+        input,
+        headers,
+        body,
+        guion_http::Control {
             deadline,
-        );
-        tokio::pin!(request);
-        let cancellation = async {
-            loop {
-                if budget.is_cancelled() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::pin!(cancellation);
-        tokio::select! {
-            biased;
-            _ = &mut cancellation => Err(http_error("R_HTTP_CANCELLED", "HTTP request was cancelled")),
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                Err(http_error("R_HTTP_TIMEOUT", "HTTP request timed out"))
-            },
-            result = &mut request => result,
-        }
-    })
+            cancelled: &cancelled,
+        },
+    )
 }
 
 pub(crate) fn perform_http_get(

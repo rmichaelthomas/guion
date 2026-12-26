@@ -74,12 +74,17 @@ pub fn partial_row_sizes(frame: Frame) -> Array[i64]:
     for column in frame_columns(frame):
         if column_len(column) != rows:
             continue
-        if column_kind(column) == "text" and len(column_dictionary(column)) > 0:
+        if column_packed(column):
+            let lengths = unwrap(column_packed_op(column, 5, [], [])).ints
+            set sizes = array_add(sizes, array_where(column_valid(column), lengths, array_i64_full([rows], 0)))
+            continue
+        let coded_column = column_coded(column)
+        if column_kind(column) == "text" and len(column_dictionary(coded_column)) > 0:
             var lengths: List[Int] = []
-            for entry in column_dictionary(column):
+            for entry in column_dictionary(coded_column):
                 set lengths = list_push(lengths, len(entry))
             let missing = array_i64_full([rows], 0)
-            let codes = array_clip(column_codes(column), 0, len(lengths) - 1)
+            let codes = array_clip(column_codes(coded_column), 0, len(lengths) - 1)
             set sizes = array_add(sizes, array_where(column_valid(column), array_take(array_i64(lengths), codes), missing))
         else if array_size(column_offsets(column)) > 0:
             set sizes = array_add_scalar(sizes, 8 + len(column_data(column)) // (rows + 1) * 2)

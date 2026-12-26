@@ -4,6 +4,8 @@
 //! what the package's Guion code gave for the same input; the package keeps that code in its
 //! tests and compares the two on random data.
 
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
 use guion_model::{ArrayFunction, ArrayValue, ElementType, Value};
 
 use crate::array::{ArrayError, Charge, Element};
@@ -63,25 +65,69 @@ pub(crate) fn fill_index(
     let cap = if limit >= 1 { limit } else { n as i128 + 1 };
     let forward = function == ArrayFunction::FfillIndex;
     let mut out = vec![-1i64; n];
-    let mut source = -1i64;
-    let mut run = 0i128;
-    for step in 0..n {
-        let at = if forward { step } else { n - 1 - step };
-        if valid[at] {
-            source = at as i64;
-            run = 0;
-            out[at] = source;
-        } else {
-            run += 1;
-            let position = at as i64;
-            let mut allowed = source >= 0 && run <= cap;
-            if allowed && area == 1 {
-                allowed = position > first && position < last;
-            } else if allowed && area == 2 {
-                allowed = position < first || position > last;
+    // Fills the rows from `base`, coming from the present row `source` (or none) with `run`
+    // missing rows between them.
+    let fill = |base: usize, part: &mut [i64], mut source: i64, mut run: i128| {
+        let len = part.len();
+        for step in 0..len {
+            let inside = if forward { step } else { len - 1 - step };
+            let at = base + inside;
+            if valid[at] {
+                source = at as i64;
+                run = 0;
+                part[inside] = source;
+            } else {
+                run += 1;
+                let position = at as i64;
+                let mut allowed = source >= 0 && run <= cap;
+                if allowed && area == 1 {
+                    allowed = position > first && position < last;
+                } else if allowed && area == 2 {
+                    allowed = position < first || position > last;
+                }
+                part[inside] = if allowed { source } else { -1 };
             }
-            out[at] = if allowed { source } else { -1 };
         }
+    };
+    let threads = crate::parallel::threads_for_elements(n);
+    if threads <= 1 {
+        fill(0, &mut out, -1, 0);
+    } else {
+        // Each part starts from what the rows before it (after it, filling backward) left:
+        // found in one pass over the parts in the direction of the fill.
+        let size = n.div_ceil(threads * 4).max(1);
+        let mut parts: Vec<_> = out.chunks_mut(size).enumerate().collect();
+        if !forward {
+            parts.reverse();
+        }
+        let (mut source, mut run) = (-1i64, 0i128);
+        let mut queued = Vec::with_capacity(parts.len());
+        for (index, part) in parts {
+            let base = index * size;
+            let rows = &valid[base..base + part.len()];
+            let len = rows.len();
+            queued.push((base, part, source, run));
+            let present = if forward {
+                rows.iter().rposition(|present| *present)
+            } else {
+                rows.iter().position(|present| *present)
+            };
+            match present {
+                Some(found) => {
+                    source = (base + found) as i64;
+                    run = if forward { len - 1 - found } else { found } as i128;
+                }
+                None => run += len as i128,
+            }
+        }
+        let queue = std::sync::Mutex::new(queued.into_iter());
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let next = queue.lock().unwrap_or_else(|held| held.into_inner()).next();
+            let Some((base, part, source, run)) = next else {
+                return;
+            };
+            fill(base, part, source, run);
+        });
     }
     finish(vec![n], out)
 }
@@ -663,6 +709,136 @@ pub(crate) fn merge_index<T: Element>(
 
 // ---- a faster factorize --------------------------------------------------------------------
 
+const PARALLEL_FACTORIZE_MIN_ROWS: usize = 1 << 18;
+const FACTORIZE_PARTITIONS: usize = 16;
+
+/// The 64 bits an element is grouped by: integers by value, floats by value with `-0.0` equal
+/// to `0.0`.
+fn group_key<T: Element>(item: T) -> u64 {
+    match item.to_int() {
+        Some(int) => int as u64,
+        None => (item.to_f64() + 0.0).to_bits(),
+    }
+}
+
+/// Whether more than a quarter of an even sample of 4,096 elements are distinct.
+fn many_distinct<T: Element>(items: &[T]) -> bool {
+    const SAMPLE: usize = 4096;
+    let step = (items.len() / SAMPLE).max(1);
+    let mut seen: Vec<u64> = items
+        .iter()
+        .step_by(step)
+        .take(SAMPLE)
+        .map(|item| group_key(*item))
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    seen.len() > SAMPLE / 4
+}
+
+/// `factorize_keys` with the keys split by hash into partitions, each with a table of its own
+/// on a thread of the pool. A partition records for each of its rows the first row holding the
+/// same key; one pass over those then numbers the keys in order of first appearance, so the
+/// codes are those of the one-table loop.
+fn factorize_partitioned<T: Element>(
+    items: &[T],
+    threads: usize,
+    charge: &mut Charge<'_>,
+    held: &mut usize,
+) -> Result<Vec<i64>, ArrayError> {
+    let mut keys: Vec<u64> = vec![0; items.len()];
+    crate::parallel::for_each_chunk_mut::<u64, ()>(&mut keys, threads, |offset, chunk| {
+        for (slot, item) in chunk.iter_mut().zip(&items[offset..]) {
+            *slot = group_key(*item);
+        }
+        Ok(())
+    })
+    .expect("keys cannot fail");
+    let first: Vec<AtomicU32> = std::iter::repeat_with(|| AtomicU32::new(0))
+        .take(items.len())
+        .collect();
+    let next = AtomicUsize::new(0);
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let partition = next.fetch_add(1, Ordering::Relaxed);
+        if partition >= FACTORIZE_PARTITIONS {
+            return;
+        }
+        let mut table = FirstRows::new();
+        for (row, key) in keys.iter().enumerate() {
+            let hash = spread(*key);
+            // The partition comes from the top bits of the hash, the slot from the low ones.
+            if hash >> (usize::BITS - FACTORIZE_PARTITIONS.trailing_zeros()) == partition {
+                first[row].store(table.first_row(*key, hash, row as u32), Ordering::Relaxed);
+            }
+        }
+    });
+    drop(keys);
+    let mut out: Vec<i64> = Vec::with_capacity(items.len());
+    let mut distinct = 0i64;
+    for (row, found) in first.iter().enumerate() {
+        let found = found.load(Ordering::Relaxed) as usize;
+        if found == row {
+            out.push(distinct);
+            distinct += 1;
+        } else {
+            out.push(out[found]);
+        }
+    }
+    // The same charge for the table as the one-table loop makes.
+    hold(charge, held, (distinct as usize).div_ceil(4096) * 4096 * 48)?;
+    Ok(out)
+}
+
+/// An open-addressing table from a key to the first row that holds it, the key and row side by
+/// side so that a probe reads one cache line.
+struct FirstRows {
+    slots: Vec<(u64, u32)>,
+    len: usize,
+}
+
+impl FirstRows {
+    fn new() -> Self {
+        FirstRows {
+            slots: vec![(0, EMPTY); 1024],
+            len: 0,
+        }
+    }
+
+    fn first_row(&mut self, key: u64, hash: usize, row: u32) -> u32 {
+        let mask = self.slots.len() - 1;
+        let mut at = hash & mask;
+        loop {
+            let (held, first) = self.slots[at];
+            if first == EMPTY {
+                self.slots[at] = (key, row);
+                self.len += 1;
+                if self.len * 2 > mask {
+                    self.grow();
+                }
+                return row;
+            }
+            if held == key {
+                return first;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    fn grow(&mut self) {
+        let size = self.slots.len() * 2;
+        let old = std::mem::replace(&mut self.slots, vec![(0, EMPTY); size]);
+        for (key, row) in old {
+            if row != EMPTY {
+                let mut at = spread(key) & (size - 1);
+                while self.slots[at].1 != EMPTY {
+                    at = (at + 1) & (size - 1);
+                }
+                self.slots[at] = (key, row);
+            }
+        }
+    }
+}
+
 /// The code of each element in order of first appearance; floats equal by value with `-0.0`
 /// equal to `0.0`. Charges the table in blocks as keys are added.
 pub(crate) fn factorize_keys<T: Element>(
@@ -670,6 +846,18 @@ pub(crate) fn factorize_keys<T: Element>(
     charge: &mut Charge<'_>,
     held: &mut usize,
 ) -> Result<Vec<i64>, ArrayError> {
+    let threads = crate::parallel::threads_for_elements(items.len()).min(FACTORIZE_PARTITIONS);
+    // Partitioning pays when the table is too large for the cache: many distinct keys among
+    // many rows. The transient arrays it needs are charged first; a run without the room for
+    // them takes the one-table loop below.
+    if threads > 1
+        && items.len() >= PARALLEL_FACTORIZE_MIN_ROWS
+        && items.len() < EMPTY as usize
+        && many_distinct(items)
+        && hold(charge, held, items.len().saturating_mul(12)).is_ok()
+    {
+        return factorize_partitioned(items, threads, charge, held);
+    }
     let mut keys: Vec<u64> = vec![0; 1024];
     let mut slots: Vec<u32> = vec![EMPTY; 1024];
     let mut mask = 1023usize;
@@ -724,4 +912,98 @@ pub(crate) fn factorize_keys<T: Element>(
         out.push(code);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod factorize_tests {
+    use super::*;
+    use crate::parallel::with_forced_threads;
+
+    fn codes<T: Element>(items: &[T], threads: usize) -> (Vec<i64>, usize) {
+        let mut charged = 0usize;
+        let mut charge = |bytes: usize| {
+            charged += bytes;
+            Ok(())
+        };
+        let mut held = 0;
+        let out = with_forced_threads(threads, || factorize_keys(items, &mut charge, &mut held))
+            .expect("factorize");
+        (out, charged)
+    }
+
+    #[test]
+    fn partitioned_codes_are_those_of_one_table() {
+        let mut state = 7u64;
+        for spread_of in [u64::MAX, 100_000, 400_000, 7] {
+            let items: Vec<i64> = (0..600_000)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    ((state >> 7) % spread_of) as i64
+                })
+                .collect();
+            assert_eq!(codes(&items, 1).0, codes(&items, 8).0);
+        }
+        let floats: Vec<f64> = (0..600_000)
+            .map(|at| match at % 5 {
+                0 => 0.0,
+                1 => -0.0,
+                _ => at as f64 / 3.0,
+            })
+            .collect();
+        assert_eq!(codes(&floats, 1).0, codes(&floats, 8).0);
+    }
+
+    #[test]
+    fn partitioned_factorize_falls_back_when_its_arrays_do_not_fit() {
+        let items: Vec<i64> = (0..600_000).collect();
+        let mut held = 0;
+        let mut charge = |bytes: usize| {
+            if bytes == items.len() * 12 {
+                Err(("R_ALLOCATION_LIMIT", "no room".to_string()))
+            } else {
+                Ok(())
+            }
+        };
+        let out = with_forced_threads(8, || factorize_keys(&items, &mut charge, &mut held))
+            .expect("factorize");
+        assert_eq!(out, items);
+    }
+}
+
+#[cfg(test)]
+mod fill_index_tests {
+    use super::*;
+
+    /// The picks are those of one thread, for every limit, area and direction.
+    #[test]
+    fn threads_do_not_change_the_fill() {
+        let n = 200_003;
+        let valid: Vec<bool> = (0..n)
+            .map(|row| row > 40 && row % 977 < 3 && !(60_000..150_000).contains(&row))
+            .collect();
+        let array = Value::Array(guion_model::Shared::new(ArrayValue {
+            shape: vec![n],
+            data: guion_model::ArrayData::Bool(valid),
+        }));
+        for function in [ArrayFunction::FfillIndex, ArrayFunction::BfillIndex] {
+            for limit in [0i64, 1, 5_000] {
+                for area in [0i64, 1, 2] {
+                    let args = [
+                        array.clone(),
+                        Value::Int(guion_model::BigInt::from_i64(limit)),
+                        Value::Int(guion_model::BigInt::from_i64(area)),
+                    ];
+                    let run = |threads| {
+                        crate::parallel::with_forced_threads(threads, || {
+                            let mut charge = |_: usize| Ok(());
+                            fill_index(function, &args, &mut charge).expect("fills")
+                        })
+                    };
+                    assert_eq!(run(1), run(7), "{function:?} {limit} {area}");
+                }
+            }
+        }
+    }
 }

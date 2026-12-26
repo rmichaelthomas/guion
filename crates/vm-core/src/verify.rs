@@ -678,6 +678,51 @@ fn collection_result(
     })
 }
 
+/// For each local of `function`, whether every `Load` of it copies a value whose copy is
+/// charged nothing whatever the value is: a number, a `Bool`, `Unit`, or a text, list, map or
+/// JSON value, which share their storage. The type is the one this verifier gives the `Load`,
+/// so a local that holds a record at one `Load` and an `Int` at another is not one of them.
+/// Every local is charged in a function this cannot type. The artifact is one without
+/// `Map[Int, T]`, which the verifier reads in an erased form.
+pub(crate) fn locals_copied_without_charge(
+    function: &guion_model::Function,
+    artifact: &Artifact,
+) -> Vec<bool> {
+    let mut free = vec![false; function.local_count];
+    let mut shapes = vec![None; function.code.len()];
+    if verify_stack_recording(function, artifact, Some(&mut shapes)).is_err() {
+        return free;
+    }
+    let mut charged = vec![false; function.local_count];
+    for (instruction, shape) in function.code.iter().zip(&shapes) {
+        let Op::Load(slot) = instruction.op else {
+            continue;
+        };
+        let (Some(free), Some(charged)) = (free.get_mut(slot), charged.get_mut(slot)) else {
+            continue;
+        };
+        let loaded = shape.as_ref().and_then(|shape| shape.results.first());
+        match loaded {
+            Some(
+                Type::Int
+                | Type::Float64
+                | Type::Bool
+                | Type::Unit
+                | Type::Text
+                | Type::Json
+                | Type::List(_)
+                | Type::Map(_),
+            ) => *free = true,
+            // Another type, or a `Load` the verifier never reached.
+            _ => *charged = true,
+        }
+    }
+    for (free, charged) in free.iter_mut().zip(charged) {
+        *free &= !charged;
+    }
+    free
+}
+
 fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result<(), String> {
     verify_stack_recording(function, artifact, None)
 }
@@ -1568,6 +1613,28 @@ fn verify_stack_in_order(
                             .push(Type::Result(Box::new(texts.clone()), Box::new(texts)));
                     }
                 }
+            }
+            Op::Document(function) => {
+                for want in function.operand_types().iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(function.result_type());
+            }
+            Op::Html(function) => {
+                for want in function.operand_types().iter().rev() {
+                    if &pop_type(&mut state.stack, pc)? != want {
+                        return Err(format!(
+                            "{} has the wrong operand types at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(function.result_type());
             }
             Op::Xml(function) => {
                 for want in function.operand_types().iter().rev() {
@@ -3322,6 +3389,24 @@ fn verify_stack_in_order(
                         ));
                     }
                 }
+            }
+            Op::UnicodeBidiLevels | Op::UnicodeBidiReorder => {
+                if pop_type(&mut state.stack, pc)? != Type::Text
+                    || pop_type(&mut state.stack, pc)? != Type::Text
+                {
+                    return Err(format!(
+                        "the bidirectional functions require two Text at instruction {pc}"
+                    ));
+                }
+                let value = if instruction.op == Op::UnicodeBidiReorder {
+                    Type::Text
+                } else {
+                    Type::List(Box::new(Type::Int))
+                };
+                state.stack.push(Type::Result(
+                    Box::new(value),
+                    Box::new(Type::Record("StdError".into())),
+                ));
             }
             Op::UnicodeWidth => {
                 if pop_type(&mut state.stack, pc)? != Type::Text {

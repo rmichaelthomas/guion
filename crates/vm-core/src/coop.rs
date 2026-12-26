@@ -1266,6 +1266,7 @@ impl PortableHost {
                         >())),
                     span,
                 )?;
+                budget.allocation.drop_kept();
                 let started_alloc = budget.allocation.remaining();
                 let (floor, step_allowance) = if nested {
                     budget.allocation.note_nested();

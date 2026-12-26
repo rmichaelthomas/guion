@@ -1384,3 +1384,97 @@ fn decoded_responses_drop_content_encoding_and_content_length() {
         );
     }
 }
+
+/// A server that answers every request with `response` and keeps the request heads. `localhost`
+/// reaches it too: the client falls back from `::1`.
+fn serve_recording(
+    respond: impl Fn(u16) -> String + Send + 'static,
+) -> (u16, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 2048];
+            let count = stream.read(&mut request).unwrap_or(0);
+            let _ = sender.send(String::from_utf8_lossy(&request[..count]).into_owned());
+            let _ = stream.write_all(respond(port).as_bytes());
+        }
+    });
+    (port, receiver)
+}
+
+fn get_with_grant(url: &str, granted: &str) -> String {
+    let source = format!(
+        "fn response() -> Result[Text, HttpError]:\n    return http_get({url:?})\n\nfn main() -> Int:\n    return 0\n"
+    );
+    let artifact = compile("http-grant.gu", &source).unwrap();
+    let policy = HostPolicy::default().with_network_hosts([granted], Duration::from_secs(5), 64);
+    let mut instance = Runtime::new().load(artifact, policy).unwrap();
+    format!("{:?}", instance.invoke("response", vec![]).unwrap())
+}
+
+#[test]
+fn a_redirect_to_the_dotted_name_or_to_credentials_is_not_followed() {
+    for (location, why) in [
+        ("http://localhost.:{port}/next", "changed origin"),
+        (
+            "http://user:secret@localhost:{port}/next",
+            "redirect URL carries credentials",
+        ),
+        (
+            "http://user@localhost:{port}/next",
+            "redirect URL carries credentials",
+        ),
+    ] {
+        let (port, requests) = serve_recording(move |port| {
+            let location = location.replace("{port}", &port.to_string());
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        });
+        let result = get_with_grant(&format!("http://localhost:{port}/"), "localhost");
+        assert!(
+            result.contains("R_HTTP_REDIRECT") && result.contains(why),
+            "{location}: {result}"
+        );
+        assert!(!result.contains("secret"), "{result}");
+        assert_eq!(requests.try_iter().count(), 1, "{location}");
+    }
+}
+
+/// However a URL spells its host, the host the grant is checked against is the one connected to.
+#[test]
+fn every_spelling_of_a_host_is_granted_as_the_host_that_is_connected_to() {
+    for (written, host) in [
+        ("0x7f.1", "127.0.0.1"),
+        ("2130706433", "127.0.0.1"),
+        ("127.0.0.1.", "127.0.0.1"),
+        ("%6c%6f%63alhost", "localhost"),
+        ("LOCALHOST", "localhost"),
+        ("[::ffff:127.0.0.1]", "[::ffff:7f00:1]"),
+    ] {
+        let (port, requests) = serve_recording(|_| {
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
+        });
+        let url = format!("http://{written}:{port}/");
+        let other = if host == "127.0.0.1" {
+            "localhost"
+        } else {
+            "127.0.0.1"
+        };
+        let denied = get_with_grant(&url, other);
+        assert!(
+            denied.contains("R_NETWORK_DENIED") && denied.contains(host),
+            "{written}: {denied}"
+        );
+        assert_eq!(requests.try_iter().count(), 0, "{written}");
+        let allowed = get_with_grant(&url, host);
+        assert!(allowed.contains("ResultOk"), "{written}: {allowed}");
+        let sent = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            sent.contains(&format!("\r\nhost: {host}:{port}\r\n")),
+            "{written}: {sent}"
+        );
+    }
+}

@@ -1,0 +1,8 @@
+import "pkg:frames/src/lib.gu"
+import "std:fs"
+
+fn main() -> Unit:
+    let frame = unwrap(frame_read_csv("data/hi.csv"))
+    unwrap(frame_write_feather(frame, "data/hi.lz4.feather", "lz4"))
+    unwrap(frame_write_feather(frame, "data/hi.none.feather", "none"))
+    unwrap(write_bytes("data/hi.arrows", unwrap(frame_write_arrow_stream(frame))))

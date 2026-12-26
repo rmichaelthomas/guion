@@ -1,0 +1,292 @@
+# Office documents, read as structure and as text: `.docx`, `.odt`, `.rtf`, legacy `.doc` (its
+# text), `.pptx`, `.odp` and `.ods` (artifact format 118; pure, and the same in the browser VM).
+#
+# A document is a list of blocks. A block is a paragraph, a heading, a list item or a table; a
+# paragraph holds runs of text that look alike, and a table holds rows of cells that hold blocks.
+# `level` is a heading's level or a list item's depth, from 1, and `marker` is the number or bullet
+# as the document would show it. A run's `size` is in points (0 when the document does not say),
+# `color` is `#rrggbb` or "", `link` is where a hyperlink leads, `note` is the id of the footnote
+# or endnote it marks, and `image` is the index into `images` of the picture it shows, or -1.
+#
+# A presentation has `slides` in place of `blocks`, each with its title, its shapes' blocks in
+# reading order (the title's first) and its speaker notes. A spreadsheet (`.ods`) is, for each
+# sheet, a heading with its name and a table.
+#
+# Tracked changes are read as accepted: inserted text is part of the document and deleted text is
+# not. With `changes` true the changes are also listed. Formulas, charts and drawings are not
+# read. Of a `.doc` (Word 6 and later) the text, its tables, links, notes, comments, headers and
+# footers are read, with character formatting and headings but not list numbering or pictures. A
+# Word 6 or 95 document's header and footer text are both in `headers`.
+#
+# Errors: E_DOCUMENT_FORMAT (damaged), E_DOCUMENT_UNSUPPORTED (another kind of file),
+# E_DOCUMENT_ENCRYPTED, E_DOCUMENT_LIMIT. Document type definitions in a package's XML are
+# refused, so entities cannot grow. Writing these formats is not part of this module.
+
+import "std:types"
+pub import "std:http_types"
+
+import "std:encoding"
+import "std:html"
+import "std:text"
+
+pub record DocumentRun:
+    text: Text
+    bold: Bool
+    italic: Bool
+    underline: Bool
+    strike: Bool
+    size: Float64
+    font: Text
+    color: Text
+    link: Text
+    note: Text
+    image: Int
+
+pub record DocumentCell:
+    blocks: List[DocumentBlock]
+    column_span: Int
+    row_span: Int
+
+# `kind` is "paragraph", "heading", "list-item" or "table".
+pub record DocumentBlock:
+    kind: Text
+    level: Int
+    marker: Text
+    style: Text
+    runs: List[DocumentRun]
+    rows: List[List[DocumentCell]]
+
+pub record DocumentImage:
+    name: Text
+    content_type: Text
+    data: Bytes
+    alt: Text
+
+# `kind` is "footnote" or "endnote".
+pub record DocumentNote:
+    id: Text
+    kind: Text
+    blocks: List[DocumentBlock]
+
+pub record DocumentComment:
+    id: Text
+    author: Text
+    date: Text
+    blocks: List[DocumentBlock]
+
+# `kind` is "insert" or "delete".
+pub record DocumentChange:
+    kind: Text
+    author: Text
+    date: Text
+    text: Text
+
+pub record DocumentSlide:
+    title: Text
+    blocks: List[DocumentBlock]
+    notes: List[DocumentBlock]
+
+# `format` is "docx", "odt", "rtf", "doc", "pptx", "odp" or "ods". `properties` may hold title,
+# subject, creator, keywords, description, language, created, modified, last_modified_by,
+# application and company.
+pub record Document:
+    format: Text
+    blocks: List[DocumentBlock]
+    slides: List[DocumentSlide]
+    notes: List[DocumentNote]
+    comments: List[DocumentComment]
+    headers: List[DocumentBlock]
+    footers: List[DocumentBlock]
+    images: List[DocumentImage]
+    changes: List[DocumentChange]
+    properties: Map[Text, Text]
+
+pub record DocumentLimits:
+    max_bytes: Int
+    # All parts of a package decompressed.
+    max_part_bytes: Int
+    # Blocks, runs and cells.
+    max_items: Int
+    max_text_bytes: Int
+    max_image_bytes: Int
+
+pub record RtfText:
+    plain: Text
+    html: Text
+
+pub fn document_limits_default() -> DocumentLimits:
+    return DocumentLimits(268435456, 536870912, 4000000, 134217728, 268435456)
+
+# `format` is told from the bytes when it is "".
+pub fn document_read_limited(data: Bytes, format: Text, changes: Bool, limits: DocumentLimits) -> Result[Document, StdError]:
+    var parts = 0
+    if changes:
+        set parts = 1
+    return native_document_read(data, format, parts, [limits.max_bytes, limits.max_part_bytes, limits.max_items, limits.max_text_bytes, limits.max_image_bytes])
+
+pub fn document_read(data: Bytes, format: Text = "", changes: Bool = false) -> Result[Document, StdError]:
+    return document_read_limited(data, format, changes, document_limits_default())
+
+# The words of an RTF text. For one that Outlook made from HTML ([MS-OXRTFEX]) `html` is that HTML
+# and `plain` is ""; otherwise `plain` is the text and `html` is "". It never fails.
+pub fn rtf_text(rtf: Bytes) -> RtfText:
+    return native_rtf_text(rtf)
+
+# ---- Text ---------------------------------------------------------------------------------------
+
+fn document_line(runs: List[DocumentRun]) -> Text:
+    var pieces: List[Text] = []
+    for run in runs:
+        set pieces = list_push(pieces, run.text)
+    return text_join(pieces, "")
+
+fn document_cell_text(cell: DocumentCell) -> Text:
+    var pieces: List[Text] = []
+    for block in cell.blocks:
+        let said = document_blocks_text([block])
+        if said != "":
+            set pieces = list_push(pieces, text_replace(text_replace(said, "\n", " "), "\t", " "))
+    return text_join(pieces, " ")
+
+# One line for each paragraph; a list item with its marker, indented by its depth; a table's row
+# as its cells separated by tabs.
+pub fn document_blocks_text(blocks: List[DocumentBlock]) -> Text:
+    var lines: List[Text] = []
+    for block in blocks:
+        if block.kind == "table":
+            for row in block.rows:
+                var cells: List[Text] = []
+                for cell in row:
+                    set cells = list_push(cells, document_cell_text(cell))
+                set lines = list_push(lines, text_join(cells, "\t"))
+        else if block.marker != "" and block.kind == "list-item":
+            set lines = list_push(lines, text_repeat("  ", block.level - 1) + block.marker + " " + document_line(block.runs))
+        else if block.marker != "":
+            set lines = list_push(lines, block.marker + " " + document_line(block.runs))
+        else:
+            set lines = list_push(lines, document_line(block.runs))
+    return text_join(lines, "\n")
+
+# The body, or the slides (each with its notes), then the footnotes and endnotes. Headers, footers
+# and comments are left out.
+pub fn document_to_text(document: Document) -> Text:
+    var pieces: List[Text] = []
+    if len(document.blocks) > 0:
+        set pieces = list_push(pieces, document_blocks_text(document.blocks))
+    for slide in document.slides:
+        var said = document_blocks_text(slide.blocks)
+        if len(slide.notes) > 0:
+            set said = said + "\n\n" + document_blocks_text(slide.notes)
+        set pieces = list_push(pieces, said)
+    for note in document.notes:
+        set pieces = list_push(pieces, document_blocks_text(note.blocks))
+    return text_join(pieces, "\n\n")
+
+# ---- HTML ---------------------------------------------------------------------------------------
+
+fn document_safe_link(link: Text) -> Bool:
+    let lower = text_lower(link)
+    return text_starts_with(lower, "http://") or text_starts_with(lower, "https://") or text_starts_with(lower, "mailto:") or text_starts_with(lower, "#")
+
+fn document_run_html(document: Document, run: DocumentRun) -> Text:
+    if run.note != "":
+        let id = html_escape_attribute(run.note)
+        return "<sup><a href=\"#" + id + "\">" + html_escape_text(run.note) + "</a></sup>"
+    if run.image >= 0 and run.image < len(document.images):
+        let image = document.images[run.image]
+        let kinds = ["image/png", "image/jpeg", "image/gif", "image/bmp", "image/webp"]
+        if list_contains(kinds, image.content_type):
+            return "<img src=\"data:" + image.content_type + ";base64," + base64_encode(image.data) + "\" alt=\"" + html_escape_attribute(image.alt) + "\">"
+        return html_escape_text(image.alt)
+    var out = text_replace(html_escape_text(run.text), "\n", "<br>")
+    var styles: List[Text] = []
+    if run.color != "" and run.color != "#000000":
+        set styles = list_push(styles, "color:" + html_escape_attribute(run.color))
+    if run.size > 0.0:
+        set styles = list_push(styles, "font-size:" + to_text(run.size) + "pt")
+    if run.font != "":
+        let font = text_replace(text_replace(run.font, "'", ""), ";", "")
+        set styles = list_push(styles, "font-family:'" + html_escape_attribute(font) + "'")
+    if len(styles) > 0:
+        set out = "<span style=\"" + text_join(styles, ";") + "\">" + out + "</span>"
+    if run.strike:
+        set out = "<s>" + out + "</s>"
+    if run.underline:
+        set out = "<u>" + out + "</u>"
+    if run.italic:
+        set out = "<em>" + out + "</em>"
+    if run.bold:
+        set out = "<strong>" + out + "</strong>"
+    if run.link != "" and document_safe_link(run.link):
+        set out = "<a href=\"" + html_escape_attribute(run.link) + "\">" + out + "</a>"
+    return out
+
+fn document_runs_html(document: Document, runs: List[DocumentRun]) -> Text:
+    var pieces: List[Text] = []
+    for run in runs:
+        set pieces = list_push(pieces, document_run_html(document, run))
+    return text_join(pieces, "")
+
+fn document_list_tag(marker: Text) -> Text:
+    for scalar in bytes_to_ints(bytes_from_text(marker)):
+        if scalar >= 48 and scalar <= 57 or scalar >= 65 and scalar <= 90 or scalar >= 97 and scalar <= 122:
+            return "ol"
+    return "ul"
+
+fn document_blocks_html(document: Document, blocks: List[DocumentBlock]) -> Text:
+    var out: List[Text] = []
+    # The tags of the lists that are open, outermost first.
+    var open: List[Text] = []
+    for block in blocks:
+        var depth = 0
+        if block.kind == "list-item":
+            set depth = block.level
+        let tag = document_list_tag(block.marker)
+        while len(open) > depth or depth > 0 and len(open) == depth and open[len(open) - 1] != tag:
+            set out = list_push(out, "</li></" + open[len(open) - 1] + ">")
+            set open = list_slice(open, 0, len(open) - 1)
+        if depth > 0:
+            if len(open) == depth:
+                set out = list_push(out, "</li><li>")
+            while len(open) < depth:
+                set open = list_push(open, tag)
+                set out = list_push(out, "<" + tag + "><li>")
+            set out = list_push(out, document_runs_html(document, block.runs))
+        else if block.kind == "table":
+            set out = list_push(out, "<table>\n")
+            for row in block.rows:
+                set out = list_push(out, "<tr>")
+                for cell in row:
+                    var spans = ""
+                    if cell.column_span > 1:
+                        set spans = spans + " colspan=\"" + int_to_text(cell.column_span) + "\""
+                    if cell.row_span > 1:
+                        set spans = spans + " rowspan=\"" + int_to_text(cell.row_span) + "\""
+                    set out = list_push(out, "<td" + spans + ">" + document_blocks_html(document, cell.blocks) + "</td>")
+                set out = list_push(out, "</tr>\n")
+            set out = list_push(out, "</table>\n")
+        else:
+            var name = "p"
+            if block.kind == "heading":
+                var level = block.level
+                if level > 6:
+                    set level = 6
+                set name = "h" + int_to_text(level)
+            set out = list_push(out, "<" + name + ">" + document_runs_html(document, block.runs) + "</" + name + ">\n")
+    while len(open) > 0:
+        set out = list_push(out, "</li></" + open[len(open) - 1] + ">")
+        set open = list_slice(open, 0, len(open) - 1)
+    return text_join(out, "")
+
+# An HTML fragment: the body or one `section` for each slide, then the notes. All text is escaped;
+# only http, https, mailto and in-document links are kept; pictures a browser shows are embedded.
+pub fn document_to_html(document: Document) -> Text:
+    var out: List[Text] = [document_blocks_html(document, document.blocks)]
+    for slide in document.slides:
+        set out = list_push(out, "<section>\n" + document_blocks_html(document, slide.blocks))
+        if len(slide.notes) > 0:
+            set out = list_push(out, "<aside>\n" + document_blocks_html(document, slide.notes) + "</aside>\n")
+        set out = list_push(out, "</section>\n")
+    for note in document.notes:
+        set out = list_push(out, "<div id=\"" + html_escape_attribute(note.id) + "\">" + document_blocks_html(document, note.blocks) + "</div>\n")
+    return text_join(out, "")

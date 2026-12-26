@@ -1,0 +1,32 @@
+# std:time's day arithmetic: every day of 4,000 years round-trips and follows the one before it, and
+# the month, weekday and zone cases.
+import "std:time"
+
+fn check(wrong: Int, label: Text, got: Text, want: Text) -> Int:
+    if got == want:
+        return wrong
+    print(label + ": got " + got + ", not " + want)
+    return wrong + 1
+
+fn main() -> Int:
+    var wrong = 0
+    var day = -800000
+    var before = date_from_days(day - 1)
+    while day < 800000:
+        let date = date_from_days(day)
+        if date_to_days(date) != day or (date.day != 1 and date.day != before.day + 1) or (date.day == 1 and before.day != date_month_length(before.year, before.month)):
+            set wrong = wrong + 1
+        set before = date
+        set day = day + 1
+    set wrong = check(wrong, "padding", date_to_text(Date(33, 3, 5)), "0033-03-05")
+    set wrong = check(wrong, "weekday", to_text(date_weekday(Date(2026, 12, 24))), "4")
+    set wrong = check(wrong, "end of month", date_to_text(date_add_months(Date(2026, 1, 31), 1)), "2026-02-28")
+    set wrong = check(wrong, "kept day", date_to_text(date_add_months(Date(2026, 2, 28), 1, 31)), "2026-03-31")
+    set wrong = check(wrong, "back", date_to_text(date_add_months(Date(2026, 1, 15), -13)), "2024-12-15")
+    set wrong = check(wrong, "leap", date_to_text(date_add_days(Date(2028, 2, 28), 2)), "2028-03-01")
+    set wrong = check(wrong, "month 13", to_text(date_to_days(Date(2026, 13, 1))), to_text(date_to_days(Date(2027, 1, 1))))
+    set wrong = check(wrong, "no such month", to_text(date_month_length(2026, 13)), "0")
+    set wrong = check(wrong, "east", to_text(time_local_date(Instant(0), "Pacific/Auckland")), "Ok(Date(1970, 1, 1))")
+    set wrong = check(wrong, "west", to_text(time_local_date(Instant(0), "America/New_York")), "Ok(Date(1969, 12, 31))")
+    print(f"wrong: {wrong}")
+    return 0

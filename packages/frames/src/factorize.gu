@@ -25,7 +25,7 @@ pub fn column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdErr
     else if kind == "bool":
         set found = array_factorize(array_filter(array_to_i64(column_flags(column)), valid))
     else if kind == "text" or kind == "json" or kind == "category":
-        set found = array_factorize(array_filter(column_codes(column), valid))
+        set found = array_factorize(array_filter(column_numbering(column), valid))
     else:
         set found = array_factorize(array_filter(column_int_view(column), valid))
     var first = array_i64_zeros([0])
@@ -42,11 +42,14 @@ pub fn column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdErr
             set order = array_argsort(array_to_i64(column_flags(uniques)))
         else if kind == "category":
             set order = array_argsort(column_codes(uniques))
+        else if column_packed(uniques):
+            set order = array_argsort(unwrap(column_packed_op(uniques, 13, [], [])).ints)
         else if kind == "text" or kind == "json":
             var entries: List[Text] = []
             var item = 0
+            let coded = column_coded(uniques)
             while item < column_len(uniques):
-                set entries = list_push(entries, column_dictionary(uniques)[array_get(column_codes(uniques), item)])
+                set entries = list_push(entries, coded.dictionary[array_get(coded.codes, item)])
                 set item = item + 1
             set order = array_i64(list_argsort(entries))
         else:

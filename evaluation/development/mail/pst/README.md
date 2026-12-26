@@ -21,3 +21,7 @@ files that are not kept here because of their size or because they are somebody'
 - `sample.pst` from the EDRM file format data set (CC BY 4.0), version 14.
 
 To compare: `python3 -I ../pst_check.py GUION FILE ...`.
+
+`made-items.pst` is not from the SDK: `../make_pst.py` writes it (a task, a repeating task, a sticky
+note, a journal entry, a distribution list and an appointment) from the Microsoft specifications, so
+it shows that the readers agree with the specifications and not that they agree with Outlook.

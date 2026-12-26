@@ -48,8 +48,11 @@ fn sort_key_i64(column: Column, ascending: Bool) -> Array[i64]:
     var values = column_ints(column)
     if column_kind(column) == "bool":
         set values = array_to_i64(column_flags(column))
-    if column_kind(column) == "text":
-        set values = array_take(text_ranks(column_dictionary(column)), column_codes(column))
+    if column_packed(column):
+        set values = unwrap(column_packed_op(column, 13, [], [])).ints
+    else if column_kind(column) == "text":
+        let coded_column = column_coded(column)
+        set values = array_take(text_ranks(column_dictionary(coded_column)), column_codes(coded_column))
     if ascending:
         return values
     return array_sub(array_i64_full([array_size(values)], -1), values)
@@ -86,8 +89,11 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
 
 # Dense group codes for one column, in first-seen order; missing values form one group.
 pub fn column_group_codes(column: Column) -> Array[i64]:
-    var codes = column_codes(column)
-    if column_stores_ints(column):
+    var codes = column_numbering(column)
+    if column_packed(column):
+        # numbered by first appearance already
+        let dense = true
+    else if column_stores_ints(column):
         set codes = array_factorize(column_ints(column))
     else:
         if column_kind(column) == "f64":
@@ -968,8 +974,9 @@ fn mode_text_groups(grouped: Grouped, column: Column, name: Text) -> Result[Colu
     while g < grouped.groups:
         let sub = group_sub(column, parts, g)
         # The group's own dictionary: taking its rows may have made it smaller than the column's, with other codes.
-        let dictionary = column_dictionary(sub)
-        var codes = column_codes(sub)
+        let coded = column_coded(sub)
+        let dictionary = coded.dictionary
+        var codes = coded.codes
         if column_missing(sub) > 0:
             set codes = array_filter(codes, column_valid(sub))
         if array_size(codes) == 0 or len(dictionary) == 0:
@@ -1000,9 +1007,10 @@ fn text_sum_groups(grouped: Grouped, column: Column, name: Text) -> Result[Colum
         let sub = group_sub(column, parts, g)
         var joined = ""
         var row = 0
+        let coded = column_coded(sub)
         while row < column_len(sub):
             if array_get(column_valid(sub), row):
-                set joined = joined + column_dictionary(sub)[array_get(column_codes(sub), row)]
+                set joined = joined + coded.dictionary[array_get(coded.codes, row)]
             set row = row + 1
         set out = list_push(out, Some(joined))
         set g = g + 1

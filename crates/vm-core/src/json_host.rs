@@ -8,11 +8,12 @@
 //! `JsonAsIntList`, `JsonProjectColumns`, `JsonTextCategoriesValues`, `JsonStringifyPairs`) are
 //! in [`run_pure_instruction`](crate::run_pure_instruction).
 
-use crate::json_decode::{parse_unique_shared_json, JsonDecodeError};
+use crate::json_decode::{parse_unique_measured_json, parse_unique_shared_json, JsonDecodeError};
 use crate::{
-    charge_allocation, finish_json_value, finish_shared_json, json_exact_integer, json_try,
-    shared_json_push_local_allocation, shared_json_set_local_allocation, value_limit_error, Budget,
-    HostOpContext, PortableHost, VmLimits,
+    charge_allocation, finish_json_value, finish_measured_json, finish_shared_json,
+    json_exact_integer, json_try, shared_json_push_local_allocation,
+    shared_json_set_local_allocation, value_limit_error, Budget, HostOpContext, PortableHost,
+    VmLimits,
 };
 use guion_model::{
     BigInt, Float64, JsonErrorValue, Op, RuntimeError, Shared, SharedJson, Span, Value,
@@ -263,7 +264,10 @@ pub fn run_json_instruction(
                     span,
                 ));
             };
-            fields.insert(key.to_string(), Shared::new(child));
+            fields.insert(
+                guion_model::SharedText::from(key.as_ref() as &str),
+                Shared::new(child),
+            );
             stack.push(finish_shared_json(object, &limits, budget, span)?);
         }
         Op::JsonPushLocal(slot) => {
@@ -350,7 +354,7 @@ pub fn run_json_instruction(
                 .ok_or_else(|| {
                     RuntimeError::new("R_JSON_TYPE", "json_set requires an object", span)
                 })?
-                .insert(key.to_string(), value);
+                .insert(guion_model::SharedText::from(key.as_ref() as &str), value);
             if let Some(error) = value_limit_error(local, &limits, span) {
                 return Err(error);
             }
@@ -370,19 +374,19 @@ pub fn run_json_instruction(
                 .runtime_profile
                 .as_ref()
                 .map(|_| std::time::Instant::now());
-            let parsed = parse_unique_shared_json(&source);
+            let parsed = parse_unique_measured_json(&source, limits.max_integer_digits);
             if let (Some(profile), Some(started)) = (&budget.runtime_profile, parse_started) {
                 profile
                     .record_json_parse(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
             }
-            let value = match parsed {
-                Ok(value) => value,
+            let (value, metrics) = match parsed {
+                Ok(measured) => measured,
                 Err(error) => {
                     stack.push(json_decode_error_value(error));
                     return Ok(true);
                 }
             };
-            let value = finish_shared_json(value, &limits, budget, span)?;
+            let value = finish_measured_json(value, &metrics, &limits, budget, span)?;
             stack.push(Value::ResultOk(Box::new(value)));
         }
         Op::JsonStringify => {
@@ -555,7 +559,7 @@ pub fn run_json_instruction(
                     span,
                 ));
             }
-            let key_bytes: usize = object.keys().map(String::len).sum();
+            let key_bytes: usize = object.keys().map(|key| key.len()).sum();
             charge_allocation(
                 budget,
                 crate::text_list_allocation(object.len(), key_bytes),
@@ -597,7 +601,7 @@ pub fn run_json_instruction(
                     span,
                 ));
             }
-            let key_bytes: usize = object.keys().map(String::len).sum();
+            let key_bytes: usize = object.keys().map(|key| key.len()).sum();
             charge_allocation(
                 budget,
                 crate::text_list_allocation(object.len(), key_bytes),

@@ -177,9 +177,9 @@ impl Instance {
                             Ok(handle) => {
                                 self.finish_effect(effect, EffectOutcome::Returned);
                                 let (owner, id) = handle.parts();
-                                Some(Value::ResultOk(Box::new(Value::NativeResource(Box::new(
-                                    NativeResourceValue::new("FileWriter", owner, id),
-                                )))))
+                                Some(Value::ResultOk(Box::new(Value::NativeResource(
+                                    Shared::new(NativeResourceValue::new("FileWriter", owner, id)),
+                                ))))
                             }
                             Err(error) => {
                                 self.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -564,7 +564,7 @@ impl Instance {
                     self.finish_effect(effect, EffectOutcome::Returned);
                     let (owner, id) = handle.parts();
                     Ok(Some(Value::ResultOk(Box::new(Value::NativeResource(
-                        Box::new(NativeResourceValue::new("FileReader", owner, id)),
+                        guion_model::Shared::new(NativeResourceValue::new("FileReader", owner, id)),
                     )))))
                 }
                 Err(error) => {

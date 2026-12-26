@@ -1,0 +1,267 @@
+==== office/a.docx
+docx images 1 notes 0 comments 0
+The Title of Things
+Plain, bold, red italic and é — ünï 漢字 😀.
+1. first
+2. second
+1. nested
+• dot
+• dot two
+r0c0 r0c1	r0c2
+r1c0	r1c1	r1c2 r2c2
+r2c0	r2c1
+
+The end.
+header: Head text
+footer: Foot text
+title: A test document
+==== office/a.pptx
+pptx images 1 notes 0 comments 0
+First slide
+• point one
+  • sub point
+
+Say this aloud.
+
+Second slide
+0-0	0-1
+1-0	1-1
+
+no title
+==== office/a.odt
+odt images 1 notes 0 comments 0
+The Title of Things
+Plain, bold and é — ünï 漢字 😀.   x	y
+1. first
+2. second
+r0c0	r0c1
+r1c0	r1c1
+link
+title: A test document
+==== office/a.ods
+ods images 0 notes 0 comments 0
+Sheet one
+0	0	0
+0	1	2
+0	2	4
+no title
+==== office/a.odp
+odp images 0 notes 0 comments 0
+Deck title
+a body line
+no title
+==== office/t.docx
+docx images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+	1	first
+	2	second
+	•	dot
+r0c0
+r0c1
+r1c0
+r1c1
+a link
+The end.
+no title
+==== office/t.odt
+odt images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+1 first
+2 second
+• dot
+r0c0	r0c1
+r1c0	r1c1
+a link
+The end.
+no title
+==== office/t.rtf
+rtf images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+1 first
+2 second
+• dot
+r0c0	r0c1
+r1c0	r1c1
+a link
+The end.
+no title
+==== office/t.doc
+doc images 0 notes 0 comments 0
+The Title of Things
+Plain, bold, italic, under, big red and é — ünï 漢字 😀.
+	1	first
+	2	second
+	•	dot
+r0c0	r0c1
+r1c0	r1c1
+a link
+The end.
+no title
+==== office/marks.docx
+docx images 0 notes 1 comments 1
+Marks
+kept added site and note
+field link
+joined paragraph
+wide	tall
+a	b
+μg & <tags>
+
+The footnote.
+comment by Ada: A comment.
+insert by Ada: added 
+delete by Bob: removed 
+no title
+==== office/marks.odt
+odt images 0 notes 1 comments 1
+Marks
+kept added site and note
+wide	tall
+a	b
+
+The footnote.
+comment by Ada: A comment.
+delete by Bob: removed
+insert by Ada: added 
+no title
+==== office/poi-61586.doc
+doc images 0 notes 0 comments 0
+
+
+TEST® 
+111 μg.h/mL (AUC) and 15 μg/mL (Cmax).  
+TEST® 
+Greek muμ
+(
+
+no title
+==== office/poi-word6.doc
+doc images 0 notes 0 comments 0
+The quick brown fox jumps over the lazy dog
+title: The quick brown fox jumps over the lazy dog
+==== office/poi-word95.doc
+doc images 0 notes 0 comments 0
+The quick brown fox jumps over the lazy dog
+
+Paragraph 2
+
+Paragraph 3. Has some RED text and some BLUE BOLD text in it.
+
+Last (4th) paragraph.
+title: The quick brown fox jumps over the lazy dog
+==== office/styles.doc
+doc images 0 notes 0 comments 0
+Main heading
+Plain bold italic under struck red big mono done.
+Second — Привет
+all bold and italic
+a	b
+
+title: T
+heading 1 [heading 1]
+  true false false false 24 Liberation Sans  |Main heading|
+paragraph 0 [Body Text]
+  false false false false 12 Liberation Serif  |Plain |
+  true false false false 12 Liberation Serif  |bold|
+  false false false false 12 Liberation Serif  | |
+  false true false false 12 Liberation Serif  |italic|
+  false false false false 12 Liberation Serif  | |
+  false false true false 12 Liberation Serif  |under|
+  false false false false 12 Liberation Serif  | |
+  false false false true 12 Liberation Serif  |struck|
+  false false false false 12 Liberation Serif  | |
+  false false false false 12 Liberation Serif #ff0000 |red|
+  false false false false 12 Liberation Serif  | |
+  false false false false 18 Liberation Serif  |big|
+  false false false false 12 Liberation Serif  | |
+  false false false false 12 Courier New  |mono|
+  false false false false 12 Liberation Serif  | done.|
+heading 2 [heading 2]
+  true false false false 18 Liberation Serif  |Second — Привет|
+paragraph 0 [Body Text]
+  true false false false 12 Liberation Serif  |all bold |
+  true true false false 12 Liberation Serif  |and italic|
+table 0 []
+    paragraph 0 [Table Contents]
+      false false false false 12 Liberation Serif  |a|
+    paragraph 0 [Table Contents]
+      true false false false 12 Liberation Serif  |b|
+paragraph 0 [Body Text]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |The quick brown fox jumps over the lazy dog|
+paragraph 0 [Default]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |Paragraph 2|
+paragraph 0 [Default]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |Paragraph 3. Has some |
+  false false false false 12 Times New Roman #ff0000 |RED|
+  false false false false 12 Times New Roman  | text and some |
+  true false false false 12 Times New Roman #0000ff |BLUE BOLD|
+  false false false false 12 Times New Roman  | text in it.|
+paragraph 0 [Default]
+paragraph 0 [Default]
+  false false false false 12 Times New Roman  |Last (4th) paragraph.|
+heading 1 [heading 1]
+  true false false false 14 Calibri #365f91 |The Title of Things|
+paragraph 0 [Normal]
+  false false false false 11 Cambria  |Plain, |
+  true false false false 11 Cambria  |bold|
+  false false false false 11 Cambria  |, |
+  false true false false 14 Courier New #ff0000 |red italic|
+  false false false false 11 Cambria  | and é — ünï 漢字 😀.|
+list-item 1 [List Number]
+  false false false false 11 Cambria  |first|
+list-item 1 [List Number]
+  false false false false 11 Cambria  |second|
+list-item 1 [List Number 2]
+  false false false false 11 Cambria  |nested|
+list-item 1 [List Bullet]
+  false false false false 11 Cambria  |dot|
+list-item 1 [List Bullet]
+  false false false false 11 Cambria  |dot two|
+table 0 []
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r0c0|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r0c1|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r0c2|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r1c0|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r1c1|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r1c2|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r2c2|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r2c0|
+    paragraph 0 [Normal]
+      false false false false 11 Cambria  |r2c1|
+paragraph 0 [Normal]
+  false false false false 11 Cambria  ||
+paragraph 0 [Normal]
+  false false false false 11 Cambria  |The end.|
+<h2>Marks</h2>
+<p>kept added <a href="https://example.org/">site</a> and note<sup><a href="#footnote-1">footnote-1</a></sup></p>
+<p><a href="https://example.org/field">field link</a></p>
+<p>joined paragraph</p>
+<table>
+<tr><td colspan="2"><p>wide</p>
+</td><td rowspan="2"><p>tall</p>
+</td></tr>
+<tr><td><p>a</p>
+</td><td><p>b</p>
+</td></tr>
+</table>
+<p>μg &amp; &lt;tags&gt;</p>
+<div id="footnote-1"><p>The footnote.</p>
+</div>
+
+plain
+E_DOCUMENT_UNSUPPORTED
+E_DOCUMENT_LIMIT

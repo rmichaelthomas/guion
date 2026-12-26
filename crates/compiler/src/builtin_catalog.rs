@@ -367,6 +367,8 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "UnicodeCaselessEq" => Op::UnicodeCaselessEq,
         "UnicodeVersion" => Op::UnicodeVersion,
         "UnicodeLocales" => Op::UnicodeLocales,
+        "UnicodeBidiLevels" => Op::UnicodeBidiLevels,
+        "UnicodeBidiReorder" => Op::UnicodeBidiReorder,
         "StdinReadLine" => Op::StdinReadLine,
         "StdinReadAll" => Op::StdinReadAll,
         "CryptoHmacSha256" => Op::CryptoHmacSha256,
@@ -405,6 +407,12 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "Print" => Op::Print,
         "PrintErr" => Op::PrintErr,
         "ParallelMap" => return None,
+        other if guion_model::DocumentFunction::from_op_name(other).is_some() => {
+            Op::Document(guion_model::DocumentFunction::from_op_name(other)?)
+        }
+        other if guion_model::HtmlFunction::from_op_name(other).is_some() => {
+            Op::Html(guion_model::HtmlFunction::from_op_name(other)?)
+        }
         other if guion_model::XmlFunction::from_op_name(other).is_some() => {
             Op::Xml(guion_model::XmlFunction::from_op_name(other)?)
         }

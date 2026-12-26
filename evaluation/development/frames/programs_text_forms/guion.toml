@@ -1,0 +1,33 @@
+[approved-capabilities.frames]
+files = [
+    "read",
+    "write",
+]
+network = ["*"]
+processes = [
+    "pbcopy",
+    "pbpaste",
+    "xclip",
+    "xsel",
+    "wl-copy",
+    "wl-paste",
+    "powershell",
+]
+
+[clock]
+enabled = true
+
+[dependencies.frames]
+path = "../../../../packages/frames"
+version = "0.6.1"
+
+[project]
+entry = "text_forms.gu"
+name = "frames-text-forms-bench"
+version = "0.1.0"
+
+[runtime]
+allocation_limit_bytes = 6000000000
+instruction_limit = 100000000000
+max_collection_items = 2000000
+max_file_bytes = 500000000

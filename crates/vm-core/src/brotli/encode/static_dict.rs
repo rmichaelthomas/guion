@@ -1,10 +1,15 @@
 //! Searching the static dictionary and its transforms for matches (encoder side).
 
+use std::sync::OnceLock;
+
 use super::super::dict::{self, size_bits, TRANSFORM_UPPERCASE_FIRST};
 use super::util::{find_match_length_with_limit, load_u32};
 
 static BUCKETS: &[u8] = include_bytes!("../dict_buckets.bin");
-static WORDS: &[u8] = include_bytes!("../dict_words.bin");
+fn words() -> &'static [u8] {
+    static WORDS: OnceLock<Vec<u8>> = OnceLock::new();
+    WORDS.get_or_init(|| guion_zstd::unpack(include_bytes!("../dict_words.bin.zst")))
+}
 static HASH_WORDS: &[u8] = include_bytes!("../dict_hash_words.bin");
 static HASH_LENGTHS: &[u8] = include_bytes!("../dict_hash_lengths.bin");
 
@@ -38,10 +43,11 @@ fn bucket(i: usize) -> usize {
 
 #[inline(always)]
 fn dict_word(i: usize) -> DictWord {
+    let words = words();
     DictWord {
-        len: WORDS[4 * i],
-        transform: WORDS[4 * i + 1],
-        idx: u16::from_le_bytes([WORDS[4 * i + 2], WORDS[4 * i + 3]]),
+        len: words[4 * i],
+        transform: words[4 * i + 1],
+        idx: u16::from_le_bytes([words[4 * i + 2], words[4 * i + 3]]),
     }
 }
 
@@ -55,7 +61,7 @@ fn add_match(distance: usize, len: usize, len_code: usize, matches: &mut [u32]) 
 
 fn word_bytes(len: usize, id: usize) -> &'static [u8] {
     let offset = dict::offset(len) + len * id;
-    &dict::DICTIONARY[offset..offset + len]
+    &dict::dictionary()[offset..offset + len]
 }
 
 fn dict_match_length(data: &[u8], id: usize, len: usize, maxlen: usize) -> usize {

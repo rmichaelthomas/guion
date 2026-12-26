@@ -571,6 +571,8 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                         _ => {}
                     }
                 } else {
+                    // `c` is the byte; the message names the whole character.
+                    let c = line[i..].chars().next().unwrap_or(c);
                     return Err(diagnostic(
                         "E_SYNTAX",
                         format!("unexpected character `{c}`"),

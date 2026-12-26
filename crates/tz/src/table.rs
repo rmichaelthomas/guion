@@ -1,7 +1,5 @@
 //! The compiled table (`generated/zones.bin.zst`, written by `cargo xtask tz-data`) and its decoding.
-//! It is stored compressed with Guion's own zstd; the decoder is `guion-vm-core`'s
-//! (`crates/vm-core/src/zstd`), included by path as `guion-unicode` includes it, so this crate has
-//! no dependencies.
+//! It is stored compressed with Guion's own zstd and read by `guion-zstd`.
 //!
 //! Layout, all integers LEB128 (signed ones zigzag-encoded):
 //! - `GTZ1`, then the release name (length, bytes).
@@ -54,13 +52,7 @@ pub(crate) struct ZoneData {
 pub(crate) fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
-        let bytes = crate::zstd::decode::decompress(
-            TABLE,
-            1 << 24,
-            None,
-            crate::zstd::decode::DEFAULT_MAX_WINDOW_LOG,
-        )
-        .expect("the time zone table is valid zstd (the generator wrote it)");
+        let bytes = guion_zstd::unpack(TABLE);
         decode(&bytes).expect("the time zone table is well formed (the generator wrote it)")
     })
 }

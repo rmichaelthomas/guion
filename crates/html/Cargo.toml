@@ -1,0 +1,13 @@
+[package]
+name = "guion-html"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own HTML engine: the HTML Standard's tokenizer, tree builder and serialiser, text extraction, a sanitiser, and the tolerant table reader of the frames package."
+
+[dependencies]
+guion-encodings.workspace = true
+guion-zstd.workspace = true
+
+[dev-dependencies]
+guion-json.workspace = true

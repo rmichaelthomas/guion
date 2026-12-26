@@ -419,6 +419,11 @@ fn h5c_encoding(t: H5Type, encoding: Text) -> Text:
     return "utf-8"
 
 fn h5c_text_column_of(name: Text, data: Bytes, offsets: Array[i64], trim: Int, encoding: Text) -> Result[Column, StdError]:
+    match column_text_cells(name, data, offsets, trim, encoding):
+        Some(column):
+            return Ok(column)
+        None:
+            let dictionary_form = true
     match native_bytes_text_column(data, offsets, encoding, trim):
         Ok(mapped):
             return column_from_codes(name, mapped.codes, mapped.unique, h5c_no_flags())

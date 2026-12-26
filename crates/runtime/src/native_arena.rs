@@ -274,6 +274,41 @@ pub(crate) struct StagedList {
     after: StagedMarks,
 }
 
+/// Whether running an instruction a second time can be told from running it once: it changes
+/// or consumes something outside the program, or reads something that moves on between two
+/// reads (the next line of an open file, the time, random bytes, a task's result). Kinds of
+/// operation that hold handles or reach outside are counted whole.
+fn seen_twice(op: &guion_model::Op) -> bool {
+    use guion_model::Op;
+    guion_model::is_outside_effect(op)
+        || matches!(
+            op,
+            Op::FileOpenLines
+                | Op::FileNextLine
+                | Op::FileClose
+                | Op::CsvOpen
+                | Op::CsvNext
+                | Op::UnixTimeMs
+                | Op::TimeTodayLocal
+                | Op::TimeResolveLocal
+                | Op::Sleep
+                | Op::RandomBytes
+                | Op::RandomSeed
+                | Op::Crypto(_)
+                | Op::Fs(_)
+                | Op::FsWalk
+                | Op::Process(_)
+                | Op::Frames(_)
+                | Op::Parquet(_)
+                | Op::Document(_)
+                | Op::Archive(_)
+                | Op::TogetherExit
+                | Op::FirstReady(_)
+                | Op::FirstValue(_)
+                | Op::LogDefaultLevel
+        )
+}
+
 pub(crate) struct NativeListArena {
     pub(crate) float_lists: AddressedBoxes<NativeFloatList>,
     /// Arrays held by native code; an array's handle is the address of its descriptor.
@@ -308,6 +343,9 @@ pub(crate) struct NativeListArena {
     /// `record_blocks`.
     open_record_blocks: Vec<(usize, usize)>,
     pub(crate) values: Vec<Value>,
+    /// Maps handed to a call that something outside the callee still holds (see
+    /// `map_releasing_functions`), innermost last.
+    pub(crate) lent: Vec<i64>,
     /// The program's constants, which every arena reads in place.
     pub(crate) constants: Option<Arc<NativeConstants>>,
     /// Heap block of `NATIVE_INLINE_TAGGED_VALUES` slots, owned through this raw pointer so that
@@ -324,13 +362,21 @@ pub(crate) struct NativeListArena {
     /// record value that crosses into machine code.
     record_lookup: Option<Arc<NativeRecordLookup>>,
     pub(crate) host_error: Option<RuntimeError>,
-    /// Set with `host_error` when the error was raised by a helper that ran guest code (a
-    /// higher-order operation): the error already holds the trace up to that instruction, and the
-    /// frames of the machine-code functions above it are added when it leaves the call.
-    pub(crate) host_error_adds_native_trace: bool,
     /// Set by a helper that declined for a reason that will hold on every later call (see
     /// `native_higher_order`), so the instance can keep the function out of machine code.
     pub(crate) decline_persists: bool,
+    /// The bytes of the charge that the memory limit refused the machine code that then gave
+    /// up, 0 when it refused none (see `Runtime::forget_refusals`).
+    pub(crate) refused_growth: usize,
+    /// The bytes of the second form of a value that the memory limit left no room for
+    /// (`handover_fits`), 0 when every one fitted.
+    pub(crate) handover_refused: std::cell::Cell<usize>,
+    /// The function the interpreter entered machine code at, `usize::MAX` where the call is
+    /// not one the interpreter runs again when it is given up (`handover_fits`).
+    pub(crate) rerun_entry: std::cell::Cell<usize>,
+    /// Whether the interpreter may run `rerun_entry` again from its start: 0 not yet asked,
+    /// 1 it may, 2 the function can reach an outside effect.
+    rerun_known: std::cell::Cell<u8>,
     /// Where the rows of the lists of rows this call was handed came from: the argument and the
     /// place in it. Empty unless the function may hand such rows back (see `native_rows`).
     pub(crate) entry_rows: std::collections::HashMap<
@@ -478,6 +524,9 @@ pub(crate) const NATIVE_SAFEPOINT_RECORD_LIST_TAG: i64 = 8;
 /// Safepoint root kind for a list of records of scalars: the list's records are copied into one
 /// block (`NativeRecordBlock`) and the list stored again over the copies, with the room it had.
 pub(crate) const NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG: i64 = 9;
+/// Safepoint root kind for one record of scalars a local holds: the record is copied into a
+/// block of its own and the local names the copy.
+pub(crate) const NATIVE_SAFEPOINT_SCALAR_RECORD_TAG: i64 = 16;
 /// Safepoint root kinds for a list of rows of `Int` or `Bool`, of `Float64` and of `Text`, and for
 /// lists of such lists: the lists and their buffers stay where they are.
 pub(crate) const NATIVE_SAFEPOINT_INT_ROWS_TAG: i64 = 10;
@@ -849,6 +898,7 @@ impl NativeListArena {
             record_block_records: 0,
             open_record_blocks: Vec::new(),
             values: Vec::new(),
+            lent: Vec::new(),
             constants: None,
             inline_tagged_base: Box::into_raw(Box::new(
                 [NativeTaggedValue {
@@ -866,7 +916,6 @@ impl NativeListArena {
             runtime_context: ContextSlot::empty(),
             record_lookup: None,
             host_error: None,
-            host_error_adds_native_trace: false,
             entry_lists_changed: false,
             entry_rows: Default::default(),
             rows_copied: 0,
@@ -876,6 +925,10 @@ impl NativeListArena {
             row_copy_bytes: 0,
             array_sole_operands: 0,
             decline_persists: false,
+            refused_growth: 0,
+            handover_refused: std::cell::Cell::new(0),
+            rerun_entry: std::cell::Cell::new(usize::MAX),
+            rerun_known: std::cell::Cell::new(0),
             budget,
             profile,
             max_collection_items,
@@ -933,6 +986,7 @@ impl NativeListArena {
             record_block_records,
             open_record_blocks,
             values,
+            lent,
             constants,
             inline_tagged_base: _,
             inline_tagged_value_len,
@@ -943,8 +997,11 @@ impl NativeListArena {
             // Kept: it is checked against the artifact each time a context is attached.
             record_lookup: _,
             host_error,
-            host_error_adds_native_trace,
             decline_persists,
+            refused_growth,
+            handover_refused,
+            rerun_entry,
+            rerun_known,
             entry_lists_changed,
             entry_rows,
             rows_copied,
@@ -1012,6 +1069,7 @@ impl NativeListArena {
             *record_block_records = 0;
         }
         values.clear();
+        lent.clear();
         *constants = None;
         *inline_tagged_value_len = 0;
         tagged_values.clear();
@@ -1019,8 +1077,11 @@ impl NativeListArena {
         native_vm_continuations.clear();
         runtime_context.clear();
         *host_error = None;
-        *host_error_adds_native_trace = false;
         *decline_persists = false;
+        *refused_growth = 0;
+        handover_refused.set(0);
+        rerun_entry.set(usize::MAX);
+        rerun_known.set(0);
         *entry_lists_changed = false;
         if !entry_rows.is_empty() {
             entry_rows.clear();
@@ -1200,6 +1261,123 @@ impl NativeListArena {
         true
     }
 
+    /// Whether the memory the process holds leaves room for `bytes` more inside the limit:
+    /// asked before a list is made a second time, in the interpreter's form beside machine
+    /// code's or the other way round. A list of less than `LIST_GROWTH_CHECK_BYTES` always
+    /// fits, and so does any where no probe of the memory held is registered.
+    pub(crate) fn second_form_fits(&self, bytes: usize) -> bool {
+        bytes < guion_vm_core::LIST_GROWTH_CHECK_BYTES || self.room_holds(bytes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn room_holds(&self, bytes: usize) -> bool {
+        if self.budget.is_null() {
+            return true;
+        }
+        // SAFETY: a non-null budget outlives the native invocation using this arena.
+        unsafe { (*self.budget).live_room() }.is_none_or(|room| bytes <= room)
+    }
+
+    /// `handover_fits` for a list of rows, whose rows are counted together.
+    pub(crate) fn rows_fit(&self, rows: &[i64]) -> bool {
+        let items = rows
+            .iter()
+            .map(|row| {
+                if self.constant_origin(*row).is_some() {
+                    0
+                } else if let Some(list) = self.int_list(*row) {
+                    list.len
+                } else if let Some(list) = self.float_list(*row) {
+                    list.len / 3
+                } else {
+                    self.handle_list(*row).map_or(0, |list| list.len)
+                }
+            })
+            .fold(rows.len(), usize::saturating_add);
+        self.handover_fits(items.saturating_mul(size_of::<Value>()))
+    }
+
+    /// `second_form_fits` for a value machine code hands to the interpreter. One that does
+    /// not fit is noted and not made: machine code gives the call up, what it held is freed,
+    /// and the interpreter runs the call again from its start, holding the value once. That
+    /// is done only where running the call twice shows nothing (`may_run_again`); anywhere
+    /// else the value is made beside machine code's.
+    pub(crate) fn handover_fits(&self, bytes: usize) -> bool {
+        let fits = self.second_form_fits(bytes) || !self.may_run_again();
+        if !fits {
+            self.handover_refused.set(bytes.max(1));
+        }
+        fits
+    }
+
+    /// Names the function the interpreter enters machine code at, and gives back the one
+    /// named before, which the caller names again when the call is over.
+    pub(crate) fn enter_rerun_entry(&self, function: usize) -> (usize, u8) {
+        (
+            self.rerun_entry.replace(function),
+            self.rerun_known.replace(0),
+        )
+    }
+
+    pub(crate) fn leave_rerun_entry(&self, (function, known): (usize, u8)) {
+        self.rerun_entry.set(function);
+        self.rerun_known.set(known);
+    }
+
+    /// Whether the interpreter may run the call machine code is in again from its start: it
+    /// was entered from the interpreter, and nothing it can reach would be seen to happen
+    /// twice (`seen_twice`; output already written is not written again).
+    #[cold]
+    #[inline(never)]
+    fn may_run_again(&self) -> bool {
+        match self.rerun_known.get() {
+            1 => return true,
+            2 => return false,
+            _ => {}
+        }
+        let entry = self.rerun_entry.get();
+        let may = entry != usize::MAX
+            && self.runtime_context.as_ref().is_some_and(|context| {
+                !guion_model::reaches_instruction(&context.artifact, &[entry], seen_twice)
+            });
+        self.rerun_known.set(if may { 1 } else { 2 });
+        may
+    }
+
+    /// After the charge for doubling a full list of `capacity` items was refused: where the
+    /// memory the process holds is measured and the list is large, the charge for an eighth
+    /// more items, or for as many as half the room left holds (`element` bytes each, as the
+    /// interpreter counts them), and that number of items when it was taken. `None` where the
+    /// list is small, no probe is registered, not a sixty-fourth more fits, or the charge is
+    /// refused too. It is the interpreter's `limit_list_growth`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn charge_reduced_growth(
+        &mut self,
+        capacity: usize,
+        element: usize,
+    ) -> Option<usize> {
+        if self.budget.is_null()
+            || capacity.saturating_mul(element) < guion_vm_core::LIST_GROWTH_CHECK_BYTES
+        {
+            return None;
+        }
+        // SAFETY: a non-null budget outlives the native invocation using this arena.
+        let room = unsafe { (*self.budget).live_room() }?;
+        let more = (capacity / 8).min(room / 2 / element.max(1));
+        if more == 0 || more < capacity / 64 {
+            return None;
+        }
+        if !self.charge(more.saturating_mul(element)) {
+            return None;
+        }
+        // The push goes on: the charge for doubling that was refused is forgotten.
+        // SAFETY: as above.
+        unsafe { (*self.budget).take_refused_bytes() };
+        Some(more)
+    }
+
     pub(crate) fn retained_entries(&self) -> usize {
         self.values
             .len()
@@ -1361,6 +1539,18 @@ impl NativeListArena {
     /// Whether a root of the given kind was made after `mark` (so this frame has to carry it
     /// over) rather than before it (so it belongs to a caller and stays as it is). `None` when the
     /// root is not something the arena can place, which stops the reclamation.
+    /// The record a typed safepoint root names, when it is one machine code holds as a block of
+    /// words (a record of scalars and lists of them): it is carried over as its value and stored
+    /// again as such a block.
+    fn typed_layout_record(&self, tag: i64) -> Option<usize> {
+        if tag < NATIVE_SAFEPOINT_TYPED_BASE {
+            return None;
+        }
+        let ty = interned_type(tag - NATIVE_SAFEPOINT_TYPED_BASE)?;
+        let records = &self.runtime_context.as_ref()?.artifact.records;
+        native_backend::layout_record_index(&ty, records)
+    }
+
     fn root_since(&self, tag: i64, handle: i64, mark: &ArenaMark) -> Option<bool> {
         // A constant belongs to the program.
         if tag >= 4
@@ -1385,7 +1575,25 @@ impl NativeListArena {
             | NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG => usize::try_from(handle)
                 .ok()
                 .and_then(|address| self.handle_lists.pushed_since(mark.handle_lists, address)),
+            NATIVE_SAFEPOINT_SCALAR_RECORD_TAG => {
+                if let Some(index) = self.native_record_indices.get(&handle) {
+                    return Some(*index >= mark.native_records);
+                }
+                if let Some(index) = self.record_block_of(handle) {
+                    return Some(index >= mark.record_blocks);
+                }
+                // Any other record of scalars is not the arena's: a constant, one the
+                // interpreter handed over for the call, or one machine code keeps in its frame.
+                Some(false)
+            }
             rows if is_kept_rows(rows) => self.root_since(4, handle, mark),
+            // A record that holds lists and is not the arena's (see above) may still name
+            // lists made after the mark, so it is carried over as its value.
+            typed if self.typed_layout_record(typed).is_some() => Some(
+                self.native_record_indices
+                    .get(&handle)
+                    .is_none_or(|index| *index >= mark.native_records),
+            ),
             typed if typed >= NATIVE_SAFEPOINT_TYPED_BASE => self.root_since(4, handle, mark),
             4 => {
                 if native_backend::native_fn_immediate_index(handle).is_some()
@@ -1601,6 +1809,16 @@ impl NativeListArena {
                 })
                 .unwrap_or(0),
             );
+            if *carry && root[1] == NATIVE_SAFEPOINT_SCALAR_RECORD_TAG {
+                live.push(None);
+                match self.copy_record_block(&[root[2]]) {
+                    Some(block) => blocks.push(Some(block)),
+                    None => {
+                        return false;
+                    }
+                }
+                continue;
+            }
             if *carry && root[1] == NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG {
                 live.push(None);
                 let block = self.handle_list(root[2]).and_then(|list| {
@@ -1635,8 +1853,11 @@ impl NativeListArena {
                 }
             }
             if *carry && root[1] >= NATIVE_SAFEPOINT_TYPED_BASE {
-                let value = interned_type(root[1] - NATIVE_SAFEPOINT_TYPED_BASE)
-                    .and_then(|ty| self.materialize_native_typed(root[2], &ty));
+                let value = match self.typed_layout_record(root[1]) {
+                    Some(index) => self.materialize_native_record_pointer(root[2], index),
+                    None => interned_type(root[1] - NATIVE_SAFEPOINT_TYPED_BASE)
+                        .and_then(|ty| self.materialize_native_typed(root[2], &ty)),
+                };
                 match value {
                     Some(value) => live.push(Some(value)),
                     None => {
@@ -1681,6 +1902,34 @@ impl NativeListArena {
             .zip(shared)
             .zip(owned_arrays)
         {
+            if root[1] == NATIVE_SAFEPOINT_SCALAR_RECORD_TAG {
+                let Some(block) = block else { continue };
+                let before = root[2];
+                if let Some((_, after)) = renamed.iter().find(|(old, _)| *old == before) {
+                    root[2] = *after;
+                    continue;
+                }
+                match self
+                    .register_record_block(block)
+                    .and_then(|pointers| pointers.first().copied())
+                {
+                    Some(pointer) => {
+                        root[2] = pointer;
+                        renamed.push((before, pointer));
+                        continue;
+                    }
+                    None => {
+                        self.host_error.get_or_insert_with(|| {
+                            RuntimeError::new(
+                                "R_ALLOCATION_LIMIT",
+                                "native arena could not retain a live value",
+                                Span::default(),
+                            )
+                        });
+                        return true;
+                    }
+                }
+            }
             if root[1] == NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG {
                 let Some(block) = block else { continue };
                 let before = root[2];
@@ -1748,6 +1997,13 @@ impl NativeListArena {
                 }
             } else if is_kept_rows(root[1]) {
                 self.store_value(value)
+            } else if let Some(index) = self.typed_layout_record(root[1]) {
+                match value {
+                    Value::Record(name, fields) => {
+                        self.store_native_record_value(index, name.to_string(), fields)
+                    }
+                    _ => None,
+                }
             } else if root[1] >= NATIVE_SAFEPOINT_TYPED_BASE {
                 self.encode_native_value(value)
             } else if root[1] == 4 && is_array_list(&value) {
@@ -1781,6 +2037,19 @@ impl NativeListArena {
                 }
             }
         }
+        // A lent map made after the mark has a new handle, or is gone and lent no longer.
+        self.lent.retain_mut(|handle| {
+            if usize::try_from(*handle).is_ok_and(|handle| handle <= mark.values) {
+                return true;
+            }
+            match renamed.iter().find(|(old, _)| old == handle) {
+                Some((_, after)) => {
+                    *handle = *after;
+                    true
+                }
+                None => false,
+            }
+        });
         self.reclamations = self.reclamations.saturating_add(1);
         SAFEPOINT_RECLAMATIONS.with(|count| count.set(count.get().saturating_add(1)));
         true
@@ -1819,7 +2088,6 @@ impl NativeListArena {
                 guion_vm_core::allocation_limit_error(unsafe { &*self.budget }, bytes, span)
             });
             // Raised here, so the machine-code callers above are in its trace.
-            self.host_error_adds_native_trace = true;
             false
         }
     }
@@ -2036,7 +2304,6 @@ impl NativeListArena {
                 let (code, message) =
                     guion_vm_core::array::native_kernels::element_error(function, false, index);
                 self.host_error = Some(RuntimeError::new(code, message, span));
-                self.host_error_adds_native_trace = true;
             }
             _ => self.record_bridge_panic(site >> 32, site & 0xFFFF_FFFF),
         }
@@ -2789,27 +3056,62 @@ impl NativeListArena {
         if descriptor_value.kind == NATIVE_TAGGED_OPTION_NONE {
             return Some(0);
         }
-        let payload_bytes = match self
-            .decode_bridge_value(descriptor_value.payload, descriptor_value.payload_tag)
-        {
-            Some(payload) => cloned_value_allocation(&payload),
-            // A list machine code made is shared by a clone, as the interpreter's is: it
-            // allocates nothing.
-            None if descriptor_value.payload_tag == 4
-                && (self.int_list(descriptor_value.payload).is_some()
-                    || self.float_list(descriptor_value.payload).is_some()
-                    || self.handle_list(descriptor_value.payload).is_some()) =>
-            {
-                0
-            }
-            None => return None,
-        };
+        let payload_bytes =
+            self.clone_charge_of(descriptor_value.payload, descriptor_value.payload_tag)?;
         let bytes = size_of::<Value>().saturating_add(payload_bytes);
         let charge = u64::try_from(bytes).unwrap_or(u64::MAX);
         // The generated code has no Rust reference to this descriptor while the
         // callback runs; update only its cached quota field.
         unsafe { std::ptr::addr_of_mut!((*descriptor).clone_charge_bytes).write(charge) };
         Some(bytes)
+    }
+
+    /// What the interpreter charges to clone the value `value` with the tag `tag` stands for,
+    /// read where it lies: building the value to measure it would cost more than the loop
+    /// turn that asks.
+    fn clone_charge_of(&mut self, value: i64, tag: i64) -> Option<usize> {
+        if matches!(tag, 1..=3) {
+            return Some(0);
+        }
+        if tag == 4 {
+            if let Some(constant) = self
+                .constant_value(value)
+                .or_else(|| self.constant_origin(value))
+            {
+                return Some(cloned_value_allocation(constant));
+            }
+            if let Some((_, record)) = self.native_record(value) {
+                return self.record_clone_charge(record);
+            }
+            // A list machine code made is shared by a clone, as the interpreter's is: it
+            // allocates nothing.
+            if self.int_list(value).is_some()
+                || self.float_list(value).is_some()
+                || self.handle_list(value).is_some()
+            {
+                return Some(0);
+            }
+            if self.tagged_value(value).is_some() {
+                return self.tagged_clone_charge_bytes(value);
+            }
+            return self.value(value).map(cloned_value_allocation);
+        }
+        if let Some(record) = native_backend::native_record_bridge_index(tag) {
+            return self.record_clone_charge(record);
+        }
+        self.decode_bridge_value(value, tag)
+            .map(|value| cloned_value_allocation(&value))
+    }
+
+    /// A record clone allocates its name, as `cloned_value_allocation` counts it.
+    fn record_clone_charge(&self, record: usize) -> Option<usize> {
+        let definition = self
+            .runtime_context
+            .as_ref()?
+            .artifact
+            .records
+            .get(record)?;
+        Some(size_of::<String>().saturating_add(definition.name.len()))
     }
 
     pub(crate) fn native_value_handle_exists(&self, handle: i64) -> bool {
@@ -2869,9 +3171,19 @@ impl NativeListArena {
                     }
                 }
             }),
-            Type::Int | Type::Bool | Type::Float64 | Type::Text => {
-                self.store_native_list(&value, &item, false)
-            }
+            Type::Int | Type::Bool | Type::Float64 => self.store_native_list(&value, &item, false),
+            // A list of texts is stored as one the arena made: this one is held by what it
+            // was read out of.
+            Type::Text => self
+                .store_native_list(&value, &item, false)
+                .inspect(|list| {
+                    if self.handle_list(*list).is_some() {
+                        // SAFETY: the list was just stored, and is one of handles.
+                        unsafe {
+                            (*(*list as usize as *mut NativeHandleList)).owned = false;
+                        }
+                    }
+                }),
             _ => None,
         }?;
         self.adopted_lists.try_reserve(1).ok()?;
@@ -3251,6 +3563,10 @@ impl NativeListArena {
         if items.len() > self.max_collection_items {
             return None;
         }
+        // A list the memory limit has no room to hold a second time stays the interpreter's.
+        if !self.second_form_fits(items.len().saturating_mul(size_of::<i64>())) {
+            return None;
+        }
         match item {
             Type::Float64 => {
                 // The slots the interpreter's list has, and whether it holds boxed values: the
@@ -3334,7 +3650,13 @@ impl NativeListArena {
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()?;
-                self.store_native_text_list_charged(texts, false)
+                // The list keeps the room the interpreter's has: a push to it, or to a copy
+                // of it, is charged by that room.
+                let capacity = match list {
+                    Value::List(items) => items.capacity(),
+                    _ => items.len(),
+                };
+                self.store_native_text_list_sized(texts, false, capacity)
             }
             Type::Record(_) | Type::Result(_, _) => {
                 let mut encoded = Vec::new();
@@ -3788,6 +4110,18 @@ impl NativeListArena {
         let Value::List(rows) = value else {
             return None;
         };
+        // As `store_native_list`, for the rows together.
+        let words = rows
+            .iter()
+            .map(|row| match row {
+                Value::List(items) => items.len(),
+                Value::Float64List(items) => items.len(),
+                _ => 0,
+            })
+            .fold(rows.len(), usize::saturating_add);
+        if !self.second_form_fits(words.saturating_mul(size_of::<i64>())) {
+            return None;
+        }
         let mut encoded = Vec::new();
         encoded
             .try_reserve_exact(rows.capacity().max(rows.len()))
@@ -3830,6 +4164,10 @@ impl NativeListArena {
         if items.len() > self.max_collection_items {
             return None;
         }
+        // As `store_native_list`: the list's handles and a word or more for each record.
+        if !self.second_form_fits(items.len().saturating_mul(2 * size_of::<i64>())) {
+            return None;
+        }
         let mut encoded = Vec::new();
         encoded
             .try_reserve_exact(items.capacity().max(items.len()))
@@ -3866,7 +4204,7 @@ impl NativeListArena {
             .ok()
     }
 
-    /// The native list of records or results a record field holds, made once per list for as
+    /// The native list of records, results or text a record field holds, made once per list for as
     /// long as the arena keeps it: the interpreter shares the list on every read, so machine
     /// code reads one list too instead of making it again, item by item, on every read. The
     /// list is not owned (the record holds it), so an update copies it, charged from the
@@ -3896,9 +4234,13 @@ impl NativeListArena {
             return None;
         }
         let before = self.retained_entries();
-        let handle = match self.shared_scalar_record_list(items, item) {
-            Some(handle) => handle,
-            None => self.shared_field_list_items(items, item)?,
+        let handle = if *item == Type::Text {
+            self.store_native_list(&Value::List(Shared::clone(items)), item, true)?
+        } else {
+            match self.shared_scalar_record_list(items, item) {
+                Some(handle) => handle,
+                None => self.shared_field_list_items(items, item)?,
+            }
         };
         // SAFETY: the handle names the descriptor just stored.
         unsafe {
@@ -4028,6 +4370,9 @@ impl NativeListArena {
         }
         let outer = self.handle_list(handle)?;
         let encoded = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
+        if !self.rows_fit(encoded) {
+            return None;
+        }
         let mut rows = Vec::with_capacity(encoded.len());
         for row_handle in encoded {
             rows.push(match row {
@@ -4128,6 +4473,9 @@ impl NativeListArena {
                     .map_or(encoded.len(), Vec::capacity)
                     .max(encoded.len())
             };
+            if !self.handover_fits(capacity.saturating_mul(size_of::<Value>())) {
+                return None;
+            }
             let mut values = Vec::with_capacity(capacity);
             for value in encoded {
                 values.push(self.materialize_native_value(*value)?);
@@ -4253,7 +4601,16 @@ impl NativeListArena {
                 } else {
                     self.float_storage.get(list.storage_id)?.capacity()
                 };
-                if self.boxed_float_lists.contains(&(handle as usize)) {
+                let boxed = self.boxed_float_lists.contains(&(handle as usize));
+                let each = if boxed {
+                    size_of::<Value>()
+                } else {
+                    size_of::<Float64>()
+                };
+                if !self.handover_fits(capacity.max(words.len()).saturating_mul(each)) {
+                    return None;
+                }
+                if boxed {
                     let mut values = Vec::with_capacity(capacity.max(words.len()));
                     for bits in words {
                         values.push(Value::Float64(Float64::new(f64::from_bits(*bits))?));
@@ -4275,6 +4632,10 @@ impl NativeListArena {
                 } else {
                     self.int_storage.get(list.storage_id)?.capacity()
                 };
+                if !self.handover_fits(capacity.max(words.len()).saturating_mul(size_of::<Value>()))
+                {
+                    return None;
+                }
                 let mut values = Vec::with_capacity(capacity.max(words.len()));
                 for word in words {
                     values.push(if *item == guion_model::Type::Bool {
@@ -4294,6 +4655,15 @@ impl NativeListArena {
                 } else {
                     self.handle_storage.get(list.storage_id)?.capacity()
                 };
+                // The list's own slots, and what each item takes beside its slot.
+                if !self.handover_fits(
+                    capacity
+                        .max(encoded.len())
+                        .saturating_mul(size_of::<Value>())
+                        .saturating_add(encoded.len().saturating_mul(self.item_form_bytes(item))),
+                ) {
+                    return None;
+                }
                 let mut values = Vec::with_capacity(capacity.max(encoded.len()));
                 for value in encoded {
                     values.push(self.materialize_native_value(*value)?);
@@ -4302,6 +4672,177 @@ impl NativeListArena {
             }
             _ => None,
         }
+    }
+
+    /// `list_result_value` for the list a call from the interpreter returned, which the arena
+    /// has no more use for. A large list of `Float64` hands over the buffer it was built in.
+    /// Any other large list that the memory limit has no room to hold twice is made in the
+    /// buffer it was built in (`hand_over_words`), and one the limit has no room for at all is
+    /// refused before anything is made (`handover_fits`).
+    pub(crate) fn take_list_result(
+        &mut self,
+        handle: i64,
+        item: &guion_model::Type,
+    ) -> Option<Value> {
+        use guion_model::Type;
+        const CHECKED: usize = guion_vm_core::LIST_GROWTH_CHECK_BYTES;
+        if self.constant_origin(handle).is_some() {
+            return self.list_result_value(handle, item);
+        }
+        match item {
+            Type::Float64 if !self.boxed_float_lists.contains(&(handle as usize)) => {
+                let list = self.float_list(handle)?;
+                let (data, len, storage_id) = (list.data, list.len, list.storage_id);
+                if list.inline_storage
+                    || len.saturating_mul(size_of::<Float64>()) < CHECKED
+                    || !self.float_storage.get(storage_id).is_some_and(|storage| {
+                        storage.as_ptr().cast::<u64>() == data.cast_const()
+                            && len <= storage.capacity()
+                    })
+                {
+                    return self.list_result_value(handle, item);
+                }
+                // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                let words = unsafe { std::slice::from_raw_parts(data, len) };
+                if words.iter().any(|bits| !f64::from_bits(*bits).is_finite()) {
+                    return None;
+                }
+                let mut values = std::mem::take(self.float_storage.get_mut(storage_id)?);
+                // SAFETY: the buffer is the descriptor's, which holds `len` items machine code
+                // wrote, each a finite number's bits.
+                unsafe { values.set_len(len) };
+                // SAFETY: the handle was found to be a descriptor of this arena.
+                let list = unsafe { &mut *(handle as usize as *mut NativeFloatList) };
+                list.len = 0;
+                list.inline_storage = true;
+                list.storage_id = usize::MAX;
+                list.data = list.inline.as_mut_ptr().cast();
+                Some(Value::Float64List(Shared::new(values)))
+            }
+            Type::Int | Type::Bool => {
+                let list = self.int_list(handle)?;
+                let (data, len, storage_id) = (list.data, list.len, list.storage_id);
+                let held = match self.int_storage.get(storage_id) {
+                    Some(storage)
+                        if !list.inline_storage
+                            && len.saturating_mul(size_of::<Value>()) >= CHECKED
+                            && storage.as_ptr() == data.cast_const()
+                            && len <= storage.capacity() =>
+                    {
+                        storage.capacity()
+                    }
+                    _ => return self.list_result_value(handle, item),
+                };
+                // With room for both forms the list is made beside the buffer, which costs
+                // less than moving the buffer's pages.
+                if self.second_form_fits(held.saturating_mul(size_of::<Value>())) {
+                    return self.list_result_value(handle, item);
+                }
+                let capacity = self.handover_capacity(held, len, 0)?;
+                let mut words = std::mem::take(self.int_storage.get_mut(storage_id)?);
+                // SAFETY: the buffer is the descriptor's, which holds `len` items machine code
+                // wrote.
+                unsafe { words.set_len(len) };
+                // SAFETY: the handle was found to be a descriptor of this arena.
+                let list = unsafe { &mut *(handle as usize as *mut NativeIntList) };
+                list.len = 0;
+                list.inline_storage = true;
+                list.storage_id = usize::MAX;
+                list.data = list.inline.as_mut_ptr();
+                let boolean = *item == Type::Bool;
+                let values = hand_over_words(words, capacity, |word| {
+                    Some(if boolean {
+                        Value::Bool(word != 0)
+                    } else {
+                        Value::Int(BigInt::from_i64(word))
+                    })
+                })?;
+                Some(Value::List(Shared::new(values)))
+            }
+            Type::Text | Type::Record(_) => {
+                let list = self.handle_list(handle)?;
+                let (data, len, storage_id) = (list.data, list.len, list.storage_id);
+                let held = match self.handle_storage.get(storage_id) {
+                    Some(storage)
+                        if !list.inline_storage
+                            && len.saturating_mul(size_of::<Value>()) >= CHECKED
+                            && storage.as_ptr() == data.cast_const()
+                            && len <= storage.capacity() =>
+                    {
+                        storage.capacity()
+                    }
+                    _ => return self.list_result_value(handle, item),
+                };
+                let each = self.item_form_bytes(item);
+                // As for a list of `Int`.
+                if self.second_form_fits(
+                    held.saturating_mul(size_of::<Value>())
+                        .saturating_add(len.saturating_mul(each)),
+                ) {
+                    return self.list_result_value(handle, item);
+                }
+                let capacity = self.handover_capacity(held, len, each)?;
+                let mut words = std::mem::take(self.handle_storage.get_mut(storage_id)?);
+                // SAFETY: as for a list of `Int`.
+                unsafe { words.set_len(len) };
+                // SAFETY: the handle was found to be a descriptor of this arena.
+                let list = unsafe { &mut *(handle as usize as *mut NativeHandleList) };
+                list.len = 0;
+                list.inline_storage = true;
+                list.storage_id = usize::MAX;
+                list.data = list.inline.as_mut_ptr();
+                let values =
+                    hand_over_words(words, capacity, |word| self.materialize_native_value(word))?;
+                Some(Value::List(Shared::new(values)))
+            }
+            _ => self.list_result_value(handle, item),
+        }
+    }
+
+    /// The slots the interpreter's list is given when the buffer of `held` slots that holds
+    /// its `len` items is handed over: as many as the buffer has, or `len` where the memory
+    /// limit has no room for the spare ones, or `None` where it has no room for the list
+    /// (`handover_fits`). `each` is what an item takes beyond its slot.
+    fn handover_capacity(&self, held: usize, len: usize, each: usize) -> Option<usize> {
+        // What the interpreter's list takes beyond what the buffer gives back.
+        let more = |capacity: usize| {
+            capacity
+                .saturating_mul(size_of::<Value>())
+                .saturating_add(len.saturating_mul(each))
+                .saturating_sub(held.saturating_mul(size_of::<i64>()))
+        };
+        if self.second_form_fits(more(held)) {
+            Some(held)
+        } else if self.handover_fits(more(len)) {
+            Some(len)
+        } else {
+            None
+        }
+    }
+
+    /// What an item of a list takes in the interpreter beyond its slot in the list: a record's
+    /// name and fields. An estimate, for `handover_fits`.
+    fn item_form_bytes(&self, item: &guion_model::Type) -> usize {
+        let guion_model::Type::Record(name) = item else {
+            return 0;
+        };
+        self.runtime_context
+            .as_ref()
+            .and_then(|context| {
+                context
+                    .artifact
+                    .records
+                    .iter()
+                    .find(|record| record.name == *name)
+            })
+            .map_or(0, |record| {
+                record
+                    .fields
+                    .len()
+                    .saturating_mul(size_of::<Value>())
+                    .saturating_add(2 * size_of::<String>())
+                    .saturating_add(name.len())
+            })
     }
 
     pub(crate) fn decode_continuation_value(&self, raw: i64, tag: i64) -> Option<Value> {
@@ -4380,6 +4921,9 @@ impl NativeListArena {
         }
         if let Some(list) = self.int_list(handle) {
             let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+            if !self.handover_fits(items.len().saturating_mul(size_of::<Value>())) {
+                return None;
+            }
             let values = items
                 .iter()
                 .map(|item| Value::Int(BigInt::from_i64(*item)))
@@ -4388,6 +4932,9 @@ impl NativeListArena {
         }
         if let Some(list) = self.float_list(handle) {
             let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+            if !self.handover_fits(items.len().saturating_mul(size_of::<Float64>())) {
+                return None;
+            }
             let values = items
                 .iter()
                 .map(|bits| Float64::new(f64::from_bits(*bits)))
@@ -4463,6 +5010,7 @@ impl NativeListArena {
                 match self.bridge_handle_argument(arguments, tags, 0)? {
                     Value::Text(text) => i64::try_from(text.char_count()).ok(),
                     Value::Map(map) => i64::try_from(map.len()).ok(),
+                    Value::Bytes(bytes) => i64::try_from(bytes.len()).ok(),
                     _ => None,
                 }
             }
@@ -4537,6 +5085,9 @@ impl NativeListArena {
                         span,
                     );
                 }
+                // Room for the value first, so a store that cannot happen is never charged.
+                self.values.try_reserve(1).ok()?;
+                let budget = self.budget;
                 let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
                     return None;
                 };
@@ -4547,13 +5098,35 @@ impl NativeListArena {
                 if text_bytes > runtime.limits.max_text_bytes {
                     return None;
                 }
-                // The interpreter's concatenation: one allocation of exactly the two lengths.
-                let text = SharedText::concat(left, right, 0, false);
-                // Room for the value first, so a store that cannot happen is never charged.
-                self.values.try_reserve(1).ok()?;
-                if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
+                // `return a + b` lets the function's names for `a` go first, so the interpreter
+                // extends a growable text that nothing else holds and charges only `b`; who
+                // else holds it cannot be told here, so the interpreter makes that one. What it
+                // makes where it cannot extend is growable.
+                let returned = runtime
+                    .artifact
+                    .functions
+                    .get(usize::try_from(request.function_index).ok()?)?
+                    .code
+                    .get(usize::try_from(request.instruction_index).ok()? + 1)
+                    .is_some_and(|next| matches!(next.op, Op::Return));
+                if returned && left.appends_in_place() {
                     return None;
                 }
+                // The charge before the text is made, so a text that does not fit is refused
+                // while only its operands exist. It is `charge`, taken while the operands are
+                // still read.
+                let charged = size_of::<String>().saturating_add(text_bytes);
+                // SAFETY: a non-null budget outlives the native invocation using this arena.
+                if budget.is_null() || !unsafe { (*budget).allocate(charged) } {
+                    return None;
+                }
+                // The interpreter's concatenation: one allocation of exactly the two lengths.
+                let text = if returned {
+                    SharedText::concat(left, right, guion_vm_core::TEXT_APPEND_MIN_CAPACITY, true)
+                } else {
+                    SharedText::concat(left, right, 0, false)
+                };
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
                 // An operand made just before for this concatenation alone (the digits of an
                 // f-text hole, an earlier piece of the same chain) is dead now. The interpreter
                 // frees it here; so does machine code, when it is the arena's last entry, so a
@@ -4827,10 +5400,15 @@ impl NativeListArena {
             if !self.charge_or_error(piece.len(), span) {
                 return None;
             }
+            let budget = self.budget;
             let Some(Value::Text(text)) = self.values.get_mut(own) else {
                 return None;
             };
-            if !SharedText::try_append(text, &piece) {
+            // Where the text has the room, nothing grows; near the limit it grows by less
+            // than doubling.
+            if !SharedText::try_append_fitting(text, &piece)
+                && !Self::append_text_sparing(text, &piece, budget)
+            {
                 return None;
             }
             drop(piece);
@@ -4839,6 +5417,11 @@ impl NativeListArena {
             }
             return Some(left);
         }
+        // Charged before it is made, as the interpreter charges it.
+        self.values.try_reserve(1).ok()?;
+        if !self.charge(size_of::<String>().saturating_add(total)) {
+            return None;
+        }
         let text = match self.bridge_handle_argument(arguments, tags, 0)? {
             Value::Text(text) => {
                 SharedText::concat(text, &piece, guion_vm_core::TEXT_APPEND_MIN_CAPACITY, true)
@@ -4846,10 +5429,6 @@ impl NativeListArena {
             _ => return None,
         };
         drop(piece);
-        self.values.try_reserve(1).ok()?;
-        if !self.charge(size_of::<String>().saturating_add(text.len())) {
-            return None;
-        }
         if temporaries & 2 != 0 {
             self.pop_last_value(right);
         }
@@ -4860,6 +5439,20 @@ impl NativeListArena {
             }
             None => self.store_value(Value::Text(text)),
         }
+    }
+
+    /// Appends to a text that must grow for it, by what the memory held leaves to spare.
+    #[inline(never)]
+    fn append_text_sparing(text: &mut SharedText, piece: &str, budget: *const Budget) -> bool {
+        let spare = || {
+            if budget.is_null() {
+                usize::MAX
+            } else {
+                // SAFETY: a non-null budget outlives the native invocation using this arena.
+                unsafe { (*budget).growth_spare() }
+            }
+        };
+        SharedText::try_append_sparing(text, piece, &spare)
     }
 
     /// Drops the value `handle` names when it is the arena's last entry: a temporary that the
@@ -4983,7 +5576,6 @@ impl NativeListArena {
                     guion_vm_core::array::set_local(&mut array, &index, &value)
                 {
                     self.host_error = Some(RuntimeError::new(code, message, instruction.span));
-                    self.host_error_adds_native_trace = true;
                     return None;
                 }
                 let stored = self.encode_bridge_value(array, 4);
@@ -5098,7 +5690,6 @@ impl NativeListArena {
                         self.charged_bytes = self.charged_bytes.saturating_add(charged);
                         let message = limit_message.unwrap_or_else(|| message.clone());
                         self.host_error = Some(RuntimeError::new(*code, message, span));
-                        self.host_error_adds_native_trace = true;
                         return None;
                     }
                     // Any other error (an index outside the array) leaves machine code, and the
@@ -5116,7 +5707,6 @@ impl NativeListArena {
                         if taken {
                             self.charged_bytes = self.charged_bytes.saturating_add(charged);
                             self.host_error = Some(error);
-                            self.host_error_adds_native_trace = true;
                         } else {
                             budget.refund_allocation(charged);
                         }
@@ -5282,6 +5872,13 @@ impl NativeListArena {
                         return result;
                     }
                 }
+                if function == guion_model::ListFunction::Concat {
+                    if let Some(result) =
+                        self.concat_record_lists(arguments, argument_tags, runtime, result_tag)
+                    {
+                        return result;
+                    }
+                }
                 // The element kind of the result is the kind of the first list operand, found
                 // from the descriptor that handle points at; `list_range` makes `Int`s.
                 let mut kind = guion_model::Type::Int;
@@ -5352,7 +5949,7 @@ impl NativeListArena {
                 else {
                     return None;
                 };
-                let value = map.get(key.as_ref())?.clone();
+                let value = map.get_text(key)?.clone();
                 if !self.charge(cloned_value_allocation(&value)) {
                     return None;
                 }
@@ -5444,7 +6041,7 @@ impl NativeListArena {
                 {
                     if let Some(existing) = place
                         .and_then(|place| self.sole_map_mut(place))
-                        .and_then(|map| map.get_mut(&key))
+                        .and_then(|map| map.get_text_mut(&key))
                     {
                         *existing = value;
                         return Some(map_handle);
@@ -5456,7 +6053,7 @@ impl NativeListArena {
                     else {
                         return None;
                     };
-                    let contains_key = map.contains_key(&key);
+                    let contains_key = map.contains_text(&key);
                     let clone_allocation = if sole {
                         if contains_key {
                             0
@@ -5498,7 +6095,7 @@ impl NativeListArena {
                     return None;
                 };
                 let mut updated = map.as_ref().clone();
-                if let Some(existing) = updated.get_mut(&key) {
+                if let Some(existing) = updated.get_text_mut(&key) {
                     *existing = value;
                 } else {
                     updated.insert(key, value);
@@ -5556,7 +6153,7 @@ impl NativeListArena {
                         );
                     (
                         fields.len(),
-                        fields.contains_key(&key),
+                        fields.contains_key(key.as_str()),
                         copied_bytes,
                         shared,
                     )
@@ -5575,7 +6172,7 @@ impl NativeListArena {
                     };
                     Shared::make_mut(object)
                         .as_object_mut()?
-                        .insert(key.clone(), value);
+                        .insert(guion_model::SharedText::from(key.as_str()), value);
                     object_handle
                 } else {
                     let Value::Json(mut object) = self
@@ -5586,7 +6183,7 @@ impl NativeListArena {
                     };
                     Shared::make_mut(&mut object)
                         .as_object_mut()?
-                        .insert(key.clone(), value);
+                        .insert(guion_model::SharedText::from(key.as_str()), value);
                     self.store_value(Value::Json(object))?
                 };
 
@@ -5727,7 +6324,7 @@ impl NativeListArena {
                 else {
                     return None;
                 };
-                return Some(i64::from(map.contains_key(key.as_ref())));
+                return Some(i64::from(map.contains_text(key)));
             }
             Op::JsonText => {
                 if arguments.len() != 1 || argument_tags != [4] || result_tag != 4 {
@@ -5770,34 +6367,9 @@ impl NativeListArena {
                 };
                 return self.store_value(value);
             }
-            Op::Add => {
-                if arguments.len() != 2 || argument_tags != [4, 4] || result_tag != 4 {
-                    return None;
-                }
-                let Value::Text(left) = self.bridge_handle_argument(arguments, argument_tags, 0)?
-                else {
-                    return None;
-                };
-                let left = left.clone();
-                let Value::Text(right) =
-                    self.bridge_handle_argument(arguments, argument_tags, 1)?
-                else {
-                    return None;
-                };
-                let right = right.clone();
-                let text_bytes = left.len().saturating_add(right.len());
-                if text_bytes > runtime.limits.max_text_bytes {
-                    return None;
-                }
-                let allocation = size_of::<String>().saturating_add(text_bytes);
-                if !self.charge(allocation) {
-                    return None;
-                }
-                let mut text = String::with_capacity(text_bytes);
-                text.push_str(&left);
-                text.push_str(&right);
-                return self.store_value(Value::Text(text.into()));
-            }
+            // Text concatenation is made by `execute_hot_text_operation` alone, and one it
+            // declines is the interpreter's.
+            Op::Add => return None,
             Op::Equal | Op::NotEqual => {
                 if arguments.len() != 2 || argument_tags[0] != argument_tags[1] || result_tag != 3 {
                     return None;
@@ -5966,11 +6538,11 @@ impl NativeListArena {
                 if arguments.len() != 1 || argument_tags != [4] || result_tag != 1 {
                     return None;
                 }
-                let Value::Text(text) = self.bridge_handle_argument(arguments, argument_tags, 0)?
-                else {
-                    return None;
+                return match self.bridge_handle_argument(arguments, argument_tags, 0)? {
+                    Value::Text(text) => i64::try_from(text.char_count()).ok(),
+                    Value::Bytes(bytes) => i64::try_from(bytes.len()).ok(),
+                    _ => None,
                 };
-                return i64::try_from(text.char_count()).ok();
             }
             Op::TextFind => {
                 if arguments.len() != 3 || argument_tags != [4, 4, 1] || result_tag != 1 {
@@ -6240,7 +6812,7 @@ impl NativeListArena {
                     Ok(handle) => {
                         instance.finish_effect(effect, EffectOutcome::Returned);
                         let (owner, id) = handle.parts();
-                        Value::ResultOk(Box::new(Value::NativeResource(Box::new(
+                        Value::ResultOk(Box::new(Value::NativeResource(Shared::new(
                             NativeResourceValue::new("FileReader", owner, id),
                         ))))
                     }
@@ -6409,7 +6981,8 @@ impl NativeListArena {
                 }
                 return self.store_value(Value::Text(text.into()));
             }
-            Op::Frames(function) => {
+            // `XmlRows` reads a document of the instance: it goes to the host with the XML operations.
+            Op::Frames(function) if *function != guion_model::FramesFunction::XmlRows => {
                 let function = *function;
                 if !native_backend::native_frames_function(function)
                     || arguments.len() != function.arity()
@@ -6455,8 +7028,10 @@ impl NativeListArena {
                                 _ => return None,
                             }
                         }
-                        // Integers, lists and arrays cross as the machine-code tier holds them.
+                        // Scalars, lists and arrays cross as the machine-code tier holds them.
                         guion_model::Type::Int
+                        | guion_model::Type::Float64
+                        | guion_model::Type::Bool
                         | guion_model::Type::List(_)
                         | guion_model::Type::Array(_) => {
                             self.decode_bridge_value(arguments[slot], argument_tags[slot])?
@@ -6467,12 +7042,17 @@ impl NativeListArena {
                 }
                 // The charge is taken straight from the budget, as the interpreter does, and
                 // counted so a replay in the interpreter can give it back.
+                // The ceiling on what a part may unpack to, as the interpreter gives it.
+                let instance = unsafe { &*runtime.instance };
+                let ceiling = runtime
+                    .budget
+                    .decompress_ceiling(instance.policy.decompress_limit_bytes as u64);
                 let tally = runtime.budget.begin_tally();
                 let outcome = guion_vm_core::frames_host::run_frames(
                     function,
                     operands,
                     &runtime.limits,
-                    0,
+                    ceiling,
                     runtime.budget.as_ref(),
                     instruction.span,
                 );
@@ -6507,7 +7087,7 @@ impl NativeListArena {
                     if result_tag != 4 {
                         return None;
                     }
-                    if let (Type::Record(_) | Type::Result(_, _), Value::List(items)) =
+                    if let (Type::Record(_) | Type::Result(_, _) | Type::Text, Value::List(items)) =
                         (&**item, &field)
                     {
                         return self.shared_field_list(items, item);
@@ -6529,6 +7109,121 @@ impl NativeListArena {
                     return None;
                 }
                 Value::Record(definition.name.clone(), Shared::new(values))
+            }
+            Op::Frames(guion_model::FramesFunction::XmlRows)
+            | Op::Xml(_)
+            | Op::Charset(_)
+            | Op::JsonTryGetText
+            | Op::JsonTryGetInt
+            | Op::TextParseInt
+            | Op::TextParseFloat
+            | Op::Fs(_)
+            | Op::Codec(_)
+            | Op::BytesFromText
+            | Op::BytesJoin
+            | Op::BytesFromInts
+            | Op::Regex(_)
+            | Op::MapGetOption
+            | Op::JsonNull
+            | Op::FileErrorCode
+            | Op::FileErrorMessage
+            | Op::FileErrorLine
+            | Op::FileErrorColumn => {
+                if arguments.len() != native_backend::native_host_arity(&instruction.op)? {
+                    return None;
+                }
+                let mut stack = self.decode_bridge_arguments(arguments, argument_tags)?;
+                // An operation can move a reader or write to a document, so nothing may send
+                // the instruction back to the interpreter once it has run.
+                self.values.try_reserve(2).ok()?;
+                self.ensure_tagged_capacity_for(2)?;
+                let tally = runtime.budget.begin_tally();
+                let mut locals = Vec::new();
+                let budget = runtime.budget.as_ref();
+                let mut result = match &instruction.op {
+                    // These are the interpreter's own loop's, not its host's.
+                    Op::Codec(codec) => guion_vm_core::run_codec(
+                        *codec,
+                        std::mem::take(&mut stack),
+                        &runtime.limits,
+                        budget,
+                        instruction.span,
+                    )
+                    .map(|value| stack.push(value)),
+                    Op::BytesFromText => {
+                        guion_vm_core::run_bytes_from_text(stack.pop()?, budget, instruction.span)
+                            .map(|value| stack.push(value))
+                    }
+                    Op::Regex(regex) => guion_vm_core::run_regex(
+                        *regex,
+                        std::mem::take(&mut stack),
+                        budget,
+                        instruction.span,
+                    )
+                    .map(|value| stack.push(value)),
+                    Op::BytesFromInts => guion_vm_core::run_bytes_from_ints(
+                        stack.pop()?,
+                        &runtime.limits,
+                        budget,
+                        instruction.span,
+                    )
+                    .map(|value| stack.push(value)),
+                    Op::BytesJoin => guion_vm_core::run_bytes_join(
+                        stack.pop()?,
+                        &runtime.limits,
+                        budget,
+                        instruction.span,
+                    )
+                    .map(|value| stack.push(value)),
+                    // SAFETY: as for the other host operations below.
+                    _ => unsafe {
+                        VmHost::host_op(
+                            &mut *runtime.instance,
+                            HostOpContext {
+                                instruction,
+                                function,
+                                stack: &mut stack,
+                                locals: &mut locals,
+                                budget: &runtime.budget,
+                                depth: usize::try_from(depth).ok()?,
+                            },
+                        )
+                    },
+                };
+                self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                drop(tally);
+                if result.is_ok() && guion_vm_core::host_result_needs_limit_check(&instruction.op) {
+                    if let Some(error) = stack.last().and_then(|value| {
+                        guion_vm_core::value_limit_error(value, &runtime.limits, instruction.span)
+                    }) {
+                        result = Err(error);
+                    }
+                }
+                if let Err(error) = result {
+                    self.host_error = Some(error);
+                    return None;
+                }
+                if stack.len() != 1 {
+                    return None;
+                }
+                let value = stack.pop()?;
+                let stored = if matches!(value, Value::List(_)) {
+                    // Machine code reads a list as a descriptor.
+                    let result_type = native_backend::native_host_result(&instruction.op)?;
+                    let guion_model::Type::List(item) = result_type else {
+                        return None;
+                    };
+                    self.store_native_list_field(&value, &item)
+                } else {
+                    self.encode_bridge_value(value, result_tag)
+                };
+                if stored.is_none() {
+                    self.record_bridge_panic(
+                        i64::try_from(function_index).unwrap_or(0),
+                        i64::try_from(instruction_index).unwrap_or(0),
+                    );
+                }
+                return stored;
             }
             _ => {
                 let mut stack = self.decode_bridge_arguments(arguments, argument_tags)?;
@@ -6642,7 +7337,7 @@ impl NativeListArena {
                     .runtime_profile
                     .as_ref()
                     .map(|_| Instant::now());
-                let parsed = parse_unique_shared_json(source);
+                let parsed = parse_unique_measured_json(source, runtime.limits.max_integer_digits);
                 if let (Some(profile), Some(started)) =
                     (&runtime.budget.runtime_profile, parse_started)
                 {
@@ -6651,10 +7346,11 @@ impl NativeListArena {
                     );
                 }
                 match parsed {
-                    Ok(value) => {
+                    Ok((value, metrics)) => {
                         let tally = runtime.budget.begin_tally();
-                        let parsed = finish_shared_json(
+                        let parsed = finish_measured_json(
                             value,
+                            &metrics,
                             &runtime.limits,
                             runtime.budget.as_ref(),
                             span,
@@ -6803,13 +7499,14 @@ impl NativeListArena {
         // arena pressure cannot force a VM retry after consuming a line.
         self.values.try_reserve(1).ok()?;
         self.ensure_tagged_capacity_for(2)?;
-        let line = unsafe { runtime.instance.as_mut()? }
-            .readers
-            .next_line(handle);
+        let instance = unsafe { runtime.instance.as_mut()? };
+        let line = instance.readers.next_line(handle);
         let result = match line {
             Ok(Some(line)) => {
                 Value::ResultOk(Box::new(Value::OptionSome(Box::new(Value::Record(
-                    source_line_record_name(),
+                    instance
+                        .readers
+                        .line_record_name(&instance.artifact.records),
                     Shared::new(vec![
                         Value::Int(BigInt::from_usize(line.number)),
                         Value::Text(line.text),
@@ -7040,6 +7737,119 @@ impl NativeListArena {
         Some(stored)
     }
 
+    /// The words of a list of records (machine code's handle list as it is, the interpreter's
+    /// list stored as one), and whether its first item is a record (`None` for an empty list).
+    /// `None` when `list` is neither.
+    fn record_list_words(&mut self, list: i64) -> Option<(Vec<i64>, Option<bool>)> {
+        if self.value(list).is_none() {
+            let descriptor = self.handle_list(list)?;
+            // SAFETY: a descriptor's data holds `len` words while the arena lives.
+            let words =
+                unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) }.to_vec();
+            let first = words.first().map(|word| {
+                self.native_record(*word).is_some()
+                    || matches!(self.value(*word), Some(Value::Record(_, _)))
+            });
+            return Some((words, first));
+        }
+        let Some(Value::List(items)) = self.value(list) else {
+            return None;
+        };
+        let index = match items.first() {
+            None => return Some((Vec::new(), None)),
+            Some(Value::Record(name, _)) => self.record_lookup.as_ref()?.get(name)?.0,
+            Some(_) => return Some((Vec::new(), Some(false))),
+        };
+        let items = Value::List(items.clone());
+        let stored = self.store_native_record_list(&items, index)?;
+        let descriptor = self.handle_list(stored)?;
+        // SAFETY: as above.
+        let words = unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) }.to_vec();
+        Some((words, Some(true)))
+    }
+
+    /// `list_push(xs, v)` that hands back a list, on a list of records or `Bytes` a local of the
+    /// function still holds: the interpreter copies such a list, and so does this, into a new
+    /// list with the room the items take, charged as the interpreter charges its copy. `None`
+    /// where the interpreter must run the push (a limit, a list this cannot read).
+    pub(crate) fn push_copied_handle_list(&mut self, list: i64, value: i64) -> Option<i64> {
+        let mut words = if self.value(list).is_none() {
+            let descriptor = self.handle_list(list)?;
+            // SAFETY: a descriptor's data holds `len` words while the arena lives.
+            unsafe { std::slice::from_raw_parts(descriptor.data, descriptor.len) }.to_vec()
+        } else {
+            let Some(Value::List(items)) = self.value(list) else {
+                return None;
+            };
+            let items = items.clone();
+            let mut words = Vec::new();
+            words.try_reserve_exact(items.len()).ok()?;
+            for item in items.iter() {
+                words.push(self.encode_native_value(item.clone())?);
+            }
+            words
+        };
+        if words.len() >= self.max_collection_items {
+            return None;
+        }
+        let bytes = size_of::<Vec<Value>>().saturating_add(
+            words
+                .len()
+                .saturating_add(1)
+                .saturating_mul(size_of::<Value>()),
+        );
+        words.try_reserve_exact(1).ok()?;
+        if !self.charge(bytes) {
+            return None;
+        }
+        words.push(value);
+        let capacity = words.len();
+        self.store_owned_handle_words(words, capacity).ok()
+    }
+
+    /// `list_concat` of two lists of records, when the operands are such lists (`Some`; the
+    /// result is `None` where the interpreter must raise an error), `None` when they are not and
+    /// the general path runs. The new list shares the records, as the interpreter's does, and
+    /// the charge is the interpreter's: the new list.
+    fn concat_record_lists(
+        &mut self,
+        arguments: &[i64],
+        argument_tags: &[i64],
+        runtime: &NativeRuntimeContext,
+        result_tag: i64,
+    ) -> Option<Option<i64>> {
+        if argument_tags != [4, 4] || result_tag != 4 {
+            return None;
+        }
+        let (mut words, left) = self.record_list_words(arguments[0])?;
+        let (right_words, right) = self.record_list_words(arguments[1])?;
+        // Two empty lists say nothing of their items, and the general path makes an empty list.
+        if left == Some(false) || right == Some(false) || (left.is_none() && right.is_none()) {
+            return None;
+        }
+        let total = words.len().saturating_add(right_words.len());
+        if total > runtime.limits.max_collection_items {
+            return Some(None);
+        }
+        let bytes =
+            size_of::<Vec<Value>>().saturating_add(total.saturating_mul(size_of::<Value>()));
+        let tally = runtime.budget.begin_tally();
+        let charged = runtime.budget.allocate(bytes);
+        let counted = tally.charged();
+        drop(tally);
+        if !charged || words.try_reserve_exact(right_words.len()).is_err() {
+            runtime.budget.refund_allocation(counted);
+            return Some(None);
+        }
+        words.extend_from_slice(&right_words);
+        let Ok(stored) = self.store_owned_handle_words(words, total) else {
+            runtime.budget.refund_allocation(counted);
+            return Some(None);
+        };
+        self.charged_bytes = self.charged_bytes.saturating_add(counted);
+        Some(Some(stored))
+    }
+
     /// The value of a record or list of records `print` was handed (see `native_print_kind`).
     fn printed_record_value(&self, value: i64, kind: i64) -> Option<Value> {
         let (list, index) = if kind >= native_backend::NATIVE_PRINT_RECORD_LIST_BASE {
@@ -7082,6 +7892,12 @@ impl NativeListArena {
                 Some(Value::Text(text)) => text.to_string(),
                 _ => return false,
             },
+            native_backend::NATIVE_PRINT_MAP => {
+                match self.constant_value(value).or_else(|| self.value(value)) {
+                    Some(map @ Value::Map(_)) => map.to_string(),
+                    _ => return false,
+                }
+            }
             // A list of scalars or text, or a list of such lists, rendered the same way.
             kind if native_backend::native_print_list_type(kind).is_some() => {
                 let Some(printed) = native_backend::native_print_list_type(kind)
@@ -7201,4 +8017,97 @@ fn int_word_digits(value: i64, buffer: &mut [u8; 20]) -> &str {
     }
     // SAFETY: only ASCII digits and a sign were written.
     unsafe { std::str::from_utf8_unchecked(&buffer[start..]) }
+}
+
+/// The interpreter's list of `capacity` slots for the items machine code held as `words`, each
+/// made by `make`, in the buffer the words are in: the buffer is given room for the list's
+/// slots, which the system does without a second copy of a large one, and the items are made
+/// from the last to the first, each over words already read. `None` when an item cannot be
+/// made or the buffer cannot be given the room.
+fn hand_over_words(
+    mut words: Vec<i64>,
+    capacity: usize,
+    mut make: impl FnMut(i64) -> Option<Value>,
+) -> Option<Vec<Value>> {
+    const WORDS: usize = size_of::<Value>() / size_of::<i64>();
+    const {
+        assert!(size_of::<Value>() == WORDS * size_of::<i64>());
+        assert!(align_of::<Value>() == align_of::<i64>());
+    }
+    let len = words.len();
+    let capacity = capacity.max(len);
+    let wanted = capacity.checked_mul(WORDS)?;
+    words.shrink_to(wanted);
+    words.try_reserve_exact(wanted.saturating_sub(len)).ok()?;
+    if words.capacity() != wanted {
+        // Not the buffer of a list of `capacity` values: the list is made beside it.
+        let mut values = Vec::new();
+        values.try_reserve_exact(capacity).ok()?;
+        for word in words {
+            values.push(make(word)?);
+        }
+        return Some(values);
+    }
+    let mut words = std::mem::ManuallyDrop::new(words);
+    let source = words.as_mut_ptr();
+    let target = source.cast::<Value>();
+    for at in (0..len).rev() {
+        // SAFETY: `at` is below the length, and no value has been written over word `at`:
+        // value `v` covers the words from `WORDS * v`, which is above `at` for every `v`
+        // above `at`.
+        let word = unsafe { source.add(at).read() };
+        let Some(value) = make(word) else {
+            // SAFETY: the values above `at` were written and nothing else holds them; the
+            // buffer is the vector's, which is put back together to be freed.
+            unsafe {
+                for made in at + 1..len {
+                    target.add(made).drop_in_place();
+                }
+                drop(Vec::from_raw_parts(source, 0, wanted));
+            }
+            return None;
+        };
+        // SAFETY: the buffer has room for `capacity` values, and word `at` has been read.
+        unsafe { target.add(at).write(value) };
+    }
+    // SAFETY: the buffer holds `len` values, and was allocated with the size and alignment
+    // of `capacity` of them (`wanted` words of the same alignment).
+    Some(unsafe { Vec::from_raw_parts(target, len, capacity) })
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_handed_over_in_the_buffer_it_was_built_in() {
+        for (len, spare, capacity) in [(0, 0, 0), (1, 0, 1), (5, 3, 8), (5, 30, 5), (300, 212, 512)]
+        {
+            let mut words: Vec<i64> = Vec::with_capacity(len + spare);
+            words.extend((0..len as i64).map(|word| word * 3 - 7));
+            let values = hand_over_words(words, capacity, |word| {
+                Some(Value::Text(SharedText::from(format!("item {word}"))))
+            })
+            .expect("every item is made");
+            assert!(values.capacity() >= capacity.max(len));
+            assert_eq!(values.len(), len);
+            for (at, value) in values.iter().enumerate() {
+                assert_eq!(
+                    *value,
+                    Value::Text(SharedText::from(format!("item {}", at as i64 * 3 - 7)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_made_leaves_nothing_behind() {
+        for failing in [0_i64, 4, 9] {
+            let words: Vec<i64> = (0..10).collect();
+            let made = hand_over_words(words, 16, |word| {
+                (word != failing).then(|| Value::Text(SharedText::from(format!("item {word}"))))
+            });
+            assert!(made.is_none());
+        }
+    }
 }

@@ -11,7 +11,9 @@ import "column.gu"
 #   mode 3  a float column, written as Python's `repr` (`1.0`, `1e+20`); a NaN is the missing text, an infinity `inf`;
 #   mode 4  a float column written with `precision` decimals as pandas' JSON encoder does; a NaN or an infinity is the
 #           missing text;
-#   mode 5  a bool column: `entries` is the text of false and then of true.
+#   mode 5  a bool column: `entries` is the text of false and then of true;
+#   mode 6  text held as offsets and bytes, written as it is: `column.ints` is the offsets and `entries` holds one text,
+#           the bytes of the rows `from` up to `to`.
 # A row the column's mask marks missing is the missing text in every mode but 0. `prefix` is written before each cell
 # (a JSON key and its colon).
 pub record RowsColumn:
@@ -35,7 +37,7 @@ pub fn rows_text(columns: List[RowsColumn], from: Int, to: Int, open: Text, clos
         var flag_at = -1
         var code_at = -1
         var valid_at = -1
-        if one.mode == 2:
+        if one.mode == 2 or one.mode == 6:
             set int_at = len(ints)
             set ints = list_push(ints, one.column.ints)
         else if one.mode == 3 or one.mode == 4:

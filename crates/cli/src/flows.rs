@@ -872,7 +872,7 @@ impl Analysis<'_> {
 /// The host of a literal URL, as `guion inspect --grants` reports it (lowercased, trailing dot
 /// trimmed); a literal that is not a URL with a host is treated as computed.
 fn url_host(text: &str) -> Option<String> {
-    reqwest::Url::parse(text).ok().and_then(|url| {
+    guion_http::Url::parse(text).ok().and_then(|url| {
         url.host_str()
             .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
     })

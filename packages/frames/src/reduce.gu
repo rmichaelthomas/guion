@@ -74,21 +74,20 @@ pub fn reduce_sem(values: Array[f64], ddof: Int) -> Option[Float64]:
         None:
             return none_float()
 
-fn constant(values: Array[f64]) -> Bool:
-    return array_min(values) == array_max(values)
-
 # The sample skewness `G1 = sqrt(n (n - 1)) / (n - 2) * m3 / m2^1.5` (the adjusted Fisher-Pearson
 # coefficient pandas' `skew` computes, with `m2` and `m3` the second and third central moments).
 # `None` for fewer than 3 values and for values that are all equal.
 pub fn reduce_skew(values: Array[f64]) -> Option[Float64]:
     let count = array_size(values)
-    if count < 3 or constant(values):
+    if count < 3:
         return none_float()
-    let deviation = array_sub_scalar(values, array_mean(values))
-    let squared = array_mul(deviation, deviation)
+    # mean, the sums of the second to fourth powers of the deviations, min, max
+    let found = native_moments(values)
+    if array_get(found, 4) == array_get(found, 5):
+        return none_float()
     let n = int_to_float(count)
-    let m2 = array_sum(squared) / n
-    let m3 = array_sum(array_mul(squared, deviation)) / n
+    let m2 = array_get(found, 1) / n
+    let m3 = array_get(found, 2) / n
     if m2 <= 0.0:
         return none_float()
     return some_float(sqrt(n * (n - 1.0)) / (n - 2.0) * m3 / (m2 * sqrt(m2)))
@@ -97,13 +96,14 @@ pub fn reduce_skew(values: Array[f64]) -> Option[Float64]:
 # (pandas' `kurt`). `None` for fewer than 4 values and for values that are all equal.
 pub fn reduce_kurt(values: Array[f64]) -> Option[Float64]:
     let count = array_size(values)
-    if count < 4 or constant(values):
+    if count < 4:
         return none_float()
-    let deviation = array_sub_scalar(values, array_mean(values))
-    let squared = array_mul(deviation, deviation)
+    let found = native_moments(values)
+    if array_get(found, 4) == array_get(found, 5):
+        return none_float()
     let n = int_to_float(count)
-    let m2 = array_sum(squared) / n
-    let m4 = array_sum(array_mul(squared, squared)) / n
+    let m2 = array_get(found, 1) / n
+    let m4 = array_get(found, 3) / n
     if m2 <= 0.0:
         return none_float()
     let g2 = m4 / (m2 * m2)
@@ -137,7 +137,29 @@ pub fn reduce_quantile(values: Array[f64], q: Float64, interpolation: Text) -> R
         return Err(value_error("interpolation must be linear, lower, higher, midpoint or nearest, not `" + interpolation + "`"))
     if array_size(values) == 0:
         return Err(value_error("a quantile needs at least one value"))
-    return Ok(quantile_sorted(array_sort(values), q, interpolation))
+    return Ok(quantiles_of(values, [q], interpolation)[0])
+
+# The quantiles `qs` of values that are not empty, arguments already checked: only the values at
+# the ranks they lie between are selected, without sorting the rest.
+pub fn quantiles_of(values: Array[f64], qs: List[Float64], interpolation: Text) -> List[Float64]:
+    let last = array_size(values) - 1
+    var ranks: List[Int] = []
+    for q in qs:
+        let below = float_to_int(q * int_to_float(last))
+        set ranks = list_push(ranks, below)
+        var above = below + 1
+        if above > last:
+            set above = last
+        set ranks = list_push(ranks, above)
+    let picked = array_select(values, array_i64(ranks))
+    var out: List[Float64] = []
+    var at = 0
+    for q in qs:
+        let position = q * int_to_float(last)
+        let fraction = position - int_to_float(float_to_int(position))
+        set out = list_push(out, between_ranks(array_get(picked, 2 * at), array_get(picked, 2 * at + 1), fraction, ranks[2 * at + 1], interpolation))
+        set at = at + 1
+    return out
 
 # `reduce_quantile` of values already sorted ascending, and of valid arguments.
 pub fn quantile_sorted(sorted: Array[f64], q: Float64, interpolation: Text) -> Float64:
@@ -148,8 +170,11 @@ pub fn quantile_sorted(sorted: Array[f64], q: Float64, interpolation: Text) -> F
     if above > last:
         set above = last
     let fraction = position - int_to_float(below)
-    let low = array_get(sorted, below)
-    let high = array_get(sorted, above)
+    return between_ranks(array_get(sorted, below), array_get(sorted, above), fraction, above, interpolation)
+
+# The quantile that lies `fraction` of the way from `low` to `high`, the values at rank `above - 1`
+# and `above`.
+fn between_ranks(low: Float64, high: Float64, fraction: Float64, above: Int, interpolation: Text) -> Float64:
     if interpolation == "lower":
         return low
     if interpolation == "higher":

@@ -1,0 +1,71 @@
+# Reads pictures of several kinds, changes one and writes it back.
+
+import "std:image"
+import "std:pdf"
+import "std:types"
+
+fn shape(image: Image) -> Text:
+    return f"{image.width}x{image.height} {image.layout} {len(image.pixels)}"
+
+fn describe(data: Bytes) -> Result[Int, StdError]:
+    let info = image_probe(data)?
+    print(f"{info.format} {info.width}x{info.height} {info.bit_depth} {info.channels} {info.animated}")
+    let image = image_decode(data)?
+    print(shape(image))
+    let small = image_resize(image, 8, 6, "area")?
+    let gray = image_convert(small, "gray8")?
+    let cut = image_crop(gray, 2, 1, 4, 3)?
+    let turned = image_rotate(cut, 90)?
+    let mirrored = image_flip(turned)?
+    print(shape(mirrored))
+    let png = image_encode_png(mirrored)?
+    let back = image_decode(png)?
+    print(f"png round trip {back.pixels == mirrored.pixels}")
+    let tiff = image_encode_tiff([small, mirrored])?
+    let pages = image_decode_frames(tiff)?
+    print(f"tiff pages {len(pages)}")
+    let gif = image_encode_gif([ImageFrame(small, 40), ImageFrame(small, 60)])?
+    let frames = image_decode_frames(gif)?
+    print(f"gif frames {len(frames)} {frames[1].delay_ms}")
+    let jpeg = image_encode_jpeg(image, 80)?
+    print(f"jpeg {image_probe(jpeg)?.format} {shape(image_decode(jpeg)?)}")
+    let bmp = image_encode_bmp(small)?
+    print(f"bmp {shape(image_decode(bmp)?)}")
+    let webp = image_encode_webp(small)?
+    print(f"webp {shape(image_decode(webp)?)}")
+    let notes = image_metadata(data)?
+    print(f"metadata {notes.srgb_intent} {notes.dpi_x > 0.0}")
+    return Ok(0)
+
+fn failed(result: Result[Image, StdError]) -> Text:
+    match result:
+        Ok(image):
+            return shape(image)
+        Err(error):
+            return error.code
+
+# An interlaced picture with alpha goes into a PDF as its colour and a mask.
+fn embedded(path: Text) -> Result[Int, StdError]:
+    let image = pdf_add_png(pdf_new(), unwrap(read_bytes(path)))?
+    return Ok(image.number)
+
+fn main() -> Int:
+    for path in args():
+        match describe(unwrap(read_bytes(path))):
+            Ok(done):
+                print("done")
+            Err(error):
+                print(f"{error.code}: {error.message}")
+    match embedded(args()[0]):
+        Ok(number):
+            print(f"pdf image object {number}")
+        Err(error):
+            print(f"{error.code}: {error.message}")
+    print(failed(image_decode(bytes_from_text("junk"))))
+    let pixels = bytes_from_text("abcd")
+    let square = Image(2, 2, "gray8", pixels)
+    print(failed(image_crop(square, 1, 1, 5, 5)))
+    print(failed(image_resize(square, 100000, 100000)))
+    print(failed(image_convert(Image(3, 2, "gray8", pixels), "rgb8")))
+    print(failed(image_convert(square, "rgb8")))
+    return 0

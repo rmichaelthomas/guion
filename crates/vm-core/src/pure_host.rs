@@ -5,11 +5,11 @@
 //! HTTP response decoding, Unicode case folding and normalization, HMAC-SHA-256, gzip and zlib
 //! over bytes, YAML, and TOML documents.
 
-use crate::json_decode::{parse_unique_shared_json, JsonDecodeError};
+use crate::json_decode::{parse_unique_measured_json, JsonDecodeError};
 use crate::services::TomlRegistry;
 use crate::{
-    charge_allocation, encoded_json_string_len, finish_json_value, finish_shared_json,
-    json_exact_integer, Budget, HostOpContext, VmLimits,
+    charge_allocation, encoded_json_string_len, finish_json_value, finish_measured_json,
+    finish_shared_json, json_exact_integer, Budget, HostOpContext, VmLimits,
 };
 use guion_model::{
     Artifact, BigInt, FileErrorValue, Float64, HttpErrorValue, NativeResourceValue, Op,
@@ -68,6 +68,53 @@ pub fn run_pure_instruction(
         };
     }
     match instruction.op {
+        Op::TimeResolveLocal => {
+            let timezone = pop!();
+            let local = pop!();
+            push_stack!(crate::calendar_host::run_resolve_local(
+                local,
+                timezone,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
+        Op::CalendarParse => {
+            let source = pop!();
+            push_stack!(crate::calendar_host::run_calendar_parse(
+                source,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
+        Op::Document(function) => {
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::document_host::run_document(
+                function,
+                operands,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
+        Op::Html(function) => {
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::html_host::run_html(
+                function,
+                operands,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
         Op::Xml(function) => {
             let mut operands = Vec::with_capacity(function.arity());
             for _ in 0..function.arity() {
@@ -78,6 +125,7 @@ pub fn run_pure_instruction(
                 function,
                 operands,
                 xml,
+                &artifact.records,
                 limits,
                 decompress_ceiling,
                 budget.as_ref(),
@@ -93,6 +141,20 @@ pub fn run_pure_instruction(
             push_stack!(crate::xml_host::run_charset(
                 function,
                 operands,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
+        Op::Frames(guion_model::FramesFunction::XmlRows) => {
+            let mut operands = Vec::with_capacity(6);
+            for _ in 0..6 {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::xml_host::run_xml_rows(
+                &operands,
+                xml,
                 limits,
                 budget.as_ref(),
                 instruction.span,
@@ -1214,7 +1276,7 @@ pub fn run_pure_instruction(
             };
             let result = toml.parse(&source).map(|handle| {
                 let (owner, id) = handle.parts();
-                Value::NativeResource(Box::new(NativeResourceValue::new(
+                Value::NativeResource(Shared::new(NativeResourceValue::new(
                     "TomlDocument",
                     owner,
                     id,
@@ -1454,7 +1516,9 @@ pub fn run_pure_instruction(
         | Op::UnicodeSortKey
         | Op::UnicodeCaselessEq
         | Op::UnicodeVersion
-        | Op::UnicodeLocales => {
+        | Op::UnicodeLocales
+        | Op::UnicodeBidiLevels
+        | Op::UnicodeBidiReorder => {
             let span = instruction.span;
             let invalid = |message: &str| RuntimeError::new("R_TYPE_INVALID", message, span);
             let result = match instruction.op {
@@ -1547,6 +1611,32 @@ pub fn run_pure_instruction(
                             .map(|text| Value::Text(text.into()))
                     } else {
                         crate::services::unicode_flag(&code_point, &name).map(Value::Bool)
+                    }
+                }
+                Op::UnicodeBidiLevels | Op::UnicodeBidiReorder => {
+                    let (Value::Text(direction), Value::Text(text)) = (pop!(), pop!()) else {
+                        return Err(invalid("the bidirectional functions take two Text"));
+                    };
+                    if instruction.op == Op::UnicodeBidiReorder {
+                        crate::services::unicode_bidi_reorder(&text, &direction)
+                            .map(|shown| Value::Text(shown.into()))
+                    } else {
+                        match crate::services::unicode_bidi_levels(&text, &direction) {
+                            Ok(levels) if levels.len() > limits.max_collection_items => {
+                                return Err(RuntimeError::new(
+                                    "R_COLLECTION_LIMIT",
+                                    "unicode_bidi_levels result exceeds the configured item limit",
+                                    span,
+                                ));
+                            }
+                            Ok(levels) => Ok(Value::from_list_items(
+                                levels
+                                    .into_iter()
+                                    .map(|level| Value::Int(BigInt::from_i64(i64::from(level))))
+                                    .collect(),
+                            )),
+                            Err(error) => Err(error),
+                        }
                     }
                 }
                 Op::UnicodeLookup => {
@@ -2327,13 +2417,13 @@ pub fn http_response_json_value(
     // response's existing bytes in place, without allocating an intermediate Text.
     charge_allocation(budget, body.len(), span)?;
     let parse_started = budget.runtime_profile.as_ref().map(|_| Instant::now());
-    let parsed = parse_unique_shared_json(text);
+    let parsed = parse_unique_measured_json(text, limits.max_integer_digits);
     if let (Some(profile), Some(started)) = (&budget.runtime_profile, parse_started) {
         profile.record_json_parse(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
     }
     match parsed {
-        Ok(value) => {
-            let value = finish_shared_json(value, limits, budget, span)?;
+        Ok((value, metrics)) => {
+            let value = finish_measured_json(value, &metrics, limits, budget, span)?;
             Ok(Value::ResultOk(Box::new(value)))
         }
         Err(JsonDecodeError::Parse(error)) => {
@@ -2427,7 +2517,7 @@ pub fn service_error_value(error: crate::services::ServiceError) -> Value {
 
 fn toml_document_value(handle: crate::services::TomlHandle) -> Value {
     let (owner, id) = handle.parts();
-    Value::NativeResource(Box::new(NativeResourceValue::new(
+    Value::NativeResource(Shared::new(NativeResourceValue::new(
         "TomlDocument",
         owner,
         id,

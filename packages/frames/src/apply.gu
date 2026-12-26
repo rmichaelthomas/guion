@@ -162,7 +162,8 @@ fn dictionary_results(column: Column, f: fn(Text) -> Text) -> Result[Column, Std
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
     var mapping: List[Int] = []
-    for next in map_list(column_dictionary(column), f):
+    let coded_column = column_coded(column)
+    for next in map_list(column_dictionary(coded_column), f):
         match map_get(seen, next):
             Some(code):
                 set mapping = list_push(mapping, code)
@@ -172,7 +173,7 @@ fn dictionary_results(column: Column, f: fn(Text) -> Text) -> Result[Column, Std
                 set dictionary = list_push(dictionary, next)
     if len(mapping) == 0:
         return Ok(column)
-    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(column)), dictionary, column_valid(column))
+    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(coded_column)), dictionary, column_valid(column))
 
 # Maps `f` over a text column, giving a text column. `f` runs once per distinct value in the
 # column's dictionary (not once per row), and values that map to the same text share one
@@ -187,10 +188,11 @@ pub fn column_map_text(column: Column, f: fn(Text) -> Text) -> Result[Column, St
 pub fn column_map_text_to_i64(column: Column, f: fn(Text) -> Int) -> Result[Column, StdError]:
     if column_kind(column) != "text":
         return Err(kind_failure(column, "text"))
-    if len(column_dictionary(column)) == 0:
+    let coded_column = column_coded(column)
+    if len(column_dictionary(coded_column)) == 0:
         return Ok(column_from_i64(column_name(column), array_i64_zeros([column_len(column)]), column_valid(column)))
-    let per_entry = array_i64(map_list(column_dictionary(column), f))
-    return Ok(column_from_i64(column_name(column), array_take(per_entry, column_codes(column)), column_valid(column)))
+    let per_entry = array_i64(map_list(column_dictionary(coded_column), f))
+    return Ok(column_from_i64(column_name(column), array_take(per_entry, column_codes(coded_column)), column_valid(column)))
 
 fn apply_failure(code: Text, message: Text) -> StdError:
     return frame_error(code, message)

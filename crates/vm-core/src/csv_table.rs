@@ -64,6 +64,122 @@ pub struct ColumnData {
     pub codes: Vec<i64>,
     pub dictionary: Vec<String>,
     pub valid: Vec<bool>,
+    /// A text column read for `frames` as offsets and bytes (`rows + 1` offsets; `codes` and
+    /// `dictionary` are then empty). Empty otherwise.
+    pub offsets: Vec<i64>,
+    pub data: Vec<u8>,
+}
+
+/// Asked for by `frames` (the option `frames.pack_text`, not part of `std:csv`): mostly
+/// distinct text columns are read as offsets and bytes, with no dictionary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackText {
+    /// Every text column, not only a mostly distinct one.
+    pub always: bool,
+    /// The most bytes of text one column may hold in this form.
+    pub max: usize,
+}
+
+impl PackText {
+    pub fn parse(value: &str) -> Option<Self> {
+        let (mode, max) = value.split_once(':')?;
+        let always = match mode {
+            "rule" => false,
+            "always" => true,
+            _ => return None,
+        };
+        Some(PackText {
+            always,
+            max: max.parse().ok()?,
+        })
+    }
+}
+
+/// The rows of a column that the form is chosen from, and the fewest a column in the packed
+/// form has (`frames`' own rule).
+const PACK_ROWS: usize = 65_536;
+/// The rows looked at before any are copied: a column that repeats there is left to the
+/// dictionary at once.
+const PACK_GLANCE: usize = 4096;
+
+/// Whether at least half of the first `limit` cells are distinct (a missing cell is empty).
+pub fn mostly_distinct<'a>(rows: usize, limit: usize, cell: impl Fn(usize) -> &'a [u8]) -> bool {
+    let sampled = rows.min(limit);
+    let mut seen: HashSet<&[u8], FieldBuild> = HashSet::default();
+    let mut repeats = 0;
+    for row in 0..sampled {
+        if !seen.insert(cell(row)) {
+            repeats += 1;
+            if repeats > sampled / 2 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl PackText {
+    /// Whether to start reading a column of `rows` cells into offsets and bytes.
+    pub fn begin<'a>(&self, rows: usize, cell: impl Fn(usize) -> &'a [u8]) -> bool {
+        self.always || (rows >= PACK_GLANCE && mostly_distinct(rows, PACK_GLANCE, cell))
+    }
+}
+
+/// Appends the rows of a text column, in either form, to offsets and bytes.
+fn push_packed(out: &mut ColumnData, part: &ColumnData) {
+    if part.offsets.is_empty() {
+        for (&code, &present) in part.codes.iter().zip(&part.valid) {
+            if present {
+                if let Some(word) = part.dictionary.get(code as usize) {
+                    out.data.extend_from_slice(word.as_bytes());
+                }
+            }
+            out.offsets.push(out.data.len() as i64);
+        }
+    } else {
+        let base = out.data.len() as i64;
+        out.data.extend_from_slice(&part.data);
+        out.offsets
+            .extend(part.offsets[1..].iter().map(|&end| base + end));
+    }
+}
+
+/// Keeps a column read as offsets and bytes in that form, or numbers it into a dictionary when
+/// the whole column does not call for it.
+pub fn settle_packed(column: &mut ColumnData, pack: PackText) {
+    if column.offsets.is_empty() {
+        return;
+    }
+    let rows = column.offsets.len() - 1;
+    let offsets = &column.offsets;
+    let data = &column.data;
+    let cell = |row: usize| &data[offsets[row] as usize..offsets[row + 1] as usize];
+    let keep = rows > 0
+        && data.len() <= pack.max
+        && (pack.always || (rows >= PACK_ROWS && mostly_distinct(rows, PACK_ROWS, cell)));
+    if keep {
+        return;
+    }
+    let mut seen: HashMap<&[u8], i64, FieldBuild> = HashMap::default();
+    let mut codes = Vec::with_capacity(rows);
+    let mut dictionary = Vec::new();
+    for row in 0..rows {
+        if !column.valid[row] {
+            codes.push(0);
+            continue;
+        }
+        let bytes = cell(row);
+        let next = seen.len() as i64;
+        codes.push(*seen.entry(bytes).or_insert_with(|| {
+            dictionary.push(String::from_utf8_lossy(bytes).into_owned());
+            next
+        }));
+    }
+    drop(seen);
+    column.codes = codes;
+    column.dictionary = dictionary;
+    column.offsets = Vec::new();
+    column.data = Vec::new();
 }
 
 /// What can go wrong.
@@ -187,6 +303,7 @@ pub struct Options {
     kinds: HashMap<String, Kind>,
     default_kind: Option<Kind>,
     bad_lines: BadLines,
+    pack_text: Option<PackText>,
 }
 
 fn list(value: &str) -> Vec<String> {
@@ -261,6 +378,7 @@ impl Options {
             usecols_index: None,
             kinds: HashMap::new(),
             default_kind: None,
+            pack_text: None,
             bad_lines: BadLines::Error,
         };
         let mut keep_default_na = true;
@@ -270,6 +388,12 @@ impl Options {
         let mut extra_false: Vec<Vec<u8>> = Vec::new();
         for (key, value) in pairs {
             match key {
+                "frames.pack_text" => {
+                    options.pack_text = Some(
+                        PackText::parse(value)
+                            .ok_or_else(|| option_error("`frames.pack_text` is not understood"))?,
+                    );
+                }
                 "sep" => {
                     options.sep = if value == "\\s+" {
                         Separator::Whitespace
@@ -593,6 +717,8 @@ enum RecordKind {
 #[derive(Clone)]
 struct Tokenizer {
     class: [u8; 256],
+    /// One past the largest byte that has a class: a byte at or above it is plain text.
+    special_below: u8,
     whitespace: bool,
     skip_space: bool,
     /// Plain separated lines (no initial-space skipping, whitespace separator or custom
@@ -617,6 +743,30 @@ struct Tokenizer {
     eof: bool,
     /// Blank lines are skipped, and so a line of nothing but spaces and tabs is too (as the C reader skips it).
     skip_blank: bool,
+}
+
+/// The first position from `at` that may hold a byte with a class: eight bytes at a time are
+/// compared with `below`, so a run of letters and digits is passed over in one step. A byte at
+/// or after the returned position is looked up as any other; near the end of `bytes`, and when
+/// `below` is over 128, `at` comes back as it was.
+#[inline]
+fn skip_plain(bytes: &[u8], mut at: usize, below: u8) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    if below > 128 {
+        return at;
+    }
+    let limit = ONES * u64::from(below);
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+        // The high bit of each byte that is less than `below`; no borrow crosses bytes.
+        let low = !(((word | HIGH) - limit) | word) & HIGH;
+        if low != 0 {
+            return at + (low.trailing_zeros() / 8) as usize;
+        }
+        at += 8;
+    }
+    at
 }
 
 impl Tokenizer {
@@ -644,8 +794,13 @@ impl Tokenizer {
             class[b'\r' as usize] = CR;
         }
         class[term as usize] = TERM;
+        let special_below = (0..=u8::MAX)
+            .rev()
+            .find(|&byte| class[usize::from(byte)] != 0)
+            .map_or(0, |byte| byte.saturating_add(1));
         Tokenizer {
             class,
+            special_below,
             whitespace,
             skip_space: options.skipinitialspace,
             plain: !whitespace && !options.skipinitialspace && options.terminator.is_none(),
@@ -935,11 +1090,13 @@ impl Tokenizer {
     ) -> usize {
         let class = self.class;
         let width = context.width;
+        let below = self.special_below;
         loop {
             self.spans.clear();
             let mut i = at;
             let mut from = at;
             let (end, next) = loop {
+                i = skip_plain(bytes, i, below);
                 let Some(&byte) = bytes.get(i) else {
                     self.spans.clear();
                     return at;
@@ -1010,6 +1167,7 @@ impl Tokenizer {
         let end;
         let used;
         loop {
+            at = skip_plain(buffer, at, self.special_below);
             let Some(&byte) = buffer.get(at) else {
                 self.spans.truncate(mark);
                 return None;
@@ -1486,7 +1644,33 @@ fn join_column(
         codes: Vec::new(),
         dictionary: Vec::new(),
         valid: Vec::with_capacity(total),
+        offsets: Vec::new(),
+        data: Vec::new(),
     };
+    let packed = kind == Kind::Text && chosen.iter().flatten().any(|part| !part.offsets.is_empty());
+    if packed {
+        column.offsets.reserve(total + 1);
+        column.offsets.push(0);
+        for (part, piece) in chosen.iter().zip(&parts) {
+            match part {
+                Some(part) => {
+                    column.valid.extend_from_slice(&part.valid);
+                    push_packed(&mut column, part);
+                }
+                None => {
+                    column.valid.resize(column.valid.len() + piece.rows, false);
+                    let end = column.data.len() as i64;
+                    column
+                        .offsets
+                        .resize(column.offsets.len() + piece.rows, end);
+                }
+            }
+        }
+        if let Some(pack) = shell.options.pack_text {
+            settle_packed(&mut column, pack);
+        }
+        return Ok(column);
+    }
     match kind {
         Kind::I64 => column.ints.reserve(total),
         Kind::F64 => column.floats.reserve(total),
@@ -2817,6 +3001,8 @@ fn column_bytes(column: &ColumnData) -> usize {
         + column.flags.len()
         + column.codes.len() * 8
         + column.valid.len()
+        + column.offsets.len() * 8
+        + column.data.len()
         + column
             .dictionary
             .iter()
@@ -2956,7 +3142,12 @@ impl<'a> Converter<'a> {
         let strict = fixed.is_some()
             || (self.options.quoting == Quoting::NonNumeric && order == [Kind::F64]);
         self.run_order(j, index, &order, strict)
-            .map(|(column, _)| column)
+            .map(|(mut column, _)| {
+                if let Some(pack) = self.options.pack_text {
+                    settle_packed(&mut column, pack);
+                }
+                column
+            })
     }
 
     /// Reads column `j` as the first of `order` that holds every value that is present, and says
@@ -2986,6 +3177,8 @@ impl<'a> Converter<'a> {
             codes: Vec::new(),
             dictionary: Vec::new(),
             valid: Vec::with_capacity(rows),
+            offsets: Vec::new(),
+            data: Vec::new(),
         };
         let does_not_fit = |row: usize, bytes: &[u8], kind: Kind| {
             fault(
@@ -3077,6 +3270,49 @@ impl<'a> Converter<'a> {
                             None if last => return Err(does_not_fit(r, bytes, kind)),
                             None => continue 'kinds,
                         }
+                    }
+                }
+                Kind::Text
+                    if self.options.pack_text.is_some_and(|pack| {
+                        pack.begin(rows, |r| self.field(r, j).unwrap_or_default())
+                    }) =>
+                {
+                    column.offsets.reserve(rows + 1);
+                    column.offsets.push(0);
+                    // The bytes are reserved at once, so they are not moved as they grow.
+                    let width = self.used.len();
+                    let held: usize = self
+                        .store
+                        .spans
+                        .iter()
+                        .skip(j)
+                        .step_by(width.max(1))
+                        .take(rows)
+                        .map(|&(start, end)| {
+                            if start == NO_FIELD {
+                                0
+                            } else {
+                                (end - (start & !QUOTED)) as usize
+                            }
+                        })
+                        .sum();
+                    column.data.reserve(held);
+                    for r in 0..rows {
+                        let field = self.field(r, j);
+                        let present = !missing(field);
+                        if present {
+                            let bytes = field.unwrap_or_default();
+                            // Most fields are ASCII, which is seen without a call.
+                            if bytes.is_ascii() || std::str::from_utf8(bytes).is_ok() {
+                                column.data.extend_from_slice(bytes);
+                            } else {
+                                column
+                                    .data
+                                    .extend_from_slice(String::from_utf8_lossy(bytes).as_bytes());
+                            }
+                        }
+                        column.valid.push(present);
+                        column.offsets.push(column.data.len() as i64);
                     }
                 }
                 Kind::Text => {
@@ -3218,6 +3454,58 @@ pub fn text_column(name: &str, cells: &[&str], options: &Options) -> Result<Colu
     converter.convert_column(0, 0)
 }
 
+/// The bytes of text in one entry of the list a packed column is handed over in, so that no
+/// text passes the limit on one value.
+const PIECE_BYTES: usize = 1 << 20;
+
+/// The rows' bytes as texts of about [`PIECE_BYTES`], each ending where a row ends
+/// (`offsets` has one more entry than there are rows, the first 0), so that no text passes the
+/// limit on one value.
+pub fn text_pieces(offsets: &[i64], data: &[u8]) -> Vec<String> {
+    let mut from = 0;
+    let mut cuts = Vec::new();
+    for (row, &end) in offsets.iter().enumerate() {
+        let end = end as usize;
+        if end - from >= PIECE_BYTES || (row + 1 == offsets.len() && end > from) {
+            cuts.push(from..end);
+            from = end;
+        }
+    }
+    // Each piece is checked and copied by itself, so the pieces are shared out over the threads.
+    let slots: Vec<std::sync::Mutex<String>> = cuts.iter().map(|_| Default::default()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = crate::parallel::threads_for_elements(data.len()).clamp(1, cuts.len().max(1));
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(cut) = cuts.get(at) else {
+            return;
+        };
+        let bytes = &data[cut.clone()];
+        let piece = std::str::from_utf8(bytes).map_or_else(
+            |_| String::from_utf8_lossy(bytes).into_owned(),
+            str::to_owned,
+        );
+        *slots[at].lock().unwrap_or_else(|e| e.into_inner()) = piece;
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect()
+}
+
+/// A column in the packed form is handed to `frames` in the record's own fields: the kind
+/// `packed_text`, the offsets in `ints` and all the text in `dictionary`, in pieces that end
+/// where a row ends.
+pub fn hand_over_packed(column: &mut ColumnData) -> Option<&'static str> {
+    if column.offsets.is_empty() {
+        return None;
+    }
+    column.ints = std::mem::take(&mut column.offsets);
+    let data = std::mem::take(&mut column.data);
+    column.dictionary = text_pieces(&column.ints, &data);
+    Some("packed_text")
+}
+
 /// The columns as the program sees them: a list of `CsvColumn` records.
 pub fn columns_value(columns: Vec<ColumnData>) -> guion_model::Value {
     use guion_model::{ArrayData, ArrayValue, Shared, Value};
@@ -3225,12 +3513,13 @@ pub fn columns_value(columns: Vec<ColumnData>) -> guion_model::Value {
     Value::from_list_items(
         columns
             .into_iter()
-            .map(|column| {
+            .map(|mut column| {
+                let kind = hand_over_packed(&mut column).unwrap_or(column.kind.name());
                 Value::Record(
                     "CsvColumn".into(),
                     Shared::new(vec![
                         Value::Text(column.name.into()),
-                        Value::Text(column.kind.name().into()),
+                        Value::Text(kind.into()),
                         array(ArrayData::I64(column.ints)),
                         array(ArrayData::F64(column.floats)),
                         array(ArrayData::Bool(column.flags)),
@@ -3253,6 +3542,35 @@ pub fn columns_value(columns: Vec<ColumnData>) -> guion_model::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_bytes_are_skipped_up_to_the_first_that_may_have_a_class() {
+        let alphabet = *b"abz09 ,;|\t\n\r\"#.-_\x00\x7f\x80\xc3\xff";
+        let mut seed = 7u64;
+        for length in 0..200 {
+            let bytes: Vec<u8> = (0..length)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    // Mostly letters, so that there are runs longer than a word.
+                    if (seed >> 60) < 12 {
+                        b'q'
+                    } else {
+                        alphabet[(seed >> 33) as usize % alphabet.len()]
+                    }
+                })
+                .collect();
+            for below in [0u8, 1, 11, 45, 60, 125, 128, 129, 255] {
+                for from in 0..=bytes.len() {
+                    let found = super::skip_plain(&bytes, from, below);
+                    assert!(found >= from && found <= bytes.len());
+                    assert!(bytes[from..found].iter().all(|&byte| byte >= below));
+                    if below <= 128 && found + 8 <= bytes.len() {
+                        assert!(bytes[found] < below);
+                    }
+                }
+            }
+        }
+    }
 
     fn read(
         bytes: &[u8],

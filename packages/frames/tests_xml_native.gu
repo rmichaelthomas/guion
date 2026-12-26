@@ -1,0 +1,172 @@
+import "src/lib.gu"
+import "src/xml_io.gu"
+import "std:text"
+
+# The native walk of the row elements (`native_xml_rows`, which `frame_read_xml` uses) against the reading in Guion
+# (`xml_read_reference`), over random documents: attributes (namespaced and `xmlns` among them), repeated names,
+# text before, between and after elements, CDATA, comments, nested elements, blank values and damaged XML, with every
+# reading option and with XPath expressions.
+
+fn next(seed: Int) -> Int:
+    return (seed * 1103515245 + 12345) % 2147483648
+
+fn pick(seed: Int, pool: List[Text]) -> Text:
+    return pool[(seed // 65536) % len(pool)]
+
+record Gen:
+    seed: Int
+    text: Text
+
+fn names() -> List[Text]:
+    return ["a", "b", "c", "id", "name", "row", "x:a", "y:b"]
+
+fn values() -> List[Text]:
+    return ["", " ", "1", "2.5", " 7 ", "NA", "null", "abc", "a &amp; b", "true", "2020-01-02", "\t\n", "é 日本", "-0", "&#160;"]
+
+fn attributes(start: Int) -> Gen:
+    var seed = next(start)
+    var out = ""
+    let count = (seed // 65536) % 4
+    var at = 0
+    var used: List[Text] = []
+    while at < count:
+        set seed = next(seed)
+        var name = pick(seed, names())
+        set seed = next(seed)
+        if (seed // 65536) % 8 == 0:
+            set name = "xmlns:z"
+        if not list_contains(used, name):
+            set used = list_push(used, name)
+            set seed = next(seed)
+            var value = pick(seed, values())
+            if name == "xmlns:z":
+                set value = "urn:z"
+            set out = out + " " + name + "='" + value + "'"
+        set at = at + 1
+    return Gen(seed, out)
+
+fn content(start: Int, depth: Int) -> Gen:
+    var seed = next(start)
+    var out = ""
+    let count = (seed // 65536) % 5
+    var at = 0
+    while at < count:
+        set seed = next(seed)
+        let shape = (seed // 4096) % 10
+        set seed = next(seed)
+        if shape == 0:
+            set out = out + pick(seed, values())
+        else if shape == 1:
+            set out = out + "<![CDATA[" + pick(seed, ["", "<x>", " y ", "&amp;"]) + "]]>"
+        else if shape == 2:
+            set out = out + "<!-- c -->"
+        else if shape == 3:
+            set out = out + "<?go now?>"
+        else:
+            let made = element(seed, depth + 1)
+            set seed = made.seed
+            set out = out + made.text
+        set at = at + 1
+    return Gen(seed, out)
+
+fn element(start: Int, depth: Int) -> Gen:
+    var seed = next(start)
+    let name = pick(seed, names())
+    let held = attributes(seed)
+    set seed = held.seed
+    set seed = next(seed)
+    if depth > 2 or (seed // 65536) % 6 == 0:
+        return Gen(seed, "<" + name + held.text + "/>")
+    let inside = content(seed, depth)
+    return Gen(inside.seed, "<" + name + held.text + ">" + inside.text + "</" + name + ">")
+
+fn document(start: Int) -> Gen:
+    let inside = content(next(start), 0)
+    return Gen(inside.seed, "<r xmlns:x='urn:x' xmlns:y='urn:y'>" + inside.text + "</r>")
+
+fn damaged(seed: Int, part: Text) -> Text:
+    let at = (seed // 256) % len(part)
+    let shape = (seed // 16) % 4
+    if shape == 0:
+        return text_slice(part, 0, at)
+    if shape == 1:
+        return text_slice(part, 0, at) + "<" + text_slice(part, at, len(part))
+    if shape == 2:
+        return text_slice(part, 0, at) + "&nope;" + text_slice(part, at, len(part))
+    return "<!DOCTYPE x [<!ENTITY a 'b'>]>" + part
+
+fn options_of(choice: Int) -> XmlReadOptions:
+    var o = xml_read_options()
+    if choice % 2 == 1:
+        set o = xml_read_with_elems_only(o, true)
+    if (choice // 2) % 2 == 1:
+        set o = xml_read_with_attrs_only(o, true)
+    if (choice // 4) % 5 == 1:
+        set o = xml_read_with_names(o, ["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13"])
+    if (choice // 4) % 5 == 2:
+        set o = xml_read_with_names(o, ["only"])
+    if (choice // 20) % 4 == 1:
+        set o = xml_read_with_xpath(o, ".//a")
+    if (choice // 20) % 4 == 2:
+        set o = xml_read_with_xpath(o, "//row | //b")
+    if (choice // 20) % 4 == 3:
+        set o = xml_read_with_xpath(o, "./nothing")
+    return o
+
+fn described(outcome: Result[Frame, StdError]) -> Text:
+    match outcome:
+        Ok(frame):
+            var lines = "Ok rows=" + int_to_text(frame_rows(frame))
+            for column in frame_columns(frame):
+                var cells = ""
+                var row = 0
+                while row < column_len(column):
+                    set cells = cells + column_cell_text(column, row) + "|"
+                    set row = row + 1
+                set lines = lines + "\n" + column_name(column) + "[" + column_kind(column) + "] " + cells
+            return lines
+        Err(problem):
+            # The path in the message is the one the caller gave.
+            return "Err " + problem.code + " " + text_replace(problem.message, "<bytes>", "?")
+
+fn compare(part: Text, o: XmlReadOptions) -> Text:
+    let native = described(frame_read_xml_bytes(bytes_from_text(part), o))
+    let plain = described(xml_read_reference(bytes_from_text(part), o))
+    if native != plain:
+        print("part " + part)
+        print("native " + native)
+        print("guion  " + plain)
+    assert(native == plain)
+    return native
+
+fn test_native_xml_rows_match_the_guion_reading() -> Unit:
+    var seed = 20261224
+    var good = 0
+    var cells = 0
+    var round = 0
+    while round < 3000:
+        let made = document(seed)
+        set seed = next(made.seed)
+        var part = made.text
+        set seed = next(seed)
+        if (seed // 65536) % 10 == 0:
+            set part = damaged(seed, part)
+        set seed = next(seed)
+        let outcome = compare(part, options_of((seed // 65536) % 80))
+        if text_starts_with(outcome, "Ok"):
+            set good = good + 1
+            if text_contains(outcome, "["):
+                set cells = cells + 1
+        set round = round + 1
+    # Both outcomes are well covered.
+    assert(good > 800)
+    assert(cells > 600)
+    assert(good < 2900)
+
+# Every reading option over one document that has every shape.
+fn test_native_xml_rows_every_option() -> Unit:
+    let part = "<r xmlns:x='urn:x'><row a='1' x:a='2' b=' '>lead<a> 3 </a>tail<a><![CDATA[4]]></a><x:b/></row> <!-- c --> <row id='7'><name>n<i>i</i>m</name><row>own</row></row><a/></r>"
+    var choice = 0
+    while choice < 80:
+        compare(part, options_of(choice))
+        set choice = choice + 1

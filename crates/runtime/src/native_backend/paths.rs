@@ -543,6 +543,21 @@ impl ChangedLists<'_> {
     }
 }
 
+/// Whether the updates of the list local `slot` are all `set xs[i] = v` (`Some(true)`), all
+/// pushes or pushes and sets, each decided as a push is (`Some(false)`), or of another kind.
+fn op_of_update(function: &Function, slot: usize) -> Option<bool> {
+    let mut sets_only = true;
+    for instruction in &function.code {
+        match instruction.op {
+            Op::ListSetLocal(updated) if updated == slot => {}
+            Op::ListPushLocal(updated) if updated == slot => sets_only = false,
+            ref op if collections::list_update_slot(op) == Some(slot) => return None,
+            _ => {}
+        }
+    }
+    Some(sets_only)
+}
+
 /// The first instruction that gives a list inside a map a second holder machine code cannot see,
 /// where an update of such a list may follow. The interpreter would copy the list there.
 pub(super) fn unseen_holder(
@@ -640,12 +655,29 @@ pub(super) fn unseen_holder(
                 continue;
             }
             let types = states.locals_at_ip[ip].as_ref();
+            // A map literal marks a list of numbers, `Bool` or `Text` it takes as held, and an
+            // update that looks at who holds its list (`counted_list_push_local`) then copies it.
+            let looks = |op: &Op, slot: usize| {
+                matches!(op, Op::MakeMap(_))
+                    && matches!(ty, Type::List(item) if counted_list_item(item))
+                    && match op_of_update(function, slot) {
+                        Some(true) => counted_list_set_local(function, functions, slot),
+                        Some(false) => {
+                            !list_local_is_exclusive_in(function, functions, slot)
+                                && counted_list_push_local(function, functions, slot)
+                                && followed_list_locals(function, functions).get(slot)
+                                    != Some(&true)
+                        }
+                        None => false,
+                    }
+            };
             let changes = function.code.iter().any(|instruction| {
                 collections::list_update_slot(&instruction.op).is_some_and(|slot| {
                     types
                         .and_then(|types| types.get(slot))
                         .and_then(Option::as_ref)
                         .is_none_or(|held| held == ty)
+                        && !looks(op, slot)
                 })
             });
             if changes {
@@ -670,7 +702,7 @@ pub(super) fn unseen_holder(
         let result = (pushes == 1).then(|| last(ip + 1)).flatten();
         let reads = matches!(
             op,
-            Op::Index | Op::GetField(_, _) | Op::Unwrap | Op::GetError
+            Op::Index | Op::GetField(_, _) | Op::Unwrap | Op::GetError | Op::TryResult
         );
         let keeps = match op {
             Op::ListPushLocal(_)

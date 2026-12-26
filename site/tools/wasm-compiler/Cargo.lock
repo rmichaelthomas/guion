@@ -557,6 +557,9 @@ dependencies = [
 [[package]]
 name = "guion-bytes-search"
 version = "0.16.0"
+dependencies = [
+ "guion-sort",
+]
 
 [[package]]
 name = "guion-compiler"
@@ -583,6 +586,7 @@ dependencies = [
  "ctr",
  "ed25519-dalek",
  "guion-json",
+ "guion-sort",
  "hkdf",
  "hmac",
  "p256",
@@ -596,18 +600,75 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-deflate"
+version = "0.16.0"
+
+[[package]]
 name = "guion-encodings"
 version = "0.16.0"
+dependencies = [
+ "guion-zstd",
+]
+
+[[package]]
+name = "guion-html"
+version = "0.16.0"
+dependencies = [
+ "guion-encodings",
+ "guion-zstd",
+]
+
+[[package]]
+name = "guion-ical"
+version = "0.16.0"
+dependencies = [
+ "guion-sort",
+ "guion-tz",
+]
+
+[[package]]
+name = "guion-image"
+version = "0.16.0"
+dependencies = [
+ "guion-deflate",
+ "guion-sort",
+]
 
 [[package]]
 name = "guion-json"
 version = "0.16.0"
+dependencies = [
+ "guion-sort",
+]
 
 [[package]]
 name = "guion-model"
 version = "0.16.0"
 dependencies = [
  "guion-json",
+ "guion-sort",
+]
+
+[[package]]
+name = "guion-office"
+version = "0.16.0"
+dependencies = [
+ "guion-encodings",
+ "guion-sort",
+ "guion-xml",
+]
+
+[[package]]
+name = "guion-pdf"
+version = "0.16.0"
+dependencies = [
+ "aes",
+ "guion-deflate",
+ "guion-encodings",
+ "guion-sort",
+ "guion-unicode",
+ "guion-zstd",
+ "sha2",
 ]
 
 [[package]]
@@ -615,6 +676,7 @@ name = "guion-regex"
 version = "0.16.0"
 dependencies = [
  "guion-bytes-search",
+ "guion-sort",
  "guion-unicode",
 ]
 
@@ -627,16 +689,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-sort"
+version = "0.16.0"
+
+[[package]]
 name = "guion-toml"
 version = "0.16.0"
+dependencies = [
+ "guion-sort",
+]
 
 [[package]]
 name = "guion-tz"
 version = "0.16.0"
+dependencies = [
+ "guion-sort",
+ "guion-zstd",
+]
 
 [[package]]
 name = "guion-unicode"
 version = "0.16.0"
+dependencies = [
+ "guion-sort",
+ "guion-zstd",
+]
 
 [[package]]
 name = "guion-vm-core"
@@ -644,16 +721,35 @@ version = "0.16.0"
 dependencies = [
  "guion-bytes-search",
  "guion-crypto",
+ "guion-deflate",
  "guion-encodings",
+ "guion-html",
+ "guion-ical",
+ "guion-image",
  "guion-json",
  "guion-model",
+ "guion-office",
+ "guion-pdf",
  "guion-regex",
+ "guion-sort",
  "guion-toml",
  "guion-tz",
  "guion-unicode",
+ "guion-workbook",
  "guion-xml",
+ "guion-zstd",
  "hmac",
  "sha2",
+]
+
+[[package]]
+name = "guion-workbook"
+version = "0.16.0"
+dependencies = [
+ "guion-model",
+ "guion-office",
+ "guion-sort",
+ "guion-xml",
 ]
 
 [[package]]
@@ -661,6 +757,13 @@ name = "guion-xml"
 version = "0.16.0"
 dependencies = [
  "guion-encodings",
+]
+
+[[package]]
+name = "guion-zstd"
+version = "0.16.0"
+dependencies = [
+ "guion-deflate",
 ]
 
 [[package]]

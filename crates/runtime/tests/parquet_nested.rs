@@ -240,6 +240,7 @@ fn pyarrow_encrypted_files_read_with_their_keys() {
                 .map(|(name, key)| (name.to_string(), key.clone()))
                 .collect(),
             aad_prefix: vec![],
+            pack_text: None,
         };
         let path = fixtures().join(format!("parquet/{file}.parquet"));
         let columns =
@@ -317,6 +318,7 @@ fn the_apache_encrypted_files_read_with_the_published_keys() {
             ("float_field".into(), string(float)),
         ],
         aad_prefix: vec![],
+        pack_text: None,
     };
     let thirty_two = |prefix: &[u8]| Keys {
         footer: string("01234567890123456789012345678901"),
@@ -329,6 +331,7 @@ fn the_apache_encrypted_files_read_with_the_published_keys() {
             })
             .collect(),
         aad_prefix: prefix.to_vec(),
+        pack_text: None,
     };
     let plain = sixteen("1234567890123450", "1234567890123451");
     let mut tester = plain.clone();
@@ -577,6 +580,7 @@ fn encrypted_files_round_trip_in_every_layout_and_refuse_wrong_keys() {
                 vec![]
             },
             aad_prefix: string("guion-test"),
+            pack_text: None,
         };
         let back = read_file(&path, &keys).unwrap_or_else(|failure| panic!("{label}: {failure:?}"));
         same_text(&wanted, &render(&back), &label);
@@ -728,6 +732,7 @@ fn keys_given_for_a_plaintext_file_are_refused_not_ignored() {
     };
     let prefix = Keys {
         aad_prefix: b"prefix".to_vec(),
+        pack_text: None,
         ..Keys::default()
     };
     for (what, keys) in [

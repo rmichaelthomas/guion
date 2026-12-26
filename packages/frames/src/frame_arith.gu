@@ -162,15 +162,38 @@ fn side_column(columns: List[Column], name: Text, picks: Array[i64], rows: Int) 
         None:
             return all_missing(name, rows)
 
+fn whole_column(columns: List[Column], name: Text, rows: Int) -> Column:
+    match find_column(columns, name):
+        Some(found):
+            return found
+        None:
+            return all_missing(name, rows)
+
 fn binary_frames(a: Frame, op: Text, b: Frame, fill: Option[Scalar]) -> Result[Frame, StdError]:
-    let rows = align_rows(a, b)?
-    let height = array_size(rows.pick_a)
+    # Two frames of the same height with no index line up row by row, with nothing to gather.
+    let in_step = len(frame_index_names(a)) == 0 and len(frame_index_names(b)) == 0 and frame_rows(a) == frame_rows(b)
+    var labels: List[Column] = []
+    var pick_a = array_i64_zeros([0])
+    var pick_b = array_i64_zeros([0])
+    var height = frame_rows(a)
+    if not in_step:
+        let rows = align_rows(a, b)?
+        set labels = rows.labels
+        set pick_a = rows.pick_a
+        set pick_b = rows.pick_b
+        set height = array_size(pick_a)
     let da = data_columns(a)
     let db = data_columns(b)
-    var out: List[Column] = rows.labels
+    var out: List[Column] = labels
     for name in union_names(data_names(a), data_names(b)):
-        let left = side_column(da, name, rows.pick_a, height)
-        let right = side_column(db, name, rows.pick_b, height)
+        var left = all_missing(name, 0)
+        var right = all_missing(name, 0)
+        if in_step:
+            set left = whole_column(da, name, height)
+            set right = whole_column(db, name, height)
+        else:
+            set left = side_column(da, name, pick_a, height)
+            set right = side_column(db, name, pick_b, height)
         var done = left
         match fill:
             Some(value):

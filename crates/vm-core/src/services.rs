@@ -206,6 +206,29 @@ pub fn unicode_is_normalized(text: &str, form: &str) -> Result<bool, ServiceErro
     }
 }
 
+fn bidi_direction(name: &str) -> Result<guion_unicode::bidi::Direction, ServiceError> {
+    guion_unicode::bidi::Direction::from_name(name).ok_or_else(|| {
+        unicode_error(
+            "E_BIDI_DIRECTION",
+            "the paragraph direction must be auto, ltr, or rtl",
+        )
+    })
+}
+
+pub fn unicode_bidi_levels(text: &str, direction: &str) -> Result<Vec<u8>, ServiceError> {
+    Ok(guion_unicode::bidi::levels(
+        text,
+        bidi_direction(direction)?,
+    ))
+}
+
+pub fn unicode_bidi_reorder(text: &str, direction: &str) -> Result<String, ServiceError> {
+    Ok(guion_unicode::bidi::display(
+        text,
+        bidi_direction(direction)?,
+    ))
+}
+
 pub fn unicode_segments<'a>(text: &'a str, kind: &str) -> Result<Vec<&'a str>, ServiceError> {
     guion_unicode::query::segments(text, kind).ok_or_else(|| {
         unicode_error(

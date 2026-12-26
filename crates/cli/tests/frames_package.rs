@@ -101,10 +101,11 @@ fn package_tests_pass() {
 fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     let expected = [
         ("tests.gu", 1466),
-        ("tests_arrow.gu", 232),
+        ("tests_arrow.gu", 233),
         ("tests_arrow_big.gu", 2),
         ("tests_arrow_big_file.gu", 1),
         ("tests_arrow_options.gu", 348),
+        ("tests_arrow_text_native.gu", 2),
         ("tests_cat.gu", 6),
         ("tests_cells_native.gu", 6),
         ("tests_display.gu", 75),
@@ -134,6 +135,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_hdf5_v1.gu", 3),
         ("tests_hdf5_where.gu", 183),
         ("tests_hdf5_write.gu", 45),
+        ("tests_html_native.gu", 2),
         ("tests_html_random.gu", 28),
         ("tests_json_nan.gu", 43),
         ("tests_kernels.gu", 15),
@@ -141,7 +143,9 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_orc_big.gu", 9),
         ("tests_orc_chunks.gu", 3),
         ("tests_orc_damaged.gu", 120),
-        ("tests_parquet_big.gu", 2),
+        ("tests_packed_text.gu", 18),
+        ("tests_packed_text_big.gu", 10),
+        ("tests_parquet_big.gu", 3),
         ("tests_parquet_filters.gu", 2),
         ("tests_parquet_nan.gu", 28),
         ("tests_parquet_units.gu", 57),
@@ -171,9 +175,12 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_tzio.gu", 7),
         ("tests_units.gu", 2154),
         ("tests_wide_text.gu", 13),
+        ("tests_workbook.gu", 4),
         ("tests_write_permissions.gu", 31),
         ("tests_xls.gu", 129),
         ("tests_xlsb.gu", 86),
+        ("tests_xlsx_native.gu", 3),
+        ("tests_xml_native.gu", 2),
     ];
     let mut present: Vec<String> = std::fs::read_dir(package())
         .unwrap()

@@ -4,6 +4,7 @@
 //! literal replacement, step slices, regex search, SipHash of the bytes, a dictionary of the
 //! distinct texts, and `strftime` of a whole column of instants.
 
+use guion_sort::ColdSort as _;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -91,11 +92,11 @@ impl Hasher for TextHasher {
 
 /// The distinct texts seen, in order of first appearance, kept end to end in one buffer, and a
 /// table from a text's hash to its code.
-struct Dictionary {
+pub(crate) struct Dictionary {
     bytes: Vec<u8>,
-    ends: Vec<usize>,
+    pub(crate) ends: Vec<usize>,
     slots: Vec<u32>,
-    hashes: Vec<u64>,
+    pub(crate) hashes: Vec<u64>,
     mask: usize,
 }
 
@@ -110,7 +111,7 @@ fn hash_text(text: &str) -> u64 {
 impl Dictionary {
     /// A dictionary for about `rows` texts, whose table is big enough that the common case of
     /// many distinct texts never has to grow it.
-    fn for_rows(rows: usize) -> Self {
+    pub(crate) fn for_rows(rows: usize) -> Self {
         let size = (rows.saturating_mul(2))
             .clamp(1024, 1 << 23)
             .next_power_of_two();
@@ -123,7 +124,7 @@ impl Dictionary {
         }
     }
 
-    fn text(&self, code: usize) -> &str {
+    pub(crate) fn text(&self, code: usize) -> &str {
         let start = if code == 0 { 0 } else { self.ends[code - 1] };
         // The buffer holds only whole `str`s, copied end to end.
         // SAFETY: the buffer is only ever extended by whole `str`s, and `ends` holds the
@@ -131,11 +132,11 @@ impl Dictionary {
         unsafe { std::str::from_utf8_unchecked(&self.bytes[start..self.ends[code]]) }
     }
 
-    fn code(&mut self, text: &str) -> i64 {
+    pub(crate) fn code(&mut self, text: &str) -> i64 {
         self.code_hashed(text, hash_text(text))
     }
 
-    fn code_hashed(&mut self, text: &str, hash: u64) -> i64 {
+    pub(crate) fn code_hashed(&mut self, text: &str, hash: u64) -> i64 {
         let mut at = (hash as usize) & self.mask;
         loop {
             let slot = self.slots[at];
@@ -301,7 +302,7 @@ fn mix(value: u64) -> u64 {
 
 /// Python's `str.replace(old, new, count)` (a negative count replaces every occurrence), written
 /// to `out`.
-fn replace_literal(entry: &str, old: &str, new: &str, count: i64, out: &mut String) {
+pub(crate) fn replace_literal(entry: &str, old: &str, new: &str, count: i64, out: &mut String) {
     if old.is_empty() {
         let mut done = 0i64;
         let mut insert = |out: &mut String| {
@@ -341,7 +342,13 @@ fn clamp_index(value: i64, size: i64) -> i64 {
 }
 
 /// `str.slice(start, stop, step)` over the scalars of `entry`, written to `out`.
-fn step_slice(entry: &str, start: Option<i64>, stop: Option<i64>, step: i64, out: &mut String) {
+pub(crate) fn step_slice(
+    entry: &str,
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: i64,
+    out: &mut String,
+) {
     if step == 1 && entry.is_ascii() {
         // One byte a scalar: the slice is a range of bytes.
         let size = entry.len() as i64;
@@ -751,6 +758,107 @@ fn bytes_error(code: &str, message: impl Into<String>) -> Value {
     crate::entropy_error_value(code, message.into())
 }
 
+/// `native_arrow_text`: the offsets and bytes of a text column, `(dictionary: List[Text],
+/// codes: Array[i64], valid: Array[bool], max_bytes: Int)` to `Result[List[Bytes], StdError]`.
+/// A missing row is empty. The offsets are little-endian, 32 bits each when the text ends within
+/// them and 64 bits each otherwise. A column past `max_bytes`, or with a code outside the
+/// The rows `arrow_text` lays out at a time.
+const TEXT_RUN: usize = 1 << 16;
+
+/// dictionary, is an `Err`: the caller reads it the long way, which says why.
+pub(crate) fn arrow_text(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let entries = entries_of(&operands[0], span)?;
+    let (Value::Array(codes), Value::Array(valid)) = (&operands[1], &operands[2]) else {
+        return Err(invalid("expected Array", span));
+    };
+    let (ArrayData::I64(codes), ArrayData::Bool(valid)) = (&codes.data, &valid.data) else {
+        return Err(invalid("expected Array[i64] and Array[bool]", span));
+    };
+    let max = int_arg(&operands[3], span)?.max(0) as u64;
+    if valid.len() != codes.len() {
+        return Err(invalid("the codes and the mask differ in length", span));
+    }
+    let refuse =
+        |code: &str, message: &str| Ok(Value::ResultErr(Box::new(bytes_error(code, message))));
+    let texts: Vec<&[u8]> = entries.iter().map(|entry| entry.as_bytes()).collect();
+    // The bytes of each run of rows, which says where the run's text goes.
+    let mut totals = Vec::with_capacity(codes.len().div_ceil(TEXT_RUN));
+    for (codes, valid) in codes.chunks(TEXT_RUN).zip(valid.chunks(TEXT_RUN)) {
+        let mut length = 0usize;
+        for (&code, &present) in codes.iter().zip(valid) {
+            if present && !texts.is_empty() {
+                let Some(entry) = usize::try_from(code).ok().and_then(|at| texts.get(at)) else {
+                    return refuse("E_BYTES_RANGE", "a code is outside the entries");
+                };
+                length = length.saturating_add(entry.len());
+            }
+        }
+        totals.push(length);
+    }
+    let total = totals
+        .iter()
+        .fold(0u64, |sum, &length| sum.saturating_add(length as u64));
+    let narrow = total <= i32::MAX as u64;
+    let width = if narrow { 4 } else { 8 };
+    let held = total.saturating_add((codes.len() as u64 + 1) * width as u64);
+    if total > max || !usize::try_from(held).is_ok_and(|held| budget.allocate(held)) {
+        return refuse("E_BYTES_LIMIT", "the column holds too much text");
+    }
+    let mut data = vec![0u8; total as usize];
+    let mut offsets = vec![0u8; (codes.len() + 1) * width];
+    {
+        let mut jobs = Vec::with_capacity(totals.len());
+        let mut data_left = data.as_mut_slice();
+        let mut ends_left = &mut offsets[width..];
+        let mut base = 0usize;
+        for ((codes, valid), &length) in codes
+            .chunks(TEXT_RUN)
+            .zip(valid.chunks(TEXT_RUN))
+            .zip(&totals)
+        {
+            let (out, rest) = std::mem::take(&mut data_left).split_at_mut(length);
+            data_left = rest;
+            let (ends, rest) = std::mem::take(&mut ends_left).split_at_mut(codes.len() * width);
+            ends_left = rest;
+            jobs.push((codes, valid, base, out, ends));
+            base += length;
+        }
+        let threads = crate::parallel::threads_for_elements(codes.len());
+        let queue = std::sync::Mutex::new(jobs.into_iter());
+        let texts = &texts;
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((codes, valid, base, out, ends)) = next else {
+                return;
+            };
+            let mut at = 0usize;
+            for ((&code, &present), end) in
+                codes.iter().zip(valid).zip(ends.chunks_exact_mut(width))
+            {
+                if present && !texts.is_empty() {
+                    let entry = texts[code as usize];
+                    out[at..at + entry.len()].copy_from_slice(entry);
+                    at += entry.len();
+                }
+                let to = (base + at) as u64;
+                if width == 4 {
+                    end.copy_from_slice(&(to as u32).to_le_bytes());
+                } else {
+                    end.copy_from_slice(&to.to_le_bytes());
+                }
+            }
+        });
+    }
+    Ok(Value::ResultOk(Box::new(Value::List(Shared::new(vec![
+        Value::Bytes(offsets.into()),
+        Value::Bytes(data.into()),
+    ])))))
+}
+
 /// `native_bytes_expand`: the bytes between successive offsets for each code, one after another.
 pub(crate) fn bytes_expand(
     operands: &[Value],
@@ -1084,25 +1192,65 @@ pub(crate) fn bytes_gather(
             "the rows need more memory than the allocation limit allows",
         ))));
     }
-    let (start, stride, width, rows) = (
-        start as usize,
-        stride as usize,
-        width as usize,
-        rows as usize,
-    );
-    let mut out = Vec::with_capacity(total);
+    let (start, stride, width) = (start as usize, stride as usize, width as usize);
+    let mut out = vec![0u8; total];
     if width > 0 {
-        for row in 0..rows {
-            let at = start + row * stride;
-            let cell = &data[at..at + width];
-            if reverse {
-                out.extend(cell.iter().rev());
-            } else {
-                out.extend_from_slice(cell);
-            }
-        }
+        gather_rows(data, start, stride, width, reverse, &mut out);
     }
     Ok(Value::ResultOk(Box::new(Value::Bytes(Shared::new(out)))))
+}
+
+/// Fills `out` with the `width` bytes at `start + row * stride` of each row in turn, on several
+/// threads for a long column. The caller has checked that every row lies inside `data`.
+fn gather_rows(
+    data: &[u8],
+    start: usize,
+    stride: usize,
+    width: usize,
+    reverse: bool,
+    out: &mut [u8],
+) {
+    let threads = crate::parallel::threads_for_elements(out.len());
+    let done: Result<(), std::convert::Infallible> =
+        crate::parallel::for_each_chunk_mut(out, threads, |offset, chunk| {
+            // A chunk may begin and end inside a row.
+            let (mut row, mut within) = (offset / width, offset % width);
+            let mut rest = chunk;
+            if within == 0 && !reverse && (width == 8 || width == 4) {
+                let whole = rest.len() / width;
+                let (head, tail) = rest.split_at_mut(whole * width);
+                if width == 8 {
+                    for (cell, at) in head.chunks_exact_mut(8).zip(row..) {
+                        let from = start + at * stride;
+                        cell.copy_from_slice(&data[from..from + 8]);
+                    }
+                } else {
+                    for (cell, at) in head.chunks_exact_mut(4).zip(row..) {
+                        let from = start + at * stride;
+                        cell.copy_from_slice(&data[from..from + 4]);
+                    }
+                }
+                row += whole;
+                rest = tail;
+            }
+            while !rest.is_empty() {
+                let take = (width - within).min(rest.len());
+                let (cell, tail) = rest.split_at_mut(take);
+                let from = start + row * stride;
+                if reverse {
+                    for (k, byte) in cell.iter_mut().enumerate() {
+                        *byte = data[from + width - 1 - within - k];
+                    }
+                } else {
+                    cell.copy_from_slice(&data[from + within..from + within + take]);
+                }
+                rest = tail;
+                row += 1;
+                within = 0;
+            }
+            Ok(())
+        });
+    let Ok(()) = done;
 }
 
 /// Why a chunk of rows could not be read: the invocation was cancelled, or a row is not text in the encoding (the code and message
@@ -1232,6 +1380,26 @@ pub(crate) fn pickle_texts(
     pickle_texts_in(data.as_slice(), budget, span)
 }
 
+/// The dictionaries of consecutive chunks of rows (first row, row past the last, dictionary) as
+/// one, in the order of the rows; `codes` is rewritten to its codes. A negative code stays.
+fn merge_dictionaries(mut parts: Vec<(usize, usize, Dictionary)>, codes: &mut [i64]) -> Dictionary {
+    parts.cold_sort_by_key(|(first, _, _)| *first);
+    let mut parts = parts.into_iter();
+    let (_, _, mut dictionary) = parts.next().unwrap_or((0, 0, Dictionary::for_rows(0)));
+    for (first, last, part) in parts {
+        let mut remap = Vec::with_capacity(part.ends.len());
+        for (code, hash) in part.hashes.iter().enumerate() {
+            remap.push(dictionary.code_hashed(part.text(code), *hash));
+        }
+        for slot in &mut codes[first..last] {
+            if *slot >= 0 {
+                *slot = remap[*slot as usize];
+            }
+        }
+    }
+    dictionary
+}
+
 /// The same for a pickle held outside a Guion value (`native_pickle_texts_range` reads one from a file, so the 64 MiB a Bytes
 /// value may hold does not limit it): the allocation limit does.
 pub fn pickle_texts_in(data: &[u8], budget: &Budget, span: Span) -> Result<Value, RuntimeError> {
@@ -1250,23 +1418,33 @@ pub fn pickle_texts_in(data: &[u8], budget: &Budget, span: Span) -> Result<Value
         cells.len().saturating_mul(24).saturating_add(4096),
         span,
     )?;
-    let mut dictionary = Dictionary::for_rows(cells.len());
-    let mut codes: Vec<i64> = Vec::with_capacity(cells.len());
-    for cell in &cells {
-        match cell {
-            None => codes.push(-1),
-            Some((start, length)) => {
+    // As in `bytes_text_column`: each chunk of items has a dictionary of its own, and the
+    // dictionaries are merged in the order of the chunks, which is the order of first appearance.
+    let mut codes = vec![-1i64; cells.len()];
+    let kept: std::sync::Mutex<Vec<(usize, usize, Dictionary)>> = std::sync::Mutex::new(Vec::new());
+    let threads = crate::parallel::threads_for_elements(cells.len());
+    let read = crate::parallel::for_each_chunk_mut(&mut codes, threads, |first, out| {
+        let length = out.len();
+        let mut dictionary = Dictionary::for_rows(length);
+        for (code, cell) in out.iter_mut().zip(&cells[first..first + length]) {
+            if let Some((start, length)) = cell {
                 let bytes = &data[*start as usize..(*start + *length) as usize];
-                match std::str::from_utf8(bytes) {
-                    Ok(text) => codes.push(dictionary.code(text)),
-                    Err(_) => {
-                        release();
-                        return refuse("a pickled text is not UTF-8".to_owned());
-                    }
-                }
+                *code = dictionary.code(std::str::from_utf8(bytes).map_err(|_| ())?);
             }
         }
+        kept.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((first, first + length, dictionary));
+        Ok::<(), ()>(())
+    });
+    if read.is_err() {
+        release();
+        return refuse("a pickled text is not UTF-8".to_owned());
     }
+    let dictionary = merge_dictionaries(
+        kept.into_inner().unwrap_or_else(|e| e.into_inner()),
+        &mut codes,
+    );
     release();
     let array = ArrayValue::new(shape, ArrayData::I64(codes))
         .map_err(|(code, message)| RuntimeError::new(code, message, span))?;
@@ -1365,19 +1543,10 @@ pub(crate) fn bytes_text_column(
             TextFailure::Bad(code, message) => refuse(code, message),
         };
     }
-    let mut parts = kept.into_inner().unwrap_or_else(|e| e.into_inner());
-    parts.sort_by_key(|(first, _, _)| *first);
-    let mut parts = parts.into_iter();
-    let (_, _, mut dictionary) = parts.next().unwrap_or((0, 0, Dictionary::for_rows(0)));
-    for (first, last, part) in parts {
-        let mut remap = Vec::with_capacity(part.ends.len());
-        for (code, hash) in part.hashes.iter().enumerate() {
-            remap.push(dictionary.code_hashed(part.text(code), *hash));
-        }
-        for slot in &mut codes[first..last] {
-            *slot = remap[*slot as usize];
-        }
-    }
+    let dictionary = merge_dictionaries(
+        kept.into_inner().unwrap_or_else(|e| e.into_inner()),
+        &mut codes,
+    );
     let value = mapping_value(dictionary, codes, budget, span);
     release();
     Ok(Value::ResultOk(Box::new(value?)))
@@ -1528,6 +1697,117 @@ pub fn run_text(
             Ok(Value::OptionSome(Box::new(value?)))
         }
         _ => Err(invalid("not a text function", span)),
+    }
+}
+
+/// Why bytes and offsets are not a column of texts.
+pub(crate) enum Unfit {
+    Encoding,
+    Offsets,
+}
+
+/// `data` as text, when it is UTF-8 and `offsets` go up through it from a row's first character
+/// to the next. It is looked at once, in ranges, one a thread.
+pub(crate) fn checked_text<'a>(data: &'a [u8], offsets: &[i64]) -> Result<&'a str, Unfit> {
+    // Whether a character starts at `at`, as `str::is_char_boundary` answers.
+    let boundary = |at: i64| {
+        at >= 0
+            && data
+                .get(at as usize)
+                .map_or(at as u64 == data.len() as u64, |&b| (b as i8) >= -0x40)
+    };
+    let rows = offsets.len().saturating_sub(1);
+    let rising = !offsets.is_empty()
+        && offsets[0] >= 0
+        && offsets[rows] as u64 <= data.len() as u64
+        && crate::frames_packed::in_ranges(rows, |range| {
+            offsets[range.start..=range.end]
+                .windows(2)
+                .all(|pair| pair[0] <= pair[1])
+        })
+        .into_iter()
+        .all(|held| held);
+    // The bytes of each range of rows are UTF-8 on their own when a character starts at both of
+    // its ends; the first and last ranges take what no row names with them. So the whole is.
+    let sound = rising
+        && boundary(offsets[rows])
+        && if rows == 0 {
+            std::str::from_utf8(data).is_ok()
+        } else {
+            crate::frames_packed::in_ranges(rows, |range| {
+                let first = if range.start == 0 {
+                    0
+                } else {
+                    offsets[range.start] as usize
+                };
+                let last = if range.end == rows {
+                    data.len()
+                } else {
+                    offsets[range.end] as usize
+                };
+                offsets[range.clone()].iter().all(|&at| boundary(at))
+                    && std::str::from_utf8(&data[first..last]).is_ok()
+            })
+            .into_iter()
+            .all(|held| held)
+        };
+    if !sound {
+        return Err(if std::str::from_utf8(data).is_err() {
+            Unfit::Encoding
+        } else {
+            Unfit::Offsets
+        });
+    }
+    // SAFETY: the ranges `0..offsets[a]`, `offsets[a]..offsets[b]`, ..., `..data.len()` cover
+    // `data` end to end, rising offsets giving no gap, and each was found to be UTF-8 above;
+    // UTF-8 strings joined end to end are UTF-8.
+    Ok(unsafe { std::str::from_utf8_unchecked(data) })
+}
+
+#[cfg(test)]
+mod checked_text_tests {
+    use super::{checked_text, Unfit};
+
+    /// The check in ranges answers as reading the whole and each offset would.
+    #[test]
+    fn checked_text_answers_as_the_whole_read() {
+        let rows = if cfg!(miri) { 200 } else { 300_000 };
+        let mut data = Vec::new();
+        let mut offsets = vec![0i64];
+        for row in 0..rows {
+            data.extend_from_slice(["a", "é€", "", "🎈x"][row % 4].as_bytes());
+            offsets.push(data.len() as i64);
+        }
+        let holds = |data: &[u8], offsets: &[i64]| match checked_text(data, offsets) {
+            Ok(text) => {
+                assert_eq!(text.as_bytes(), data);
+                0
+            }
+            Err(Unfit::Encoding) => 1,
+            Err(Unfit::Offsets) => 2,
+        };
+        assert_eq!(holds(&data, &offsets), 0);
+        assert_eq!(holds(&data, &offsets[3..9]), 0);
+        assert_eq!(holds(&data, &[0]), 0);
+        assert_eq!(holds(b"", &[0]), 0);
+        assert_eq!(holds(&data, &[]), 2);
+        for at in [0, 1, rows / 2, rows - 1] {
+            let mut bad = data.clone();
+            bad[offsets[at] as usize] = 0xff;
+            assert_eq!(holds(&bad, &offsets), 1);
+            let mut off = offsets.clone();
+            off[at] = -1;
+            assert_eq!(holds(&data, &off), 2);
+            off[at] = data.len() as i64 + 1;
+            assert_eq!(holds(&data, &off), 2);
+        }
+        // the second row is `é€`: one past its first byte is inside a character
+        let mut inside = offsets.clone();
+        inside[1] += 1;
+        assert_eq!(holds(&data, &inside), 2);
+        let mut falling = offsets.clone();
+        falling.swap(1, 2);
+        assert_eq!(holds(&data, &falling), 2);
     }
 }
 

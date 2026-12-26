@@ -160,7 +160,9 @@ fn column_of(part: CsvColumn) -> Result[Column, StdError]:
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
-    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+    if part.kind == "packed_text":
+        return Ok(column_from_read_text(part.name, part.ints, part.dictionary, part.valid))
+    return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 fn frame_of_parts(parts: List[CsvColumn], where: Text) -> Result[Frame, StdError]:
     var seen: Map[Text, Int] = {}
@@ -293,7 +295,7 @@ fn index_of(frame: Frame, o: CsvReadOptions, leading: List[Text]) -> Result[Fram
 
 fn read_native_bytes(data: Bytes, o: CsvReadOptions, where: Text) -> Result[Frame, StdError]:
     let m = native_options(o)?
-    let read = csv_read_columns_bytes(data, m)
+    let read = csv_read_columns_bytes(data, column_packing_options(m))
     if not is_ok(read):
         return Err(read_failure(error(read), where))
     return finish_frame(frame_of_parts(unwrap(read), where)?, o)
@@ -325,7 +327,7 @@ pub fn frame_read_csv_opts(path: Text, o: CsvReadOptions) -> Result[Frame, StdEr
         return read_with_engine(path, o, empty_converters(), false, skip_none, false, bad_none, false)
     if plain_file(path, o):
         let m = native_options(o)?
-        let read = csv_read_columns_with(path, m)
+        let read = csv_read_columns_with(path, column_packing_options(m))
         if not is_ok(read):
             return Err(read_failure(error(read), path))
         return finish_frame(frame_of_parts(unwrap(read), path)?, o)
@@ -849,7 +851,7 @@ pub fn frame_csv_reader(path: Text, o: CsvReadOptions, chunk_rows: Int) -> Resul
             let _gone = fs_remove(temporary)
             return Err(file_failure(error(wrote), path))
         set target = temporary
-    let opened = csv_open_columns(target, m)
+    let opened = csv_open_columns(target, column_packing_options(m))
     if not is_ok(opened):
         if temporary != "":
             let _gone = fs_remove(temporary)
@@ -1047,6 +1049,17 @@ fn has_any(text: Text, chars: List[Text]) -> Bool:
             return true
     return false
 
+# Whether the texts of rows `from` up to `to` of a column held as offsets and bytes are all written as they are: `run`,
+# their bytes, holds no character that calls for quotes or an escape, and none is an empty text written as a pair of quotes.
+fn written_as_held(column: Column, from: Int, to: Int, run: Text, special: List[Text], empty_quoted: Bool) -> Result[Bool, StdError]:
+    if has_any(run, special):
+        return Ok(false)
+    if empty_quoted:
+        let part = column_take(column, array_i64_range(from, to, 1))
+        if array_any(array_ne_scalar(column_packed_op(part, 9, [""], [])?.ints, 0)):
+            return Ok(false)
+    return Ok(true)
+
 fn special_chars(o: CsvWriteOptions) -> List[Text]:
     var chars = [o.separator, "\n", "\r"]
     if o.quotechar != "":
@@ -1126,11 +1139,23 @@ fn float_written(value: Float64, o: CsvWriteOptions) -> Result[Text, StdError]:
         set shown = text_replace_native(shown, ".", o.decimal)
     return Ok(shown)
 
-fn plan_of(column: Column, o: CsvWriteOptions, special: List[Text], single: Bool, legacy_quote_empty: Bool) -> Result[CsvColumnPlan, StdError]:
+fn plan_of(raw: Column, o: CsvWriteOptions, special: List[Text], single: Bool, legacy_quote_empty: Bool) -> Result[CsvColumnPlan, StdError]:
     var entries: List[Text] = []
     var stamps: List[Text] = []
     var mode = 9
-    let kind = column_kind(column)
+    let kind = column_kind(raw)
+    # Packed text is written by the runtime from its bytes (mode 7), a piece of the file at a time.
+    if kind == "text" and column_packed(raw) and o.quoting != "all" and o.quoting != "nonnumeric":
+        if legacy_quote_empty:
+            set stamps = ["quote empty"]
+        return Ok(CsvColumnPlan(raw, 7, entries, stamps))
+    # A text column of more distinct texts than a piece of the file has rows is written row by row (mode 6): its entries
+    # written ahead would be handed over whole with every piece. `stamps` says whether an empty text is quoted.
+    if kind == "text" and (column_packed(raw) or len(column_dictionary(raw)) > write_chunk_rows()):
+        if legacy_quote_empty:
+            set stamps = ["quote empty"]
+        return Ok(CsvColumnPlan(raw, 6, entries, stamps))
+    let column = column_coded(raw)
     if kind == "text":
         set mode = 1
         for entry in column_dictionary(column):
@@ -1197,6 +1222,12 @@ fn plan_cells(plan: CsvColumnPlan, from: Int, to: Int, o: CsvWriteOptions, speci
             set out = list_push(out, na_written)
         else if plan.mode == 1:
             set out = list_push(out, plan.entries[array_get(column.codes, row)])
+        else if plan.mode == 6 or plan.mode == 7:
+            let text = unwrap(column_get_text(column, row))
+            if text == "" and len(plan.stamps) > 0:
+                set out = list_push(out, o.quotechar + o.quotechar)
+            else:
+                set out = list_push(out, written_field(text, false, o, special, single)?)
         else if plan.mode == 2:
             if numeric_clash:
                 set out = list_push(out, written_field(int_to_text(array_get(column.ints, row)), true, o, special, single)?)
@@ -1309,6 +1340,12 @@ fn csv_pieces(frame: Frame, o: CsvWriteOptions, legacy: Bool, start: Int, stop: 
                     set columns = list_push(columns, RowsColumn(plan.column, 2, [], ""))
                 else if plan.mode == 3:
                     set columns = list_push(columns, RowsColumn(plan.column, 3, [], ""))
+                else if plan.mode == 7:
+                    let run = column_packed_run(plan.column, row, to)?
+                    if written_as_held(plan.column, row, to, run, special, single or len(plan.stamps) > 0)?:
+                        set columns = list_push(columns, RowsColumn(column_packed_cells(plan.column), 6, [run], ""))
+                    else:
+                        set columns = list_push(columns, RowsColumn(plan.column, 0, plan_cells(plan, row, to, o, special, single, numeric_clash, na_written)?, ""))
                 else if plan.mode == 4:
                     set columns = list_push(columns, RowsColumn(plan.column, 5, ["False", "True"], ""))
                 else if plan.mode == 5:

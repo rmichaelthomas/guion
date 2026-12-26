@@ -11,6 +11,8 @@
 //! (`0x184D2A50` to `0x184D2A5F`) are skipped. A dictionary id is refused: no dictionary can be given.
 
 use crate::compress::{failure, limit_failure, CompressFailure};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 const MAGIC: u32 = 0x184D_2204;
 const SKIPPABLE_LOW: u32 = 0x184D_2A50;
@@ -89,8 +91,37 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(data.len() as u64).to_le_bytes());
     let header_check = (xxh32(&out[descriptor_start..], 0) >> 8) as u8;
     out.push(header_check);
-    for block in data.chunks(WRITE_BLOCK) {
-        let packed = crate::lz4::compress(block);
+    // The blocks are independent, so a long input is packed on several threads; the frame is the
+    // same whatever the number.
+    let blocks = data.len().div_ceil(WRITE_BLOCK);
+    let threads = crate::parallel::threads_for_elements(data.len()).min(blocks.max(1));
+    // The content checksum reads the input from end to end, so one of the threads makes it
+    // while the others pack.
+    let checksum = OnceLock::new();
+    let packed: Vec<Vec<u8>> = if threads <= 1 {
+        data.chunks(WRITE_BLOCK).map(crate::lz4::compress).collect()
+    } else {
+        let slots: Vec<OnceLock<Vec<u8>>> = (0..blocks).map(|_| OnceLock::new()).collect();
+        let next = AtomicUsize::new(0);
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            if at == 0 {
+                let first = checksum.set(xxh32(data, 0));
+                debug_assert!(first.is_ok(), "the checksum is made once");
+                continue;
+            }
+            let Some(block) = data.chunks(WRITE_BLOCK).nth(at - 1) else {
+                return;
+            };
+            let filled = slots[at - 1].set(crate::lz4::compress(block));
+            debug_assert!(filled.is_ok(), "each block is taken once");
+        });
+        slots
+            .into_iter()
+            .map(|slot| slot.into_inner().expect("every block was packed"))
+            .collect()
+    };
+    for (block, packed) in data.chunks(WRITE_BLOCK).zip(packed) {
         if packed.len() < block.len() {
             out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
             out.extend_from_slice(&packed);
@@ -100,7 +131,8 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
         }
     }
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&xxh32(data, 0).to_le_bytes());
+    let checksum = checksum.into_inner().unwrap_or_else(|| xxh32(data, 0));
+    out.extend_from_slice(&checksum.to_le_bytes());
     out
 }
 
@@ -419,5 +451,23 @@ mod tests {
             "{}",
             failed.message
         );
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::compress;
+
+    /// A frame packed on several threads is the frame one thread packs.
+    #[test]
+    fn threads_do_not_change_the_frame() {
+        let data: Vec<u8> = (0..3_000_000u32)
+            .map(|i| (i.wrapping_mul(i >> 7) >> 3) as u8)
+            .collect();
+        for length in [0, 1, 65_536, 65_537, 1_048_576, data.len()] {
+            let one = crate::parallel::with_forced_threads(1, || compress(&data[..length]));
+            let many = crate::parallel::with_forced_threads(5, || compress(&data[..length]));
+            assert_eq!(one, many, "{length} bytes");
+        }
     }
 }

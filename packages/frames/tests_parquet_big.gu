@@ -49,3 +49,30 @@ fn test_a_big_file_that_is_not_parquet_is_an_err() -> Unit:
     assert(is_ok(parquet_key_values(path)) == false)
     assert(is_ok(parquet_set_key_values(path, ["a"], ["b"])) == false)
     assert(unwrap(fs_size(path)) == 17 * 1048576)
+
+# A file of several flat columns and more than 65,536 rows is decoded a column to a thread; it gives what was written,
+# and a damaged one is an error.
+fn test_columns_decoded_together_are_the_columns_written() -> Unit:
+    let rows = 200000
+    let numbers = array_i64_range(0, rows, 1)
+    let some = array_gt_scalar(array_sub(numbers, array_mul_scalar(array_div_scalar(numbers, 7), 7)), 0)
+    let kept = array_where(some, numbers, array_i64_zeros([rows]))
+    let floats = array_mul_scalar(array_to_f64(kept), 0.5)
+    let names = unwrap(column_cast(column_from_i64("name", array_sub(numbers, array_mul_scalar(array_div_scalar(numbers, 1000), 1000)), some), "text"))
+    let frame = unwrap(frame_new([column_from_i64("id", numbers, array_bool_full([rows], true)), column_from_f64("x", floats, some), names, column_from_bool("even", array_eq_scalar(array_sub(numbers, array_mul_scalar(array_div_scalar(numbers, 2), 2)), 0), some)]))
+    for codec in ["snappy", "zstd", "none"]:
+        let path = "temp:columns-" + codec + ".parquet"
+        assert(unwrap(frame_write_parquet_options(frame, path, parquet_write_with_codec(parquet_write_options(), codec))) == rows)
+        let back = unwrap(frame_read_parquet(path))
+        assert(frame_rows(back) == rows)
+        assert(array_all(array_eq(column_ints(unwrap(frame_column(back, "id"))), numbers)))
+        assert(column_sum(unwrap(frame_column(back, "x"))) == column_sum(unwrap(frame_column(frame, "x"))))
+        assert(column_count(unwrap(frame_column(back, "x"))) == column_count(unwrap(frame_column(frame, "x"))))
+        assert(column_count(unwrap(frame_column(back, "name"))) == column_count(names))
+        assert(column_cell_text(unwrap(frame_column(back, "name")), rows - 1) == column_cell_text(names, rows - 1))
+        var damaged = unwrap(read_bytes(path))
+        let half = len(damaged) // 2
+        set damaged = bytes_join([bytes_slice(damaged, 0, 4), bytes_slice(damaged, half, len(damaged))])
+        let broken = "temp:broken-" + codec + ".parquet"
+        unwrap(write_bytes(broken, damaged))
+        assert(is_ok(frame_read_parquet(broken)) == false)

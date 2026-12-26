@@ -89,6 +89,69 @@ pub fn held_by_program() -> usize {
     in_use.max(held)
 }
 
+/// The size of a freed block from which its pages go back to the system while
+/// `return_freed_pages` is on.
+const RETURNED_BLOCK_BYTES: usize = 1024 * 1024;
+
+static RETURN_FREED: AtomicBool = AtomicBool::new(false);
+
+/// While on, a block of `RETURNED_BLOCK_BYTES` or more gives its pages back to the system as
+/// it is freed. The system allocator keeps a freed block's pages for the next request of its
+/// size, and until one comes they count as memory the process holds: a run that frees one
+/// form of a large value to make another turns this on around the free.
+pub fn return_freed_pages(on: bool) {
+    RETURN_FREED.store(on, Ordering::Relaxed);
+}
+
+/// What freeing a block of `RETURNED_BLOCK_BYTES` or more does before the block goes back to
+/// the system allocator. Out of line, so that a free of any other block sets up nothing for it.
+///
+/// # Safety
+/// As `return_pages`.
+#[cold]
+#[inline(never)]
+unsafe fn free_large(block: *mut u8, size: usize) {
+    if RETURN_FREED.load(Ordering::Relaxed) {
+        // SAFETY: the caller's.
+        unsafe { return_pages(block, size) };
+    }
+}
+
+/// Replaces the whole pages inside a block that is about to be freed with pages that hold
+/// nothing, so the old ones leave the process.
+///
+/// # Safety
+/// `block` is an allocation of `size` bytes that nothing reads again before it is freed.
+#[cfg(target_os = "macos")]
+unsafe fn return_pages(block: *mut u8, size: usize) {
+    // SAFETY: `sysconf` has no preconditions.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
+    if !page.is_power_of_two() {
+        return;
+    }
+    let start = (block as usize).saturating_add(page - 1) & !(page - 1);
+    let end = (block as usize).saturating_add(size) & !(page - 1);
+    if end > start {
+        // SAFETY: the pages from `start` to `end` lie inside the block. A fixed mapping over
+        // them keeps the addresses the allocator's and drops what they held. A failure
+        // leaves them as they were.
+        unsafe {
+            libc::mmap(
+                start as *mut libc::c_void,
+                end - start,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                -1,
+                0,
+            );
+        }
+    }
+}
+
+/// Elsewhere the system allocator gives a large block's pages back when it is freed.
+#[cfg(not(target_os = "macos"))]
+unsafe fn return_pages(_block: *mut u8, _size: usize) {}
+
 /// Gives the system back the pages of blocks the system allocator holds free. Blocks over
 /// `MAX_SMALL` are its own, and it keeps the pages of what was freed; `guion test` calls this
 /// between files, so that one file's peak is not still resident while the next one runs.
@@ -170,6 +233,10 @@ struct Local {
     guarded: bool,
     /// The thread's lists have been handed on; it only uses the shared state from now on.
     retired: bool,
+    /// The sweep count (`RELIEF`) this thread last saw. When a sweep has run since, the thread
+    /// hands its free lists to the shared state at its next refill or spill, so that the next
+    /// sweep sees them.
+    relief: usize,
 }
 
 impl Local {
@@ -182,6 +249,7 @@ impl Local {
         delta: 0,
         guarded: false,
         retired: false,
+        relief: 0,
     };
 }
 
@@ -303,6 +371,20 @@ static ROOM_TAKEN: AtomicUsize = AtomicUsize::new(0);
 
 /// A sweep is in progress; a second one does not start.
 static SWEEPING: AtomicBool = AtomicBool::new(false);
+
+/// How many sweeps have started. A sweep sees only the shared free lists and its own thread's,
+/// so each one asks the other threads for theirs (`Local::relief`).
+static RELIEF: AtomicUsize = AtomicUsize::new(0);
+
+/// A chunk that is not wholly free but has at least this many free bytes is opened by a sweep:
+/// its free blocks that lie side by side are joined into regions, room for blocks of any size.
+const OPEN_FREE_BYTES: usize = CHUNK_ROOM / 4;
+
+/// The bytes of the map of one opened chunk: a bit for each granule.
+const CHUNK_MAP_BYTES: usize = CHUNK_BYTES / GRANULE / 8;
+
+/// The free lists a thread holds before `release_thread_memory` hands them on.
+const RELEASE_BYTES: usize = 64 * 1024;
 
 /// The chunk that `block` lies in.
 #[inline]
@@ -432,6 +514,13 @@ unsafe fn spill_from(local: &mut Local, class: usize, shared: &Shared, spins: us
         unsafe { spill_retired(local, class, shared, spins) };
         return;
     }
+    if ptr::eq(shared, &SHARED) && local.relief != RELIEF.load(Ordering::Relaxed) {
+        // Everything goes, this list with it.
+        unsafe { answer_relief(local, shared, spins) };
+        if local.counts[class] <= local.spill_at[class] {
+            return;
+        }
+    }
     let keep = SPILL_LIMIT / 2;
     let mut cursor = local.heads[class];
     for _ in 1..keep {
@@ -528,6 +617,81 @@ unsafe fn pop_region(shared: &mut SharedState, size: usize) -> Option<(*mut u8, 
     None
 }
 
+/// Hands the thread's free lists to `shared`, waiting at most `spins` attempts for its lock. The
+/// thread keeps its bump region and goes on as before. If the lock cannot be taken the lists
+/// stay where they are.
+// Out of line: its lists take a frame the path of every free would otherwise set up.
+#[cold]
+#[inline(never)]
+unsafe fn hand_over(local: &mut Local, shared: &Shared, spins: usize) {
+    if local.retired {
+        return;
+    }
+    let mut lists = [(ptr::null_mut::<u8>(), ptr::null_mut::<u8>()); CLASSES];
+    for (class, list) in lists.iter_mut().enumerate() {
+        let head = local.heads[class];
+        if !head.is_null() {
+            let mut tail = head;
+            loop {
+                // SAFETY: the list holds valid free blocks of this thread.
+                let next = unsafe { tail.cast::<*mut u8>().read() };
+                if next.is_null() {
+                    break;
+                }
+                tail = next;
+            }
+            *list = (head, tail);
+        }
+    }
+    let handed = shared.try_with(spins, |state| {
+        for (class, &(head, tail)) in lists.iter().enumerate() {
+            if !head.is_null() {
+                // SAFETY: `tail` is the last block of a list no one else reaches.
+                unsafe { tail.cast::<*mut u8>().write(state.heads[class]) };
+                state.heads[class] = head;
+            }
+        }
+    });
+    if handed.is_some() {
+        local.heads = [ptr::null_mut(); CLASSES];
+        local.counts = [0; CLASSES];
+        local.spill_at = [SPILL_LIMIT; CLASSES];
+    }
+}
+
+/// Hands the free lists of the calling thread to the shared state when they hold at least
+/// `RELEASE_BYTES`, so that memory a worker thread freed serves the other threads while the
+/// worker waits for its next job. A worker calls it when a job ends.
+pub fn release_thread_memory() {
+    with_local(|local| {
+        let held: usize = local
+            .counts
+            .iter()
+            .enumerate()
+            .map(|(class, count)| count.saturating_mul((class + 1) * GRANULE))
+            .fold(0, usize::saturating_add);
+        if !local.retired && held >= RELEASE_BYTES {
+            // SAFETY: this is the calling thread's own storage, between allocator calls.
+            unsafe { hand_over(local, &SHARED, RETIRE_SPINS) };
+        }
+    });
+}
+
+/// At a refill or a spill: when a sweep has run since this thread last looked, its free lists go
+/// to the shared state, where the next sweep finds them.
+#[inline]
+unsafe fn answer_relief(local: &mut Local, shared: &Shared, spins: usize) {
+    if !ptr::eq(shared, &SHARED) {
+        return;
+    }
+    let relief = RELIEF.load(Ordering::Relaxed);
+    if local.relief != relief {
+        local.relief = relief;
+        // SAFETY: as for `hand_over`.
+        unsafe { hand_over(local, shared, spins) };
+    }
+}
+
 /// Hands the exiting thread's free lists and unused bump region to the shared state, and sends
 /// every later allocation or free on this thread straight there.
 unsafe fn retire(local: &mut Local) {
@@ -619,6 +783,7 @@ unsafe fn refill_from(local: &mut Local, class: usize, shared: &Shared, spins: u
     if local.retired {
         return unsafe { shared_alloc_from(class, shared, spins) };
     }
+    unsafe { answer_relief(local, shared, spins) };
     // At most `ADOPT_LIMIT` blocks are taken, the rest stay shared. Taking the whole list would
     // make the next free spill nearly all of it back, and every refill and spill after that walk
     // it again: a program that freed a million blocks at once would walk a million blocks every
@@ -708,9 +873,13 @@ fn sweep_is_due() -> bool {
 }
 
 /// Finds the chunks whose every byte is free and turns each into a region, room for blocks of any
-/// size. It counts the free bytes of each chunk from the free lists and regions of the shared state
-/// and of this thread, then takes the blocks of the wholly free chunks off those lists. What another
-/// thread holds in its own lists is not seen, so a chunk with such a block is left as it is.
+/// size, and opens the chunks that are not wholly free but have `OPEN_FREE_BYTES` free: their
+/// free blocks that lie side by side are joined into regions, so a chunk that one value keeps
+/// alive serves other sizes with the rest of its room. It counts the free bytes of each chunk
+/// from the free lists and regions of the shared state and of this thread, then takes the blocks
+/// of those chunks off the lists. What another thread holds in its own lists is not seen, so its
+/// blocks stay as they are; the sweep asks every thread to hand its lists on for the next one
+/// (`RELIEF`).
 ///
 /// The lists are taken out of the shared state while they are walked, so that no other thread waits
 /// for the lock meanwhile; one that finds them empty takes a chunk of its own.
@@ -719,6 +888,7 @@ unsafe fn sweep(local: &mut Local, shared: &Shared, spins: usize) {
     if SWEEPING.swap(true, Ordering::Acquire) {
         return;
     }
+    local.relief = RELIEF.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     let taken = shared.try_with(spins, |state| {
         (
             std::mem::replace(&mut state.heads, [ptr::null_mut(); CLASSES]),
@@ -752,14 +922,59 @@ unsafe fn sweep(local: &mut Local, shared: &Shared, spins: usize) {
             (*chunk_of(region)).free += (header.add(1).read() as usize) - (region as usize);
             region = header.read();
         }
-        // Take the blocks and regions of the wholly free chunks off the lists.
-        let keep = |head: &mut *mut u8| {
+        // The chunks to open get a map each, a bit for each granule, and `free` names the map:
+        // `OPENED + n` is the `n`th. `OPENED` is a bit no count of free bytes reaches.
+        const OPENED: usize = 1 << (usize::BITS - 1);
+        let mut opened = 0usize;
+        let mut chunk = chunks;
+        while !chunk.is_null() {
+            let free = (*chunk).free;
+            if (OPEN_FREE_BYTES..CHUNK_ROOM).contains(&free) {
+                opened += 1;
+            }
+            chunk = (*chunk).next;
+        }
+        let map_layout = Layout::from_size_align_unchecked(opened.max(1) * CHUNK_MAP_BYTES, 8);
+        let maps = if opened == 0 {
+            ptr::null_mut()
+        } else {
+            System.alloc_zeroed(map_layout)
+        };
+        if !maps.is_null() {
+            let mut next = 0usize;
+            let mut chunk = chunks;
+            while !chunk.is_null() {
+                let free = (*chunk).free;
+                if (OPEN_FREE_BYTES..CHUNK_ROOM).contains(&free) {
+                    (*chunk).free = OPENED + next;
+                    next += 1;
+                }
+                chunk = (*chunk).next;
+            }
+        }
+        // Marks the granules of a free block of an opened chunk in the chunk's map.
+        let mark = |block: *mut u8, bytes: usize| {
+            let chunk = chunk_of(block);
+            let index = (*chunk).free - OPENED;
+            if index >= opened {
+                return;
+            }
+            let map = maps.add(index * CHUNK_MAP_BYTES);
+            let first = (block as usize - chunk as usize) / GRANULE;
+            for granule in first..first + bytes / GRANULE {
+                *map.add(granule / 8) |= 1 << (granule % 8);
+            }
+        };
+        // Take the blocks and regions of the wholly free and of the opened chunks off the lists.
+        // `bytes_of` gives the length of a block of the list.
+        let keep = |head: &mut *mut u8, bytes_of: &dyn Fn(*mut u8) -> usize| {
             let mut kept = 0usize;
             let mut block = std::mem::replace(head, ptr::null_mut());
             let mut last: *mut u8 = ptr::null_mut();
             while !block.is_null() {
                 let next = block.cast::<*mut u8>().read();
-                if (*chunk_of(block)).free != CHUNK_ROOM {
+                let free = (*chunk_of(block)).free;
+                if free < CHUNK_ROOM {
                     if last.is_null() {
                         *head = block;
                     } else {
@@ -767,6 +982,8 @@ unsafe fn sweep(local: &mut Local, shared: &Shared, spins: usize) {
                     }
                     last = block;
                     kept += 1;
+                } else if free >= OPENED {
+                    mark(block, bytes_of(block));
                 }
                 block = next;
             }
@@ -777,27 +994,60 @@ unsafe fn sweep(local: &mut Local, shared: &Shared, spins: usize) {
         };
         let mut lasts = [ptr::null_mut::<u8>(); CLASSES];
         for class in 0..CLASSES {
-            lasts[class] = keep(&mut heads[class]).1;
-            local.counts[class] = keep(&mut local.heads[class]).0;
+            let bytes = (class + 1) * GRANULE;
+            lasts[class] = keep(&mut heads[class], &|_| bytes).1;
+            local.counts[class] = keep(&mut local.heads[class], &|_| bytes).0;
         }
-        let mut last_region = keep(&mut regions).1;
-        // Every wholly free chunk becomes one region, and the counts go back to 0.
-        let mut chunk = chunks;
-        while !chunk.is_null() {
-            if (*chunk).free == CHUNK_ROOM {
-                let start = chunk.cast::<u8>().add(GRANULE);
+        let mut last_region = keep(&mut regions, &|region| {
+            (region.cast::<*mut u8>().add(1).read() as usize) - (region as usize)
+        })
+        .1;
+        // Every wholly free chunk becomes one region, every run of free granules of an opened
+        // chunk a region or, where it is one granule, a block; and the counts go back to 0.
+        let mut give = |start: *mut u8, end: *mut u8| {
+            if (end as usize) - (start as usize) >= MIN_REGION {
                 start.cast::<*mut u8>().write(regions);
-                start
-                    .cast::<*mut u8>()
-                    .add(1)
-                    .write(chunk.cast::<u8>().add(CHUNK_BYTES));
+                start.cast::<*mut u8>().add(1).write(end);
                 regions = start;
                 if last_region.is_null() {
                     last_region = start;
                 }
+            } else {
+                start.cast::<*mut u8>().write(heads[0]);
+                heads[0] = start;
+                if lasts[0].is_null() {
+                    lasts[0] = start;
+                }
+            }
+        };
+        let mut chunk = chunks;
+        while !chunk.is_null() {
+            let free = (*chunk).free;
+            let base = chunk.cast::<u8>();
+            if free == CHUNK_ROOM {
+                give(base.add(GRANULE), base.add(CHUNK_BYTES));
+            } else if free >= OPENED {
+                let map = maps.add((free - OPENED) * CHUNK_MAP_BYTES);
+                let granules = CHUNK_BYTES / GRANULE;
+                let is_free = |granule: usize| *map.add(granule / 8) & (1 << (granule % 8)) != 0;
+                let mut granule = 1;
+                while granule < granules {
+                    if !is_free(granule) {
+                        granule += 1;
+                        continue;
+                    }
+                    let first = granule;
+                    while granule < granules && is_free(granule) {
+                        granule += 1;
+                    }
+                    give(base.add(first * GRANULE), base.add(granule * GRANULE));
+                }
             }
             (*chunk).free = 0;
             chunk = (*chunk).next;
+        }
+        if !maps.is_null() {
+            System.dealloc(maps, map_layout);
         }
         // If the lock cannot be taken any more the process is exiting, and the lists are leaked.
         let _ = shared.try_with(spins, |state| {
@@ -841,6 +1091,10 @@ unsafe impl GlobalAlloc for PoolAllocator {
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if !is_small(&layout) {
             HELD_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+            if layout.size() >= RETURNED_BLOCK_BYTES {
+                // SAFETY: the block is the caller's to free, `layout.size()` bytes long.
+                unsafe { free_large(block, layout.size()) };
+            }
             return unsafe { System.dealloc(block, layout) };
         }
         let class = class_of(layout.size());
@@ -1197,6 +1451,85 @@ mod tests {
         println!("32 phases of {PHASE} bytes grew held bytes by {grown}");
         assert!(grown < 3 * PHASE, "held bytes grew by {grown}");
         assert_eq!(kept.len(), 32);
+    }
+
+    /// A chunk that one value keeps alive serves other sizes with the rest of its room: after
+    /// 64-byte blocks fill 32 MB and all but one in every chunk are freed, 256-byte blocks of
+    /// the same total fit in the room they left.
+    #[test]
+    fn a_chunk_one_value_keeps_alive_serves_other_sizes() {
+        if !isolated("pool_alloc::tests::a_chunk_one_value_keeps_alive_serves_other_sizes") {
+            return;
+        }
+        const BYTES: usize = 32 * 1024 * 1024;
+        let before = held_bytes();
+        let mut small = patterned(64, BYTES);
+        let per_chunk = CHUNK_BYTES / 64;
+        // One block in each chunk's worth stays.
+        let mut kept = Vec::new();
+        for (at, block) in small.drain(..).enumerate() {
+            if at % per_chunk == per_chunk / 2 {
+                kept.push((at, block));
+            }
+        }
+        let filled = held_bytes().saturating_sub(before);
+        // Other sizes, each in turn, as much again: every sweep finds the last size's room.
+        for size in [256usize, 128, 512, 48] {
+            let blocks = patterned(size, BYTES * 3 / 4);
+            assert!(intact(&blocks), "blocks of {size} bytes overlap");
+        }
+        assert!(kept
+            .iter()
+            .all(|(at, block)| block.iter().all(|&byte| byte == (at % 251) as u8)));
+        let grown = held_bytes().saturating_sub(before);
+        println!("{filled} bytes held after the first size, {grown} after four more");
+        assert!(
+            grown < filled + filled / 2,
+            "held bytes grew from {filled} to {grown}"
+        );
+    }
+
+    /// What a thread that goes on living freed is handed on when it says its job is over, and
+    /// another thread then allocates from it without taking new chunks.
+    #[test]
+    fn a_waiting_thread_releases_what_it_freed() {
+        if !isolated("pool_alloc::tests::a_waiting_thread_releases_what_it_freed") {
+            return;
+        }
+        // Fewer blocks of each size than a list holds before it spills, so nothing the worker
+        // frees leaves it on its own.
+        let make = || -> Vec<Vec<u8>> {
+            (16..=512)
+                .step_by(16)
+                .flat_map(|size| (0..SPILL_LIMIT / 2).map(move |at| vec![(at % 251) as u8; size]))
+                .collect()
+        };
+        let bytes: usize = (16..=512)
+            .step_by(16)
+            .map(|size| size * (SPILL_LIMIT / 2))
+            .sum();
+        let (job, jobs) = std::sync::mpsc::channel::<Vec<Vec<u8>>>();
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        // The worker frees what it is sent and then waits, as a pool thread does.
+        let worker = std::thread::spawn(move || {
+            while let Ok(blocks) = jobs.recv() {
+                drop(blocks);
+                super::release_thread_memory();
+                done.send(()).unwrap();
+            }
+        });
+        let blocks = make();
+        let before = held_bytes();
+        job.send(blocks).unwrap();
+        finished.recv().unwrap();
+        // The same again, on this thread, while the worker still lives.
+        let again = make();
+        assert_eq!(again.len(), 32 * (SPILL_LIMIT / 2));
+        let grown = held_bytes().saturating_sub(before);
+        println!("{bytes} bytes freed by the worker; held bytes grew by {grown}");
+        assert!(grown < bytes / 8, "held bytes grew by {grown}");
+        drop(job);
+        worker.join().unwrap();
     }
 
     #[test]

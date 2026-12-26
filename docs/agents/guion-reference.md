@@ -64,6 +64,7 @@ Everyday forms: see `docs/reference.md`.
 - The complete `std:regex` (format 104) adds Python's `re` features on Guion's own engine: backreferences, lookahead and lookbehind, atomic groups, possessive quantifiers and conditionals (these run on a backtracking engine that stops with `E_REGEX_LIMIT` after a step budget; every other pattern runs on automata in time linear in the subject), compiled patterns (`regex_compile`), match records with scalar positions, `regex_sub`, `regex_split_limit`, `regex_replace_count` and `regex_replace_with`, and the error codes `E_REGEX_SYNTAX`, `E_REGEX_SIZE`, `E_REGEX_LIMIT`, `E_REGEX_FLAGS` and `E_REGEX_TEMPLATE`. Unicode classes and case folding are Unicode 18.0.0. See `docs/reference.md`.
 - XML, text encodings and mail (artifact format 105): `std:xml` reads, edits and writes XML 1.0 with namespaces (`xml_parse`, `xml_parse_limits`, `xml_new`, the node readers `xml_root`, `xml_kind`, `xml_name`, `xml_attributes`, `xml_attribute`, `xml_children`, `xml_child_elements`, `xml_parent`, `xml_text`, the editors `xml_set_attribute`, `xml_remove_attribute`, `xml_set_text`, `xml_append_element`, `xml_insert_element_before`, `xml_append_text`, `xml_remove`, `xml_render`, the stream `xml_reader`, `xml_reader_file`, `xml_next`, `xml_skip`, the writer `xml_writer`, `xml_write_declaration`, `xml_write_start`, `xml_write_text`, `xml_write_end`, `xml_writer_finish`, and `xml_escape_text`, `xml_escape_attribute`); a DOCTYPE with an internal subset and every entity declaration are refused, and an unedited UTF-8 document renders back byte for byte. The errors are `E_XML_PARSE`, `E_XML_ENCODING`, `E_XML_DOCTYPE`, `E_XML_NAMESPACE`, `E_XML_LIMIT`, `E_XML_NODE`, `E_XML_EDIT` and `E_XML_WRITE`. `std:encoding` decodes every WHATWG Encoding Standard encoding (`encoding_decode`, `encoding_decode_strict`, `encoding_name`; `E_ENCODING_LABEL`, `E_ENCODING_INVALID`, `E_ENCODING_UNAVAILABLE`) and has `quoted_printable_decode` and `quoted_printable_encode`. `std:mime` parses mail tolerantly (`mime_parse`, with defects named by stable codes), reads headers, addresses, dates, ids, bodies and attachments, and builds messages (`mime_build`); the errors are `E_MIME_PARSE`, `E_MIME_LIMIT` and `E_MIME_DRAFT`. See `docs/reference.md`.
 - Sealing, strict DAG-CBOR decoding, multiformats and merging (artifact format 107): `std:crypto` seals with XChaCha20-Poly1305 (`crypto_seal`, `crypto_seal_with_nonce`, `crypto_open`; `E_SEAL_FORMAT`, `E_SEAL_OPEN`, `E_CRYPTO_INPUT`). `std:encoding` decodes canonical DAG-CBOR strictly (`dagcbor_decode`; `E_DAGCBOR_DECODE`) and has base32 lower (`E_BASE32`), varints (`varint_encode`, `varint_decode`; `E_VARINT`), base58btc (`E_BASE58`), multibase (`E_MULTIBASE`), Ed25519 `did:key` (`did_key_from_ed25519`, `did_key_ed25519_public_key`; `E_DID_KEY`) and CIDv1 (`CidParts`, `cid_v1`, `cid_v1_bytes`, `cid_parse`, `cid_from_bytes`; `E_CID`). `std:merge` has hybrid logical clocks (`hlc_zero`, `hlc_send`, `hlc_receive`, `hlc_compare`, `hlc_to_text`, `hlc_from_text`; `E_HLC`, `E_HLC_DRIFT`, `E_HLC_COUNTER`), last-write-wins values (`lww_merge`) and Fugue sequences (`fugue_new`, `fugue_insert_at`, `fugue_remove_at`, `fugue_apply_insert`, `fugue_apply_remove`, `fugue_length`, `fugue_pending`, `fugue_id_at`, `fugue_index_of`, `fugue_slices`, and snapshots `fugue_encode` and `fugue_decode`; `E_MERGE_ID`, `E_MERGE_RUN`, `E_MERGE_INDEX`, `E_MERGE_SNAPSHOT`). Only the sealing and decoding functions need format 107; the rest are written in Guion. See `docs/reference.md`.
+- HTML, writing calendars and contacts, and days (artifact format 118): `std:html` reads HTML by the HTML Standard's parser (`html_parse`, `html_parse_fragment`), finds and edits elements (`html_select`, `html_set_attribute`, `html_render`), gives the text of a page (`html_to_text`), decodes and escapes character references and cleans untrusted HTML to an allow-list (`html_sanitize`); `calendar_write` and `vcard_write` write what the parsers read; `std:time` has `date_to_days`, `date_add_months` and the like. All are pure.
 - Mail servers, mailbox files, contacts and Outlook files (no format change; written in Guion): `std:imap` and `std:smtp` are state machines over bytes the caller moves (`imap_receive`, `smtp_receive`; every call returns the new state, the bytes to send and the events). `std:mbox` reads a mailbox file through a window (`mbox_next`), `std:vcard` vCard 2.1 to 4.0 (`vcard_parse`), and `std:pst` Outlook files of versions 14, 15, 23 and later (`pst_open`, `pst_items`, `pst_message`, `pst_message_mime`, `pst_contact`, `pst_appointment`). `std:calendar` has `calendar_parse_full`, and `std:fs` has `fs_read_range`. None of them traps on damaged input: it is an `Err` or a named problem.
 - Exact decimals (no format change; written in Guion): `std:decimal` has `record Decimal: coefficient: Int, exponent: Int` (value = coefficient x 10^exponent) and follows IEEE 754 decimal128 and Python's `decimal` in the context `prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144`: a result is the exact value rounded once, half to even, to at most 34 significant digits; the adjusted exponent of a non-zero result lies in -6143 to 6144 (above it is `R_DECIMAL_OVERFLOW`; below it the result is subnormal, rounded to a multiple of 10^-6176, and may be zero); there is no NaN, no infinity and no negative zero. Every Decimal a public function returns is normalized (trailing zeros stripped, zero is `Decimal(0, 0)`), so `==` is equality of value. Functions: `decimal_zero`, `decimal_from_int`, `decimal_parse(text)` (optional sign, digits with an optional point, optional exponent; nothing else, `E_DECIMAL_PARSE`), `decimal_to_text` (plain notation for exponents -40 to 40, scientific otherwise; `decimal_parse` reads it back), `decimal_add`, `decimal_sub`, `decimal_mul`, `decimal_div` (`1 / 3` is 34 threes), `decimal_div_floor` and `decimal_rem` (as `//` and `%` for Int; the integer part of the quotient must have at most 34 digits), `decimal_neg`, `decimal_abs`, `decimal_compare` (-1, 0 or 1), `decimal_round(value, places, mode)` (negative places round to tens; modes `"half_even"`, `"half_up"`, `"down"`, `"up"`, `"floor"`, `"ceiling"`; another mode is `E_DECIMAL_MODE`), `decimal_pow_int(base, exponent)` (the exact power rounded once, for a negative exponent the exact reciprocal rounded once), `decimal_is_integer`, `decimal_to_int` (truncates toward zero), `decimal_to_float` and `decimal_from_float` (`0.1` becomes exactly 0.1, and the round trip of any finite Float64 is exact). The elementary functions are correctly rounded (the exact value rounded once, in the same context) and computed over `Int` alone, so they give the same result on every platform: `decimal_sqrt`, `decimal_exp`, `decimal_ln`, `decimal_log10`, `decimal_log(x, base)`, `decimal_pow(base, exponent)` (any exponent; an exact power is found and returned exactly rounded), `decimal_sin`, `decimal_cos`, `decimal_tan` (radians, any magnitude), `decimal_asin`, `decimal_acos`, `decimal_atan`, `decimal_atan2(y, x)` and `decimal_pi()` (3.141592653589793238462643383279503); an argument outside the domain is `R_DECIMAL_DOMAIN`. The error codes are `E_DECIMAL_PARSE`, `E_DECIMAL_MODE`, `R_DECIMAL_OVERFLOW`, `R_DECIMAL_DOMAIN`, `R_DIV_ZERO` (a zero divisor, `0 / 0`, `0^0`, 0 to a negative power) and `R_FLOAT_NONFINITE`; an Int beyond `max_integer_digits` is the runtime's `R_INTEGER_LIMIT`. Guion's own `Int` and `Float64` rules are unchanged. See `docs/reference.md`. Example: `decimal_add` of the parsed `"0.1"` and `"0.2"` has `decimal_to_text` `"0.3"`.
 - Formulas, version 1 (no format change; written in Guion): `std:formula` compiles spreadsheet-style formulas once and evaluates them many times, with exact Decimal arithmetic and no clock, file, network or random number. `formula_compile(source, version)` returns `Result[Formula, FormulaError]` (`FormulaError(code, message, start, end)`, offsets in Unicode scalars); `formula_versions()` is `[1]`; `formula_refs` and `formula_ranges` list the `ref("key")` and `range(ref("first"), ref("last"))` uses (keys are the caller's own); `formula_eval(f, values, blocks, now_ms, zone)` returns an `FValue` of kind `"empty"`, `"number"`, `"text"`, `"bool"`, `"date"` (whole days since 1970-01-01), `"money"` (a Decimal and an ISO 4217 code) or `"error"`, built with `fv_empty`, `fv_number`, `fv_text`, `fv_bool`, `fv_date`, `fv_money` and `fv_error`; `formula_source` gives the canonical spelling; `formula_error_name(code)` maps an error code to `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#N/A` or `#NUM!`. Every function is computed in Decimal by Guion code, with no Float64, so a formula gives the same result on every platform: `sqrt`, `exp`, `ln`, `log`, `log10`, the trigonometric functions, `power` and the square root, powers and logarithm inside the statistics and finance functions are std:decimal's correctly rounded functions, and `rate` and `irr` are Newton's method in Decimal with a fixed rule. The language has `+ - * / // %`, `== != < <= > >=`, `and`, `or`, `not`, numbers, texts and function calls (`sum`, `if`, `power`, `choose` and 106 more: the 110 functions of the OpenFormula 1.4 "Small Group", in math, information, text, date and time, statistics, database, finance and lookup). There is no implicit conversion between kinds (`"1" + 1` and `1 + true` are errors), comparing different kinds is `R_FORMULA_TYPE`, money arithmetic rounds half-even to the minor units of the currency, text compares by Unicode scalar value, and an error operand propagates (the leftmost wins). The compile-time codes are `E_FORMULA_SYNTAX`, `E_FORMULA_FUNCTION`, `E_FORMULA_ARITY`, `E_FORMULA_RANGE`, `E_FORMULA_TYPE`, `E_FORMULA_LIMIT` (a source over 8,192 bytes, nesting over 64) and `E_FORMULA_VERSION`; the run-time codes are `R_FORMULA_TYPE`, `R_FORMULA_CURRENCY`, `R_FORMULA_NUM`, `R_FORMULA_REF`, `R_FORMULA_NA`, `R_DIV_ZERO` and `R_DECIMAL_OVERFLOW`. Spreadsheet notation both ways: `formula_from_spreadsheet(text, separator, version)` reads `=SUM(A1:A9)` as typed (separator `","` or `";"`), `formula_to_spreadsheet(source, version, names, separator)` writes it back, and `formula_rename_refs(source, version, keys)` renames references, with the codes `E_FORMULA_SEPARATOR`, `E_FORMULA_SHEET_OPERATOR`, `E_FORMULA_SHEET_LITERAL`, `E_FORMULA_SHEET_REF` and `E_FORMULA_SHEET_GROUPING`. Currency minor units come from `std:currency_data` (`currency_minor_units(code) -> Option[Int]`, generated from the ISO 4217 list by `cargo xtask currency-data`). A formula version is permanent: `formula_compile(source, 1)` gives the same answers in every Guion release, as recorded in `language/conformance/formula-1/` (see `docs/stability-policy.md`). Example: `formula_compile("sum(ref(\"a\"), ref(\"b\")) * 2", 1)` with `a` set to `fv_number` of 0.1 and `b` to 0.2 evaluates to the number 0.6. See `docs/reference.md`.
@@ -427,6 +428,8 @@ native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text
 native_archive_zip_pack_method(List[Text], List[Bytes], List[Int], List[Int], List[Text], Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
+native_arrow_column(List[Bytes], Array[i64], Int, Int) -> Record[ColumnParts]
+native_arrow_text(List[Text], Array[i64], Array[bool], Int) -> Result[List[Bytes], Record[StdError]]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -495,6 +498,7 @@ native_deflate_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_decompress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_gzip_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_zlib_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_document_read(Bytes, Text, Int, List[Int]) -> Result[Record[Document], Record[StdError]]
 native_f64_blank(Bytes, Int) -> Bytes
 native_f64_finite_flags(Bytes, Int) -> Array[bool]
 native_f64_infinite_rows(Bytes, Int) -> Array[i64]
@@ -554,7 +558,18 @@ native_gzip_compress(Bytes) -> Bytes
 native_gzip_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_hex_decode(Text) -> Option[Bytes]
 native_hex_encode(Bytes) -> Text
+native_html_decode(Text, Bool) -> Text
+native_html_encode(Text) -> Text
+native_html_inner_text(Text, Text, Bool, Bool, Text, Text) -> Result[Text, Record[StdError]]
 native_html_parse(Bytes) -> Result[Record[HtmlNodes], Record[StdError]]
+native_html_read(Bytes, Text, Bool, List[Int]) -> Result[Record[HtmlDocument], Record[StdError]]
+native_html_sanitize(Text, List[Text], List[Text], List[Text], Bool, Bool, Bool) -> Result[Record[HtmlSanitized], Record[StdError]]
+native_html_table(List[Text], List[Text], List[Int], List[Int], List[Int], List[Int], List[Int], List[Text], List[Text], Int, Bool, List[Int], Int, List[Int], Bool, Int) -> Result[Record[HtmlTableCells], Record[StdError]]
+native_image_encode(List[Record[ImageFrame]], Text, List[Int]) -> Result[Bytes, Record[StdError]]
+native_image_metadata(Bytes) -> Result[Record[ImageMetadata], Record[StdError]]
+native_image_probe(Bytes) -> Result[Record[ImageInfo], Record[StdError]]
+native_image_read(Bytes, Int, Int) -> Result[List[Record[ImageFrame]], Record[StdError]]
+native_image_transform(Record[Image], Text, Text, List[Int]) -> Result[Record[Image], Record[StdError]]
 native_json_read_columns(Bytes, Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]
 native_log_append(Text, Text) -> Result[Unit, FileError]
 native_log_default_level() -> Text
@@ -585,6 +600,7 @@ native_math_sin(Float64) -> Float64
 native_math_sinh(Float64) -> Float64
 native_math_tan(Float64) -> Float64
 native_math_tanh(Float64) -> Float64
+native_moments(Array[f64]) -> Array[f64]
 native_net_close(Int) -> Result[Unit, List[Text]]
 native_net_local_port(Int) -> Result[Int, List[Text]]
 native_net_peer_address(Int) -> Result[Text, List[Text]]
@@ -607,6 +623,7 @@ native_orc_rle_decode(Bytes, Int, Int) -> Result[Array[i64], Record[StdError]]
 native_orc_rle_encode(Array[i64], Int) -> Bytes
 native_orc_spread_f64(Array[f64], Array[bool]) -> Result[Array[f64], Record[StdError]]
 native_orc_spread_i64(Array[i64], Array[bool]) -> Result[Array[i64], Record[StdError]]
+native_packed_text(Int, Array[u8], Array[i64], Array[i64], List[Text], List[Int], Int) -> Result[Record[PackedTexts], Record[StdError]]
 native_parquet_read_columns(Text, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes(Bytes, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes_keyed(Bytes, List[Text], Record[ParquetKeys]) -> Result[List[Record[ParquetColumn]], FileError]
@@ -619,6 +636,7 @@ native_parquet_schema(Text) -> Result[List[Record[ParquetField]], FileError]
 native_parquet_schema_keyed(Text, Record[ParquetKeys]) -> Result[List[Record[ParquetField]], FileError]
 native_parquet_write_columns(Text, List[Record[ParquetColumn]], Text) -> Result[Int, FileError]
 native_parquet_write_columns_keyed(Text, List[Record[ParquetColumn]], Text, Record[ParquetKeys]) -> Result[Int, FileError]
+native_pdf_read(Bytes, Text, Int, Int, Int, List[Int]) -> Result[Record[PdfContent], Record[StdError]]
 native_percent_decode(Text) -> Option[Text]
 native_percent_encode(Text) -> Text
 native_pickle_texts(Bytes) -> Result[Record[TextMapping], Record[StdError]]
@@ -657,6 +675,9 @@ native_regex_split(Text, Text) -> Result[List[Text], Text]
 native_regex_split_limit(Text, Int, Text, Int) -> Result[List[Text], Record[StdError]]
 native_regex_sub(Text, Int, Text, Text, Int) -> Result[Text, Record[StdError]]
 native_render_rows(List[Array[i64]], List[Array[f64]], List[Array[bool]], List[List[Text]], List[Text]) -> Text
+native_round_even(Array[f64], Float64, Bool) -> Array[f64]
+native_rtf_text(Bytes) -> Record[RtfText]
+native_running_extreme(Array[f64], Array[bool], Bool) -> Array[f64]
 native_runtime_limit(Text) -> Int
 native_sas_expand(Bytes, Array[i64], Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
 native_sas_pages(Bytes, Int, Int, Int, Int, Int, Int) -> Result[Array[i64], Record[StdError]]
@@ -715,6 +736,8 @@ native_toml_put_text(TomlDocument, List[Text], Text) -> Result[Unit, Record[StdE
 native_toml_remove(TomlDocument, List[Text]) -> Result[Bool, Record[StdError]]
 native_toml_render(TomlDocument) -> Text
 native_toml_version(TomlDocument) -> Text
+native_unicode_bidi_levels(Text, Text) -> Result[List[Int], Record[StdError]]
+native_unicode_bidi_reorder(Text, Text) -> Result[Text, Record[StdError]]
 native_unicode_case(Text, Text, Text) -> Text
 native_unicode_caseless_eq(Text, Text, Bool) -> Bool
 native_unicode_compare(Text, Text, Text) -> Result[Int, Record[StdError]]
@@ -727,6 +750,10 @@ native_unicode_segments(Text, Text) -> Result[List[Text], Record[StdError]]
 native_unicode_sort_key(Text, Text) -> Result[Bytes, Record[StdError]]
 native_unicode_version() -> Text
 native_unicode_width(Text) -> Int
+native_workbook_read(Bytes, List[Int]) -> Result[Record[Workbook], Record[StdError]]
+native_workbook_write(Record[Workbook], Text) -> Result[Bytes, Record[StdError]]
+native_xlsx_shared_strings(Bytes, List[Int]) -> Result[List[Text], Record[StdError]]
+native_xlsx_sheet(Bytes, List[Int], List[Int], List[Text], Int) -> Result[Record[XlsxCells], Record[StdError]]
 native_xml_append_element(XmlDocument, Int, Text, Text, Text) -> Result[Int, Record[StdError]]
 native_xml_append_text(XmlDocument, Int, Text) -> Result[Int, Record[StdError]]
 native_xml_attribute(XmlDocument, Int, Text, Text) -> Option[Text]
@@ -741,6 +768,7 @@ native_xml_kind(XmlDocument, Int) -> Text
 native_xml_name(XmlDocument, Int) -> List[Text]
 native_xml_new(Text, Text, Text) -> Result[XmlDocument, Record[StdError]]
 native_xml_next(XmlReader) -> Result[List[Text], Record[StdError]]
+native_xml_next_event(XmlReader) -> Result[Record[XmlEvent], Record[StdError]]
 native_xml_parent(XmlDocument, Int) -> Int
 native_xml_parse(Bytes, List[Int]) -> Result[XmlDocument, Record[StdError]]
 native_xml_reader(Bytes, List[Int]) -> Result[XmlReader, Record[StdError]]
@@ -750,6 +778,7 @@ native_xml_remove(XmlDocument, Int) -> Result[Unit, Record[StdError]]
 native_xml_remove_attribute(XmlDocument, Int, Text, Text) -> Result[Bool, Record[StdError]]
 native_xml_render(XmlDocument) -> Bytes
 native_xml_root(XmlDocument) -> Int
+native_xml_rows(XmlDocument, List[Int], Bool, Bool, Bool, Int) -> Result[Record[XmlRows], Record[StdError]]
 native_xml_set_attribute(XmlDocument, Int, Text, Text, Text, Text) -> Result[Unit, Record[StdError]]
 native_xml_set_text(XmlDocument, Int, Text) -> Result[Unit, Record[StdError]]
 native_xml_skip(XmlReader) -> Result[Bool, Record[StdError]]
@@ -853,6 +882,13 @@ std:bytes — pub fn bytes_split(value: Bytes, delimiter: Bytes) -> List[Bytes]
 std:bytes — pub fn bytes_replace(value: Bytes, needle: Bytes, replacement: Bytes) -> Bytes
 std:calendar — pub fn calendar_parse(source: Text) -> Result[List[CalendarEvent], StdError]
 std:calendar — pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[CalendarFull, StdError]
+std:calendar — pub fn calendar_new(events: List[CalendarFullEvent], name: Text = "") -> CalendarFull
+std:calendar — pub fn calendar_todo(uid: Text, summary: Text, due: CalendarTime) -> CalendarTodo
+std:calendar — pub fn calendar_journal(uid: Text, summary: Text, start: CalendarTime) -> CalendarJournal
+std:calendar — pub fn calendar_on(day: Date) -> CalendarTime
+std:calendar — pub fn calendar_at(local: LocalDateTime, zone: Text) -> Result[CalendarTime, TimeError]
+std:calendar — pub fn calendar_event(uid: Text, summary: Text, start: CalendarTime, end: CalendarTime) -> CalendarFullEvent
+std:calendar — pub fn calendar_write(calendar: CalendarFull, stamp: Instant, method: Text = "", product: Text = "-//Guion//std:calendar//EN") -> Result[Text, StdError]
 std:cli — pub fn parse_cli(arguments: List[Text], options: List[CliOption]) -> Result[CliArgs, FileError]
 std:cms — pub fn der_tlv(tag: Int, body: Bytes) -> Bytes
 std:cms — pub fn der_sequence(items: List[Bytes]) -> Bytes
@@ -1033,6 +1069,13 @@ std:decimal — pub fn decimal_atan(x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_atan2(y: Decimal, x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_asin(x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_acos(x: Decimal) -> Result[Decimal, StdError]
+std:document — pub fn document_limits_default() -> DocumentLimits
+std:document — pub fn document_read_limited(data: Bytes, format: Text, changes: Bool, limits: DocumentLimits) -> Result[Document, StdError]
+std:document — pub fn document_read(data: Bytes, format: Text = "", changes: Bool = false) -> Result[Document, StdError]
+std:document — pub fn rtf_text(rtf: Bytes) -> RtfText
+std:document — pub fn document_blocks_text(blocks: List[DocumentBlock]) -> Text
+std:document — pub fn document_to_text(document: Document) -> Text
+std:document — pub fn document_to_html(document: Document) -> Text
 std:encoding — pub fn base64_encode(data: Bytes) -> Text
 std:encoding — pub fn base64_decode(text: Text) -> Result[Bytes, StdError]
 std:encoding — pub fn base64url_encode(data: Bytes) -> Text
@@ -1171,6 +1214,50 @@ std:fs — pub fn fs_is_link(path: Text) -> Result[Bool, FileError]
 std:fs — pub fn fs_make_link(target: Text, link: Text) -> Result[Unit, FileError]
 std:fs — pub fn fs_temp_dir(prefix: Text) -> Result[Text, FileError]
 std:fs — pub fn fs_temp_file(prefix: Text) -> Result[Text, FileError]
+std:html — pub fn html_limits_default() -> HtmlLimits
+std:html — pub fn html_parse(source: Bytes) -> Result[HtmlDocument, StdError]
+std:html — pub fn html_parse_limits(source: Bytes, limits: HtmlLimits) -> Result[HtmlDocument, StdError]
+std:html — pub fn html_parse_text(source: Text) -> Result[HtmlDocument, StdError]
+std:html — pub fn html_parse_fragment(source: Text, context: Text = "body") -> Result[HtmlDocument, StdError]
+std:html — pub fn html_document_node(document: HtmlDocument) -> HtmlNode
+std:html — pub fn html_root(document: HtmlDocument) -> HtmlNode
+std:html — pub fn html_kind(document: HtmlDocument, node: HtmlNode) -> Text
+std:html — pub fn html_name(document: HtmlDocument, node: HtmlNode) -> Text
+std:html — pub fn html_namespace(document: HtmlDocument, node: HtmlNode) -> Text
+std:html — pub fn html_attributes(document: HtmlDocument, node: HtmlNode) -> List[HtmlAttribute]
+std:html — pub fn html_attribute(document: HtmlDocument, node: HtmlNode, name: Text) -> Option[Text]
+std:html — pub fn html_children(document: HtmlDocument, node: HtmlNode) -> List[HtmlNode]
+std:html — pub fn html_child_elements(document: HtmlDocument, node: HtmlNode, name: Text = "") -> List[HtmlNode]
+std:html — pub fn html_parent(document: HtmlDocument, node: HtmlNode) -> Option[HtmlNode]
+std:html — pub fn html_text(document: HtmlDocument, node: HtmlNode) -> Text
+std:html — pub fn html_elements_by_tag(document: HtmlDocument, node: HtmlNode, name: Text) -> List[HtmlNode]
+std:html — pub fn html_element_by_id(document: HtmlDocument, id: Text) -> Option[HtmlNode]
+std:html — pub fn html_elements_by_class(document: HtmlDocument, node: HtmlNode, class_name: Text) -> List[HtmlNode]
+std:html — pub fn html_select(document: HtmlDocument, node: HtmlNode, selector: Text) -> Result[List[HtmlNode], StdError]
+std:html — pub fn html_select_first(document: HtmlDocument, node: HtmlNode, selector: Text) -> Result[Option[HtmlNode], StdError]
+std:html — pub fn html_matches(document: HtmlDocument, node: HtmlNode, selector: Text) -> Result[Bool, StdError]
+std:html — pub fn html_set_attribute(document: HtmlDocument, node: HtmlNode, name: Text, value: Text) -> Result[HtmlDocument, StdError]
+std:html — pub fn html_remove_attribute(document: HtmlDocument, node: HtmlNode, name: Text) -> HtmlDocument
+std:html — pub fn html_append_element(document: HtmlDocument, parent: HtmlNode, name: Text) -> Result[HtmlEdit, StdError]
+std:html — pub fn html_insert_element_before(document: HtmlDocument, sibling: HtmlNode, name: Text) -> Result[HtmlEdit, StdError]
+std:html — pub fn html_append_text(document: HtmlDocument, parent: HtmlNode, value: Text) -> Result[HtmlEdit, StdError]
+std:html — pub fn html_remove(document: HtmlDocument, node: HtmlNode) -> Result[HtmlDocument, StdError]
+std:html — pub fn html_set_text(document: HtmlDocument, node: HtmlNode, value: Text) -> Result[HtmlDocument, StdError]
+std:html — pub fn html_escape_text(value: Text) -> Text
+std:html — pub fn html_escape_attribute(value: Text) -> Text
+std:html — pub fn html_decode_entities(value: Text) -> Text
+std:html — pub fn html_decode_attribute(value: Text) -> Text
+std:html — pub fn html_encode_entities(value: Text) -> Text
+std:html — pub fn html_render(document: HtmlDocument) -> Text
+std:html — pub fn html_render_node(document: HtmlDocument, node: HtmlNode) -> Text
+std:html — pub fn html_inner_html(document: HtmlDocument, node: HtmlNode) -> Text
+std:html — pub fn html_text_options_default() -> HtmlTextOptions
+std:html — pub fn html_to_text(source: Text) -> Result[Text, StdError]
+std:html — pub fn html_to_text_with(source: Text, options: HtmlTextOptions) -> Result[Text, StdError]
+std:html — pub fn html_inner_text(document: HtmlDocument, node: HtmlNode, options: HtmlTextOptions) -> Result[Text, StdError]
+std:html — pub fn html_policy_default() -> HtmlPolicy
+std:html — pub fn html_sanitize(source: Text) -> Result[HtmlSanitized, StdError]
+std:html — pub fn html_sanitize_with(source: Text, policy: HtmlPolicy) -> Result[HtmlSanitized, StdError]
 std:http — pub fn http_response_json(response: HttpResponse) -> Result[Json, StdError]
 std:http_body — pub fn body_limits_default() -> BodyLimits
 std:http_body — pub fn body_read_limit(limits: BodyLimits) -> Int
@@ -1223,6 +1310,22 @@ std:hyphen — pub fn hyphen_new(lang: Text, patterns: Text, exceptions: Text, l
 std:hyphen — pub fn hyphen_load(directory: Text, lang: Text) -> Result[Hyphenator, StdError]
 std:hyphen — pub fn hyphen_points(h: Hyphenator, word: Text) -> List[Int]
 std:hyphen — pub fn hyphen_word(h: Hyphenator, word: Text, mark: Text) -> Text
+std:image — pub fn image_probe(data: Bytes) -> Result[ImageInfo, StdError]
+std:image — pub fn image_decode(data: Bytes, orient: Bool = false, max_pixels: Int = 0) -> Result[Image, StdError]
+std:image — pub fn image_decode_frames(data: Bytes, max_pixels: Int = 0) -> Result[List[ImageFrame], StdError]
+std:image — pub fn image_metadata(data: Bytes) -> Result[ImageMetadata, StdError]
+std:image — pub fn image_encode_png(image: Image, level: Int = 6) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_jpeg(image: Image, quality: Int = 85, subsample: Bool = true) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_gif(frames: List[ImageFrame], loops: Int = 0) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_bmp(image: Image) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_webp(image: Image) -> Result[Bytes, StdError]
+std:image — pub fn image_encode_tiff(pages: List[Image], compress: Bool = true) -> Result[Bytes, StdError]
+std:image — pub fn image_convert(image: Image, layout: Text) -> Result[Image, StdError]
+std:image — pub fn image_alpha(image: Image) -> Result[Image, StdError]
+std:image — pub fn image_crop(image: Image, x: Int, y: Int, width: Int, height: Int) -> Result[Image, StdError]
+std:image — pub fn image_resize(image: Image, width: Int, height: Int, filter: Text = "lanczos3") -> Result[Image, StdError]
+std:image — pub fn image_rotate(image: Image, degrees: Int) -> Result[Image, StdError]
+std:image — pub fn image_flip(image: Image, horizontal: Bool = true) -> Result[Image, StdError]
 std:imap — pub fn imap_limits_default() -> ImapLimits
 std:imap — pub fn imap_new(limits: ImapLimits) -> Imap
 std:imap — pub fn imap_secured(imap: Imap) -> Imap
@@ -1429,6 +1532,13 @@ std:pdf — pub fn pdf_add_structure(w: PdfWriter, elements: List[PdfElement], p
 std:pdf — pub fn pdf_add_outline(w: PdfWriter, items: List[PdfOutlineItem]) -> Result[PdfRef, StdError]
 std:pdf — pub fn pdf_revisions(data: Bytes) -> List[Int]
 std:pdf — pub fn pdf_signatures(data: Bytes) -> Result[List[PdfSignature], StdError]
+std:pdf — pub fn pdf_limits_default() -> PdfLimits
+std:pdf — pub fn pdf_read_options_default() -> PdfReadOptions
+std:pdf — pub fn pdf_read(data: Bytes, options: PdfReadOptions) -> Result[PdfContent, StdError]
+std:pdf — pub fn pdf_info(data: Bytes, password: Text = "") -> Result[PdfContent, StdError]
+std:pdf — pub fn pdf_page_texts(data: Bytes, password: Text = "") -> Result[List[Text], StdError]
+std:pdf — pub fn pdf_page_text(data: Bytes, page: Int, password: Text = "") -> Result[Text, StdError]
+std:pdf — pub fn pdf_page_runs(data: Bytes, page: Int, password: Text = "") -> Result[List[PdfRun], StdError]
 std:process — pub fn process_run(command: Text, arguments: List[Text], stdin: Text) -> Result[ProcessResult, StdError]
 std:process — pub fn process_pid() -> Int
 std:process — pub fn process_signal_poll() -> Text
@@ -1450,6 +1560,10 @@ std:pst — pub fn pst_message_mime(message: PstMessage) -> Result[Bytes, StdErr
 std:pst — pub fn pst_contact(pst: Pst, message: PstMessage) -> Option[VCard]
 std:pst — pub fn pst_zone(name: Text) -> Text
 std:pst — pub fn pst_appointment(pst: Pst, message: PstMessage) -> Option[PstAppointment]
+std:pst — pub fn pst_task(pst: Pst, message: PstMessage) -> Option[PstTask]
+std:pst — pub fn pst_note(pst: Pst, message: PstMessage) -> Option[PstNote]
+std:pst — pub fn pst_journal_entry(pst: Pst, message: PstMessage) -> Option[PstJournalEntry]
+std:pst — pub fn pst_dist_list(pst: Pst, message: PstMessage) -> Option[PstDistList]
 std:qr — pub fn qr_encode(data: Bytes, ecc: Text) -> Result[QrCode, StdError]
 std:qr — pub fn qr_encode_with(data: Bytes, mode: Text, ecc: Text, min_version: Int, max_version: Int, mask: Int) -> Result[QrCode, StdError]
 std:qr — pub fn qr_module(code: QrCode, x: Int, y: Int) -> Bool
@@ -1566,6 +1680,14 @@ std:time — pub fn time_parse_timestamps(values: List[Text], format: Text) -> R
 std:time — pub fn time_local_datetime(value: Instant, timezone: Text) -> Result[LocalDateTime, TimeError]
 std:time — pub fn time_zone_offset(value: Instant, timezone: Text) -> Result[Int, TimeError]
 std:time — pub fn format_instant_with(value: Instant, format: Text, timezone: Text) -> Result[Text, TimeError]
+std:time — pub fn date_to_days(date: Date) -> Int
+std:time — pub fn date_from_days(days: Int) -> Date
+std:time — pub fn date_to_text(date: Date) -> Text
+std:time — pub fn date_weekday(date: Date) -> Int
+std:time — pub fn date_month_length(year: Int, month: Int) -> Int
+std:time — pub fn date_add_days(date: Date, days: Int) -> Date
+std:time — pub fn date_add_months(date: Date, months: Int, day: Int = 0) -> Date
+std:time — pub fn time_local_date(value: Instant, timezone: Text) -> Result[Date, TimeError]
 std:toml — pub fn toml_parse(source: Text) -> Result[TomlDocument, StdError]
 std:toml — pub fn toml_has(document: TomlDocument, path: List[Text]) -> Bool
 std:toml — pub fn toml_get_text(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]
@@ -1623,6 +1745,8 @@ std:unicode — pub fn unicode_title_in(value: Text, language: Text) -> Text
 std:unicode — pub fn unicode_caseless_equal(left: Text, right: Text) -> Bool
 std:unicode — pub fn unicode_compat_caseless_equal(left: Text, right: Text) -> Bool
 std:unicode — pub fn unicode_segments(value: Text, kind: Text) -> Result[List[Text], StdError]
+std:unicode — pub fn unicode_bidi_levels(value: Text, direction: Text) -> Result[List[Int], StdError]
+std:unicode — pub fn unicode_bidi_reorder(value: Text, direction: Text) -> Result[Text, StdError]
 std:unicode — pub fn unicode_graphemes(value: Text) -> List[Text]
 std:unicode — pub fn unicode_words(value: Text) -> List[Text]
 std:unicode — pub fn unicode_sentences(value: Text) -> List[Text]
@@ -1654,6 +1778,8 @@ std:url — pub fn url_query_parse(query: Text) -> Result[List[QueryPair], StdEr
 std:url — pub fn url_query_build(pairs: List[QueryPair]) -> Text
 std:vcard — pub fn vcard_limits_default() -> VCardLimits
 std:vcard — pub fn vcard_parse(source: Bytes, limits: VCardLimits) -> Result[VCards, StdError]
+std:vcard — pub fn vcard_new(name: Text) -> VCard
+std:vcard — pub fn vcard_write(cards: List[VCard], version: Text = "") -> Result[Text, StdError]
 std:websocket — pub fn ws_accept_key(key: Text) -> Text
 std:websocket — pub fn ws_server_accept(request: HttpServerRequest) -> Result[WsConn, StdError]
 std:websocket — pub fn ws_client_handshake(conn: TcpConn, host: Text, path: Text, timeout_ms: Int, seed: Int) -> Result[WsConn, StdError]
@@ -1663,6 +1789,33 @@ std:websocket — pub fn ws_send_ping(ws: WsConn, data: Bytes) -> Result[Int, St
 std:websocket — pub fn ws_send_close(ws: WsConn, code: Int) -> Result[Int, StdError]
 std:websocket — pub fn ws_close(ws: WsConn) -> Result[Unit, StdError]
 std:websocket — pub fn ws_receive(ws: WsConn, timeout_ms: Int, max_message_bytes: Int) -> Result[WsMessage, StdError]
+std:workbook — pub fn workbook_limits_default() -> WorkbookLimits
+std:workbook — pub fn workbook_read_limited(data: Bytes, limits: WorkbookLimits) -> Result[Workbook, StdError]
+std:workbook — pub fn workbook_read(data: Bytes) -> Result[Workbook, StdError]
+std:workbook — pub fn workbook_write(workbook: Workbook) -> Result[Bytes, StdError]
+std:workbook — pub fn workbook_write_ods(workbook: Workbook) -> Result[Bytes, StdError]
+std:workbook — pub fn cell_border(line: Text = "", color: Text = "") -> CellBorder
+std:workbook — pub fn cell_style() -> CellStyle
+std:workbook — pub fn cell_new(row: Int, column: Int, value: CellValue) -> Cell
+std:workbook — pub fn cell_formula(row: Int, column: Int, formula: Text) -> Cell
+std:workbook — pub fn sheet_new(name: Text, cells: List[Cell] = []) -> Sheet
+std:workbook — pub fn workbook_new(sheets: List[Sheet]) -> Workbook
+std:workbook — pub fn column_letters(column: Int) -> Text
+std:workbook — pub fn cell_address(row: Int, column: Int) -> Text
+std:workbook — pub fn cell_position(address: Text) -> Result[CellPosition, StdError]
+std:workbook — pub fn range_address(range: CellRange) -> Text
+std:workbook — pub fn range_parse(address: Text) -> Result[CellRange, StdError]
+std:workbook — pub fn range_cells(range: CellRange) -> List[CellPosition]
+std:workbook — pub fn sheet_cell(sheet: Sheet, row: Int, column: Int) -> Option[Cell]
+std:workbook — pub fn sheet_value(sheet: Sheet, row: Int, column: Int) -> CellValue
+std:workbook — pub fn sheet_set_cell(sheet: Sheet, cell: Cell) -> Sheet
+std:workbook — pub fn sheet_used_range(sheet: Sheet) -> Option[CellRange]
+std:workbook — pub fn sheet_to_rows(sheet: Sheet, max_values: Int = 4000000) -> Result[List[List[CellValue]], StdError]
+std:workbook — pub fn cell_is_empty(value: CellValue) -> Bool
+std:workbook — pub fn rows_to_sheet(name: Text, rows: List[List[CellValue]]) -> Sheet
+std:workbook — pub fn cell_value_text(value: CellValue) -> Text
+std:workbook — pub fn serial_to_date(serial: Float64, date_1904: Bool = false) -> Result[Text, StdError]
+std:workbook — pub fn date_to_serial(date: Text, date_1904: Bool = false) -> Result[Float64, StdError]
 std:xml — pub fn xml_limits_default() -> XmlLimits
 std:xml — pub fn xml_parse(source: Bytes) -> Result[XmlDocument, StdError]
 std:xml — pub fn xml_parse_limits(source: Bytes, limits: XmlLimits) -> Result[XmlDocument, StdError]
@@ -1909,6 +2062,7 @@ E_B
 E_BASE32
 E_BASE58
 E_BASE64_INVALID
+E_BIDI_DIRECTION
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
 E_BLOSC_ARGUMENT
@@ -1974,7 +2128,12 @@ E_DEFAULT_ARGUMENT
 E_DEFAULT_ORDER
 E_DEPENDENCY_INSTALL_FAILED
 E_DEPENDENCY_RESOLUTION_FAILED
+E_DICTIONARY
 E_DID_KEY
+E_DOCUMENT_ENCRYPTED
+E_DOCUMENT_FORMAT
+E_DOCUMENT_LIMIT
+E_DOCUMENT_UNSUPPORTED
 E_ENCODING_INVALID
 E_ENCODING_LABEL
 E_ENCODING_UNAVAILABLE
@@ -2052,7 +2211,10 @@ E_HEX_INVALID
 E_HLC
 E_HLC_COUNTER
 E_HLC_DRIFT
+E_HTML_EDIT
 E_HTML_LIMIT
+E_HTML_NODE
+E_HTML_SELECTOR
 E_HTTP_BODY_TOO_LARGE
 E_HTTP_CLOSED
 E_HTTP_HEADER_INVALID
@@ -2076,6 +2238,11 @@ E_ICAL_RANGE
 E_ICAL_TZID
 E_ICAL_UID
 E_ICAL_UTF8
+E_ICAL_VALUE
+E_IMAGE_ARGUMENT
+E_IMAGE_FORMAT
+E_IMAGE_LIMIT
+E_IMAGE_UNSUPPORTED
 E_IMAP_ARGUMENT
 E_IMAP_LIMIT
 E_IMAP_PROTOCOL
@@ -2186,8 +2353,11 @@ E_PARQUET_UNSUPPORTED
 E_PARQUET_VALUE
 E_PDF_ARGUMENT
 E_PDF_IMAGE
+E_PDF_LIMIT
+E_PDF_PASSWORD
 E_PDF_READ
 E_PDF_SIGNATURE
+E_PDF_UNSUPPORTED
 E_PICKLE_SHAPE
 E_PLOT_KIND
 E_PLOT_SHAPE
@@ -2230,6 +2400,7 @@ E_RECORD_EMPTY
 E_RECORD_FIELD_DUPLICATE
 E_RECORD_NAME
 E_RECORD_UNCLOSED
+E_REGEX
 E_REGEX_FLAGS
 E_REGEX_INVALID
 E_REGEX_LIMIT
@@ -2376,8 +2547,14 @@ E_VARINT
 E_VAR_TOP_LEVEL
 E_VCARD_LIMIT
 E_VCARD_PARSE
+E_VCARD_VALUE
 E_VERSION_EXISTS
 E_VERSION_INVALID
+E_WORKBOOK_ENCRYPTED
+E_WORKBOOK_FORMAT
+E_WORKBOOK_INVALID
+E_WORKBOOK_LIMIT
+E_WORKBOOK_UNSUPPORTED
 E_WS_CLOSED
 E_WS_HANDSHAKE
 E_WS_PROTOCOL
@@ -2773,4 +2950,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:62042225b530be74a6effe5c35c4581e5480f49b1f562f311ff2b25b4976b300. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:c7cbaf9669803b51e24cc3fc3ba0ea654114ad2fc6b6ba26421a73c2180fa85a. Validated by `cargo xtask agent-reference --check`. -->

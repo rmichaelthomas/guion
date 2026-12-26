@@ -134,7 +134,8 @@ pub fn column_get(column: Column, row: Int) -> Scalar:
     if kind == "bool":
         return scalar_bool(array_get(column_flags(column), row))
     if kind == "text":
-        return scalar_text(column_dictionary(column)[array_get(column_codes(column), row)])
+        let coded_column = column_coded(column)
+        return scalar_text(column_dictionary(coded_column)[array_get(column_codes(coded_column), row)])
     if (kind == "timestamp" or kind == "duration" or kind == "time") and column_unit(column) == "ns":
         # the scalar counts microseconds and keeps the nanoseconds beside them
         return scalar_of_nanos(kind, array_get(column_ints(column), row))
@@ -291,14 +292,15 @@ pub fn column_set(column: Column, row: Int, scalar: Scalar) -> Result[Column, St
     if kind == "bool" and scalar.kind == "bool":
         return Ok(column_with_meta_map(column_from_bool(column_name(column), array_set(column_flags(column), row, scalar.flag), now), column_meta(column)))
     if kind == "text" and scalar.kind == "text":
-        var dictionary = column_dictionary(column)
+        let coded_column = column_coded(column)
+        var dictionary = column_dictionary(coded_column)
         var code = len(dictionary)
         match list_index_of(dictionary, scalar.text):
             Some(found):
                 set code = found
             None:
                 set dictionary = list_push(dictionary, scalar.text)
-        let made = column_from_codes(column_name(column), array_set(column_codes(column), row, code), dictionary, now)?
+        let made = column_from_codes(column_name(column), array_set(column_codes(coded_column), row, code), dictionary, now)?
         return Ok(column_with_meta_map(made, column_meta(column)))
     if kind == "date" and scalar.kind == "date":
         return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "date", array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
@@ -374,7 +376,7 @@ fn set_json(column: Column, row: Int, value: Json) -> Result[Column, StdError]:
     return Ok(column_with_meta_map(column_json_opt(column_name(column), items), column_meta(column)))
 
 fn category_with_codes(column: Column, codes: Array[i64], valid: Array[bool]) -> Column:
-    return column_with_valid(Column(column.name, column.kind, column.ints, column.floats, column.flags, codes, column.dictionary, column.valid, column.offsets, column.data, column.children, column.meta), valid)
+    return column_with_valid(Column(column.name, column.kind, column.ints, column.floats, column.flags, codes, column.dictionary, column.valid, column.offsets, column.data, column.text_bytes, column.children, column.meta), valid)
 
 # The cell at `row` of the column `name` (`E_FRAME_COLUMN` for an unknown name, `E_FRAME_INDEX` for
 # a row out of range), as `Series.iloc[i]` and `DataFrame.iat`.

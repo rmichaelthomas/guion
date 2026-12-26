@@ -706,6 +706,9 @@ impl NativeListArena {
         };
         // SAFETY: a descriptor's data holds `len` words while the arena lives.
         let handles = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
+        if !self.rows_fit(handles) {
+            return None;
+        }
         let mut made: std::collections::HashMap<i64, Value> = Default::default();
         let mut rows = Vec::with_capacity(capacity.max(handles.len()));
         for held in handles {
@@ -1000,10 +1003,18 @@ impl NativeListArena {
 
     /// `list_insert` or `list_remove` on a list, in place when `held` is false and nothing
     /// outside the function holds it, and on a copy otherwise, charged as the interpreter
-    /// charges it. Returns the list it leaves.
+    /// charges it. Returns the list it leaves. `record_item` says that the value inserted is
+    /// the arena's copy of a record of scalars, which a list of records keeps as its item.
     ///
     /// SAFETY: `list` is a descriptor of `kind` the arena or the program holds.
-    unsafe fn edit_list(&mut self, list: i64, kind: i64, held: bool, edit: Edit) -> Option<i64> {
+    unsafe fn edit_list(
+        &mut self,
+        list: i64,
+        kind: i64,
+        held: bool,
+        edit: Edit,
+        record_item: bool,
+    ) -> Option<i64> {
         // SAFETY: as above.
         let header = unsafe { native_list_header(self, list, kind) }?;
         let (len, capacity) = (header.len, header.capacity);
@@ -1026,7 +1037,15 @@ impl NativeListArena {
                     return None;
                 }
                 let row = kind == NATIVE_LIST_HANDLE_KIND && self.is_row(value);
-                if !row && !native_list_item_fits(self, kind, value) {
+                // A list of handles takes what a push takes: a text, a record held as a value.
+                let fits = row
+                    || record_item
+                    || if kind == NATIVE_LIST_HANDLE_KIND {
+                        crate::handle_item(self, value).is_some()
+                    } else {
+                        native_list_item_fits(self, kind, value)
+                    };
+                if !fits {
                     return None;
                 }
                 if shared || capacity == len {
@@ -1121,7 +1140,41 @@ pub(crate) unsafe extern "C" fn native_list_insert(
         return 0;
     };
     // SAFETY: machine code passes the arena of the running call and one of its lists.
-    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Insert(index, value)) }.unwrap_or(0)
+    let arena = unsafe { &mut *arena };
+    let record = (kind >= NATIVE_LIST_RECORD_KIND)
+        .then(|| usize::try_from(kind - NATIVE_LIST_RECORD_KIND).ok())
+        .flatten();
+    let value = match record {
+        // The list keeps the arena's copy of the record's words, as a push does.
+        Some(record) => {
+            // SAFETY: as above.
+            let fits = unsafe { native_list_header(arena, list, NATIVE_LIST_HANDLE_KIND) }
+                .is_some_and(|header| index <= header.len);
+            if !fits {
+                return 0;
+            }
+            let Some(kept) = arena.store_native_record_copy(value, record) else {
+                return 0;
+            };
+            // SAFETY: the arena's own copy, just made.
+            let words = unsafe { (*(kept as usize as *const NativeRecord)).len };
+            arena.count_row_copy(words.saturating_add(2));
+            kept
+        }
+        None => value,
+    };
+    let kind = kind.min(NATIVE_LIST_HANDLE_KIND);
+    // SAFETY: as above.
+    unsafe {
+        arena.edit_list(
+            list,
+            kind,
+            held != 0,
+            Edit::Insert(index, value),
+            record.is_some(),
+        )
+    }
+    .unwrap_or(0)
 }
 
 /// `list_remove` on a list for machine code, as `native_list_insert`.
@@ -1135,8 +1188,9 @@ pub(crate) unsafe extern "C" fn native_list_remove(
     let (Ok(index), false) = (usize::try_from(index), arena.is_null() || list == 0) else {
         return 0;
     };
+    let kind = kind.min(NATIVE_LIST_HANDLE_KIND);
     // SAFETY: as above.
-    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Remove(index)) }.unwrap_or(0)
+    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Remove(index), false) }.unwrap_or(0)
 }
 
 /// Whether two values are one map, set, record or list: the same storage.
@@ -1216,6 +1270,36 @@ pub(crate) fn copied_value(value: &Value) -> Value {
     }
 }
 
+/// Before a call to a function that lets go of its names for a map before it updates it: records
+/// that `map` is held outside the callee when `found` says so. Returns what `native_unlend` takes
+/// back after the call, or -1 when the holders cannot be told and the interpreter must call.
+pub(crate) unsafe extern "C" fn native_lend(
+    arena: *mut NativeListArena,
+    map: i64,
+    found: i64,
+) -> i64 {
+    // SAFETY: machine code passes the arena of the running call.
+    let Some(arena) = (unsafe { arena.as_mut() }) else {
+        return -1;
+    };
+    let before = arena.lent.len();
+    match arena.value_is_sole(map, found) {
+        Some(true) => {}
+        Some(false) if arena.lent.try_reserve(1).is_ok() => arena.lent.push(map),
+        _ => return -1,
+    }
+    i64::try_from(before).unwrap_or(-1)
+}
+
+/// Takes back what `native_lend` recorded, once the call has returned.
+pub(crate) unsafe extern "C" fn native_unlend(arena: *mut NativeListArena, before: i64) -> i64 {
+    // SAFETY: as above.
+    if let Some(arena) = unsafe { arena.as_mut() } {
+        arena.lent.truncate(usize::try_from(before).unwrap_or(0));
+    }
+    0
+}
+
 /// Whether the container `held` (0 for a local that holds nothing yet) holds the map or set
 /// `target` anywhere, for an update that would change it.
 pub(crate) unsafe extern "C" fn native_holds_value(
@@ -1293,7 +1377,7 @@ impl NativeListArena {
     /// Whether the interpreter would find the map or set at `handle` held once, from what machine
     /// code saw. `None` when that cannot be told, or telling it costs more than it saves.
     pub(crate) fn value_is_sole(&mut self, handle: i64, found: i64) -> Option<bool> {
-        if found & VALUE_HELD != 0 {
+        if found & VALUE_HELD != 0 || self.lent.contains(&handle) {
             return Some(false);
         }
         let place = usize::try_from(handle.checked_sub(1)?).ok()?;
@@ -1551,7 +1635,6 @@ impl NativeListArena {
         if let Err(error) = outcome {
             // Part of it may be done, so it is raised here and not run again.
             self.host_error = Some(error);
-            self.host_error_adds_native_trace = true;
             return None;
         }
         if let Some(index) = place {

@@ -1,0 +1,13 @@
+{"password":false,"problems":[],"version":23}
+{"deleted":false,"folder":["Tasks"],"items":2,"kind":"tasks","visible":true}
+{"attachments":[],"class":"IPM.Task","defects":[],"from":"|","headers":0,"html":0,"id":2097156,"message_id":"","mime":213,"plain":"For the quarter.","problems":[],"received":null,"recipients":[],"sent":null,"subject":"Send the figures","task":["Send the figures","in progress","25","false","high","Some(Date(2026, 1, 5))","Some(Date(2026, 1, 30))","None","Ada Byron","2026-01-29T16:00:00Z","","false","480","90","For the quarter."],"to":[]}
+{"attachments":[],"class":"IPM.Task","defects":[],"from":"|","headers":0,"html":0,"id":2097188,"message_id":"","mime":197,"plain":"","problems":[],"received":null,"recipients":[],"sent":null,"subject":"Water the plants","task":["Water the plants","completed","100","true","normal","None","None","Some(Date(2026, 1, 12))","","","FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;WKST=SU;COUNT=10","false","0","0",""],"to":[]}
+{"deleted":false,"folder":["Notes"],"items":1,"kind":"notes","visible":true}
+{"attachments":[],"class":"IPM.StickyNote","defects":[],"from":"|","headers":0,"html":0,"id":2097220,"message_id":"","mime":205,"note":["Door code","yellow","2026-01-02T08:00:00Z","2026-01-03T09:30:00Z","Door code\r\n4471"],"plain":"Door code\r\n4471","problems":[],"received":null,"recipients":[],"sent":null,"subject":"Door code","to":[]}
+{"deleted":false,"folder":["Journal"],"items":1,"kind":"journal","visible":true}
+{"attachments":[],"class":"IPM.Activity","defects":[],"from":"|","headers":0,"html":0,"id":2097252,"journal":["Call with Grace","Phone call","2026-01-07T10:00:00Z","2026-01-07T10:25:00Z","25","About the engine."],"message_id":"","mime":213,"plain":"About the engine.","problems":[],"received":null,"recipients":[],"sent":null,"subject":"Call with Grace","to":[]}
+{"deleted":false,"folder":["Contacts"],"items":1,"kind":"contacts","visible":true}
+{"attachments":[],"class":"IPM.DistList","defects":[],"from":"|","headers":0,"html":0,"id":2097284,"list":["Committee","0"],"members":["|Ada Byron|ada@example.org","|Grace Hopper|grace@example.org"],"message_id":"","mime":190,"plain":"","problems":[],"received":null,"recipients":[],"sent":null,"subject":"Committee","to":[]}
+{"deleted":false,"folder":["Calendar"],"items":1,"kind":"calendar","visible":true}
+{"attachments":[],"class":"IPM.Appointment","defects":[],"event":["","Review","Room 4","2026-02-02T14:00:00Z","2026-02-02T15:00:00Z","","Date(2026, 2, 3)","","0","0","CONFIRMED"],"from":"|","headers":0,"html":0,"id":2097316,"message_id":"","mime":205,"plain":"Bring the figures.","problems":[],"received":null,"recipients":[],"sent":null,"subject":"Review","to":[]}
+items 6 unreadable 0

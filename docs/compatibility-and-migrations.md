@@ -26,6 +26,14 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
+## Moving from 0.16.0 to the next release
+
+A program that builds a `VCard`, `CalendarFull` or `CalendarFullEvent` with its constructor needs the new fields (`VCard.other`, `CalendarFull.zones`, `CalendarFullEvent.other`, each a list, `[]` for none); these readers' records are otherwise unchanged. New names in `std:time`, `std:calendar` and `std:vcard` can be shadowed by a program's own functions.
+
+Guion's own HTTP client and URL parser behave as before, with these differences. A response whose end could be read two ways is `R_HTTP_REQUEST`, a URL with a line break inside it is `R_HTTP_URL`, registry and package commands given a `socks` proxy say that it is not supported, and an ASCII domain is taken as it is, so a host such as `xn--a` is no longer an invalid URL.
+
+- **Artifact format 118.** The runtime reads formats 14 through 118 and writes 118. It adds the instructions of `std:html`, the `Document` instructions that read PDF files for `std:pdf`, office documents for `std:document`, spreadsheet workbooks for `std:workbook` and images for `std:image`, and ten `Frames` function codes (56 to 65): the scans of an `.xlsx` worksheet part and of its shared strings that `read_excel` runs, the kernels for moments, rounding half to even, running extremes and the columns of an Arrow file, the row walk of `read_xml`, the cells of an HTML table, the text of an Arrow column and the operations on a text column held as offsets and bytes. An older runtime refuses a format 118 artifact with `E_ARTIFACT_VERSION`; older artifacts load as before.
+
 ## Moving from 0.15.0 to 0.16.0
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.15.0 compile unchanged. Two outputs differ for a program built on this runtime: an enum value prints as it is written (`Circle(3)`, not `Shape(0, 3)`), and the message of a failed `assert` of a comparison goes on with the `left:` and `right:` values. A function of your own with the name of a new built-in (`to_text`, `list_insert`, `set_of` and the others) is still the one your program calls. `frames` 0.6.1 works on 0.15.0 and later.

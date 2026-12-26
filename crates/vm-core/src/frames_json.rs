@@ -13,7 +13,9 @@ use std::collections::HashMap;
 
 use guion_model::{ArrayData, FramesFunction, RuntimeError, Span, Value};
 
-use crate::csv_table::{ColumnData, CsvError, Kind, Meter};
+use crate::csv_table::{
+    hand_over_packed, settle_packed, ColumnData, CsvError, Kind, Meter, PackText,
+};
 
 /// A column and whether it is kind `json` (its dictionary holds each value's JSON text).
 pub type JsonColumn = (ColumnData, bool);
@@ -330,6 +332,7 @@ pub fn read_columns(
     bytes: &[u8],
     lines: bool,
     nrows: Option<usize>,
+    pack: Option<PackText>,
     meter: &mut Meter<'_>,
 ) -> Result<Vec<JsonColumn>, CsvError> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
@@ -342,7 +345,7 @@ pub fn read_columns(
         )
     })?;
     let mut account = Account::default();
-    let out = read_rows(bytes, text, lines, nrows, meter, &mut account);
+    let out = read_rows(bytes, text, lines, nrows, pack, meter, &mut account);
     // What was charged is given back whether the read worked or not (the columns are dropped
     // here, or were handed on; either way the caller charges what it keeps).
     (meter.release)(account.charged);
@@ -384,6 +387,7 @@ fn read_rows(
     text: &str,
     lines: bool,
     nrows: Option<usize>,
+    pack: Option<PackText>,
     meter: &mut Meter<'_>,
     account: &mut Account,
 ) -> Result<Vec<JsonColumn>, CsvError> {
@@ -459,7 +463,7 @@ fn read_rows(
     }
     columns
         .into_iter()
-        .map(|cells| finish(cells, text, rows))
+        .map(|cells| finish(cells, text, rows, pack))
         .collect::<Result<Vec<_>, _>>()
 }
 
@@ -672,7 +676,12 @@ fn position_in(text: &str, offset: usize) -> (usize, usize) {
     (line, before[start..].chars().count() + 1)
 }
 
-fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError> {
+fn finish(
+    cells: Cells,
+    text: &str,
+    rows: usize,
+    pack: Option<PackText>,
+) -> Result<JsonColumn, CsvError> {
     let mut counts = [0usize; 9];
     for tag in &cells.tags {
         counts[*tag as usize] += 1;
@@ -693,6 +702,8 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
         codes: Vec::new(),
         dictionary: Vec::new(),
         valid: valid.clone(),
+        offsets: Vec::new(),
+        data: Vec::new(),
     };
     let span = |row: usize| &text[cells.spans[row].0..cells.spans[row].1];
     let bad = |row: usize| {
@@ -748,8 +759,39 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
         column.dictionary = order;
         return Ok((column, true));
     }
+    let raw_of = |row: usize| -> &[u8] {
+        if cells.tags[row] == NULL {
+            b""
+        } else {
+            &text.as_bytes()[cells.spans[row].0..cells.spans[row].1]
+        }
+    };
     if strings > 0 {
         let mut column = empty(Kind::Text);
+        if let Some(pack) = pack.filter(|pack| pack.begin(rows, raw_of)) {
+            column.offsets.reserve(rows + 1);
+            column.offsets.push(0);
+            for row in 0..rows {
+                match cells.tags[row] {
+                    NULL => {}
+                    STRING => column.data.extend_from_slice(span(row).as_bytes()),
+                    _ => {
+                        let decoded = unescape(span(row)).ok_or_else(|| {
+                            let (line, column) = position_in(text, cells.spans[row].0);
+                            fault("E_JSON_SYNTAX", "a bad escape in a string", line, column)
+                        })?;
+                        column.data.extend_from_slice(decoded.as_bytes());
+                    }
+                }
+                column.offsets.push(column.data.len() as i64);
+            }
+            settle_packed(&mut column, pack);
+            // A column of no present value still has one entry, as the dictionary reading gives.
+            if column.offsets.is_empty() && column.dictionary.is_empty() {
+                column.dictionary.push(String::new());
+            }
+            return Ok((column, false));
+        }
         let mut dictionary: HashMap<String, i64> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
         let mut codes = Vec::with_capacity(rows);
@@ -1151,6 +1193,9 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
             2 => int_data.len(),
             3 | 4 => float_data.len(),
             5 => flag_data.len(),
+            // text held as offsets and bytes: `ints` is the offsets, and the one entry is the
+            // text of the rows asked for
+            6 => int_data.len().saturating_sub(1),
             _ => return Err(invalid("an unknown render mode", span)),
         };
         let entry_texts = texts_of(&entries[column], span)?;
@@ -1190,6 +1235,7 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
             0 => source.entries[..rows]
                 .iter()
                 .fold(0usize, |sum, text| sum.saturating_add(text.len())),
+            6 => source.entries.iter().map(|t| t.len()).sum(),
             1 | 5 => rows.saturating_mul(source.entries.iter().map(|t| t.len()).max().unwrap_or(0)),
             _ => 0,
         });
@@ -1229,6 +1275,20 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
                 continue;
             }
             match source.mode {
+                6 => {
+                    let base = source.ints[from];
+                    let cell = source.entries.first().and_then(|text| {
+                        let at = usize::try_from(source.ints[row].checked_sub(base)?).ok()?;
+                        let end = usize::try_from(source.ints[row + 1].checked_sub(base)?).ok()?;
+                        text.get(at..end)
+                    });
+                    match cell {
+                        Some(cell) => out.push_str(cell),
+                        None => {
+                            return Err(invalid("a text's bytes are outside the text given", span))
+                        }
+                    }
+                }
                 1 => match usize::try_from(source.codes[row])
                     .ok()
                     .and_then(|code| source.entries.get(code))
@@ -1295,13 +1355,18 @@ pub fn run_json(
     }
 }
 
-/// The options of `JsonReadColumns`: `lines` (`true`) and `nrows` (a count; absent for all).
-pub fn read_options(value: &Value, span: Span) -> Result<(bool, Option<usize>), RuntimeError> {
+/// What `JsonReadColumns` is asked: `lines`, `nrows` and how to hold text.
+pub type ReadOptions = (bool, Option<usize>, Option<PackText>);
+
+/// The options of `JsonReadColumns`: `lines` (`true`), `nrows` (a count; absent for all) and
+/// `frames.pack_text` (see [`PackText`]).
+pub fn read_options(value: &Value, span: Span) -> Result<ReadOptions, RuntimeError> {
     let Value::Map(map) = value else {
         return Err(invalid("JSON options must be Map[Text, Text]", span));
     };
     let mut lines = false;
     let mut nrows = None;
+    let mut pack = None;
     for (key, value) in map.iter() {
         let Value::Text(value) = value else {
             return Err(invalid("JSON options must be Map[Text, Text]", span));
@@ -1309,10 +1374,11 @@ pub fn read_options(value: &Value, span: Span) -> Result<(bool, Option<usize>), 
         match key.as_ref() {
             "lines" => lines = value.as_ref() == "true",
             "nrows" => nrows = value.parse::<usize>().ok(),
+            "frames.pack_text" => pack = PackText::parse(value),
             _ => {}
         }
     }
-    Ok((lines, nrows))
+    Ok((lines, nrows, pack))
 }
 
 /// The columns as the program sees them: a list of `CsvColumn` records.
@@ -1322,12 +1388,17 @@ pub fn columns_value(columns: Vec<JsonColumn>) -> Value {
     Value::from_list_items(
         columns
             .into_iter()
-            .map(|(column, raw)| {
+            .map(|(mut column, raw)| {
+                let kind = hand_over_packed(&mut column).unwrap_or(if raw {
+                    "json"
+                } else {
+                    column.kind.name()
+                });
                 Value::Record(
                     "CsvColumn".into(),
                     Shared::new(vec![
                         Value::Text(column.name.into()),
-                        Value::Text(if raw { "json" } else { column.kind.name() }.into()),
+                        Value::Text(kind.into()),
                         array(ArrayData::I64(column.ints)),
                         array(ArrayData::F64(column.floats)),
                         array(ArrayData::Bool(column.flags)),
@@ -1360,7 +1431,7 @@ mod tests {
             release: &mut release,
             cancelled: &cancelled,
         };
-        read_columns(text.as_bytes(), lines, None, &mut meter)
+        read_columns(text.as_bytes(), lines, None, None, &mut meter)
     }
 
     fn repr(value: f64) -> String {
@@ -1606,7 +1677,7 @@ mod tests {
             release: &mut release,
             cancelled: &cancelled,
         };
-        let out = read_columns(text, lines, None, &mut meter);
+        let out = read_columns(text, lines, None, None, &mut meter);
         (out, held.get(), peak.get())
     }
 
@@ -1679,6 +1750,7 @@ mod tests {
             b"{\"a\":1}\n{\"a\":2}\nnot json\n",
             true,
             Some(2),
+            None,
             &mut meter,
         )
         .unwrap();

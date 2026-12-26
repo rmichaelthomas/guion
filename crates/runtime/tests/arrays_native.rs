@@ -73,3 +73,53 @@ fn array_functions_run_in_machine_code_and_match_with_machine_code_on_and_off() 
     }
     assert_eq!(native.native_deoptimizations(), 0);
 }
+
+/// A function handed to `map_list`, `filter_list` or `fold_list` that calls array functions is
+/// run by machine code for every item: the operation does not go back to the interpreter.
+#[test]
+fn a_function_over_records_with_an_array_field_stays_in_machine_code() {
+    let source = r#"record Cells:
+    cells: Array[f64]
+    n: Int
+
+fn sizes(xs: List[Cells]) -> List[Int]:
+    return map_list(xs, fn(c: Cells) -> Int: array_size(c.cells) + c.n)
+
+fn sums(xs: List[Cells]) -> List[Float64]:
+    return map_list(xs, fn(c: Cells) -> Float64: array_sum(array_mul_scalar(c.cells, 2.0)))
+
+fn large(xs: List[Cells]) -> Int:
+    return len(filter_list(xs, fn(c: Cells) -> Bool: array_max(c.cells) > 2.0))
+
+fn total(xs: List[Cells]) -> Int:
+    return fold_list(xs, 0, fn(sum: Int, c: Cells) -> Int: sum + array_size(c.cells))
+
+fn main() -> Unit:
+    let cells = [Cells(array_f64([1.0, 2.0]), 3), Cells(array_f64([5.0]), 1)]
+    print(sizes(cells))
+    print(sums(cells))
+    print(large(cells))
+    print(total(cells))
+"#;
+    let artifact = compile("arrays-map.gu", source).expect("program compiles");
+    let policy = HostPolicy::default();
+    let mut native = Runtime::new()
+        .load(artifact.clone(), policy.clone())
+        .expect("native runtime loads");
+    let mut vm = Runtime::vm_only()
+        .load(artifact, policy)
+        .expect("VM runtime loads");
+    native.invoke("main", vec![]).expect("native program runs");
+    vm.invoke("main", vec![]).expect("VM program runs");
+    let output = native.take_output();
+    assert_eq!(output, vm.take_output());
+    assert_eq!(output, "[5, 2]\n[6, 10]\n1\n3\n");
+    let compiled = native.native_function_names();
+    for name in ["sizes", "sums", "large", "total"] {
+        assert!(
+            compiled.iter().any(|compiled| compiled == name),
+            "{name} should compile to machine code; compiled: {compiled:?}"
+        );
+    }
+    assert_eq!(native.native_deoptimizations(), 0);
+}

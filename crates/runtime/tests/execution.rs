@@ -1038,9 +1038,9 @@ fn text_find_seeks_scalar_indices_in_long_unicode_text() {
 #[cfg(feature = "jit")]
 #[test]
 fn vm_callers_keep_copy_dominated_native_entries_in_the_vm() {
-    // `main` stays in the VM (it can print a map, which machine code does not); `first_is` is native, does constant work, and would
+    // `main` stays in the VM (it can print a map of lists, which machine code does not); `first_is` is native, does constant work, and would
     // otherwise copy the whole list on every call.
-    let source = "fn first_is(values: List[Text], expected: Text) -> Bool:\n    return values[0] == expected\n\nfn main() -> Int:\n    var values: List[Text] = []\n    var index = 0\n    while index < 5000:\n        set values = list_push(values, \"x\")\n        set index = index + 1\n    if index < 0:\n        print({\"a\": index})\n    var hits = 0\n    var call = 0\n    while call < 200:\n        if first_is(values, \"x\"):\n            set hits = hits + 1\n        set call = call + 1\n    return hits\n";
+    let source = "fn first_is(values: List[Text], expected: Text) -> Bool:\n    return values[0] == expected\n\nfn main() -> Int:\n    var values: List[Text] = []\n    var index = 0\n    while index < 5000:\n        set values = list_push(values, \"x\")\n        set index = index + 1\n    if index < 0:\n        print({\"a\": [index]})\n    var hits = 0\n    var call = 0\n    while call < 200:\n        if first_is(values, \"x\"):\n            set hits = hits + 1\n        set call = call + 1\n    return hits\n";
     let artifact = compile("entry-cost.gu", source).expect("entry-cost source compiles");
     let mut native = Runtime::new()
         .load(artifact.clone(), HostPolicy::default())
@@ -1961,11 +1961,10 @@ fn runtime_profile_separates_json_parse_metrics_and_host_time() {
             .unwrap()
             > 0
     );
-    assert!(
-        profile["json_phase_nanoseconds"]["post_parse_metrics_traversal"]
-            .as_u64()
-            .unwrap()
-            > 0
+    // json_parse measures the value as it builds it, so nothing is walked after the parse.
+    assert_eq!(
+        profile["json_phase_nanoseconds"]["post_parse_metrics_traversal"].as_u64(),
+        Some(0)
     );
 }
 

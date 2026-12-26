@@ -70,6 +70,18 @@ pub fn run_with(runtime: Runtime, source: &str, policy: HostPolicy) -> (RunResul
     (result, instance.native_calls())
 }
 
+/// How many times machine code gave a function of `source` back to the interpreter in a run
+/// with ample limits. A shape that has machine code and leaves it at every call is not running
+/// there.
+pub fn deoptimizations(source: &str) -> usize {
+    let artifact = build_artifact(source);
+    let mut instance = Runtime::new()
+        .load(artifact, policy())
+        .expect("artifact loads");
+    let _ = instance.invoke("main", vec![]);
+    instance.native_deoptimizations()
+}
+
 pub fn both_with(source: &str, policy: HostPolicy) -> Both {
     let (native, native_calls) = run_with(Runtime::new(), source, policy.clone());
     let (vm, _) = run_with(Runtime::vm_only(), source, policy);

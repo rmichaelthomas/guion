@@ -226,12 +226,27 @@ fn xl_find_workbook(names: List[Text]) -> Text:
             return name
     return ""
 
-# The text of the strings in `xl/sharedStrings.xml`, in order.
+# The text of the strings in `xl/sharedStrings.xml`, in order, read natively (`native_xlsx_shared_strings`);
+# `xl_shared_strings_in_guion` is the same reading in Guion, kept as the reference the tests compare it with.
 fn xl_shared_strings(data: Bytes, names: List[Text], part: Text) -> Result[List[Text], StdError]:
+    if not list_contains(names, part):
+        let none: List[Text] = []
+        return Ok(none)
+    let raw = xl_read_part(data, part)?
+    match native_xlsx_shared_strings(raw, xl_xml_limits()):
+        Err(problem):
+            return Err(xl_xml_failure(problem, part))
+        Ok(strings):
+            return Ok(strings)
+
+fn xl_shared_strings_in_guion(data: Bytes, names: List[Text], part: Text) -> Result[List[Text], StdError]:
     var out: List[Text] = []
     if not list_contains(names, part):
         return Ok(out)
-    let raw = xl_read_part(data, part)?
+    return xl_strings_events(xl_read_part(data, part)?, part)
+
+fn xl_strings_events(raw: Bytes, part: Text) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
     var limits = xml_limits_default()
     match xml_reader(raw, limits):
         Err(problem):
@@ -398,15 +413,78 @@ fn xl_parse_ref(ref: Text) -> List[Int]:
             set row = 0
     return [column, row]
 
+# The sheet is scanned natively (`native_xlsx_sheet`); `xl_read_sheet_in_guion` is the same reading in Guion, kept as the
+# reference the tests compare it with.
 fn xl_read_sheet(book: XlsxBook, part: Text) -> Result[SheetCells, StdError]:
     if part == "":
         return Err(xl_format_failure("a sheet has no part in the package"))
-    let raw = xl_read_part(book.data, part)?
+    return xl_scan_sheet(book, xl_read_part(book.data, part)?, part)
+
+fn xl_scan_sheet(book: XlsxBook, raw: Bytes, part: Text) -> Result[SheetCells, StdError]:
+    match native_xlsx_sheet(raw, xl_xml_limits(), book.classes, book.shared, xl_max_cells()):
+        Err(problem):
+            return Err(xl_xml_failure(problem, part))
+        Ok(found):
+            var strings: List[Text] = book.shared
+            for added in found.strings:
+                set strings = list_push(strings, added)
+            return Ok(SheetCells(found.rows, found.cols, found.kinds, found.values, strings))
+
+# The limits `xml_limits_default` gives, in the order the native reader takes them.
+fn xl_xml_limits() -> List[Int]:
+    let limits = xml_limits_default()
+    return [limits.max_bytes, limits.max_depth, limits.max_attributes, limits.max_name_bytes, limits.max_text_bytes, limits.max_nodes]
+
+fn xl_read_sheet_in_guion(book: XlsxBook, part: Text) -> Result[SheetCells, StdError]:
+    if part == "":
+        return Err(xl_format_failure("a sheet has no part in the package"))
+    return xl_scan_sheet_in_guion(book, xl_read_part(book.data, part)?, part)
+
+fn xl_scan_sheet_in_guion(book: XlsxBook, raw: Bytes, part: Text) -> Result[SheetCells, StdError]:
     match xml_reader(raw, xml_limits_default()):
         Err(problem):
             return Err(xl_xml_failure(problem, part))
         Ok(reader):
             return xl_sheet_events(book, reader, part)
+
+fn xl_failure_text(problem: StdError) -> Text:
+    return "Err " + problem.code + " " + problem.message + " @" + int_to_text(problem.line) + ":" + int_to_text(problem.column)
+
+# What the native or the Guion reading makes of one worksheet part, written out, for the tests that compare them.
+pub fn excel_sheet_scan_text(raw: Bytes, classes: List[Int], shared: List[Text], native: Bool) -> Text:
+    let none: List[Text] = []
+    let book = XlsxBook(raw, none, none, false, classes, shared, none)
+    var read = xl_scan_sheet_in_guion(book, raw, "sheet.xml")
+    if native:
+        set read = xl_scan_sheet(book, raw, "sheet.xml")
+    match read:
+        Err(problem):
+            return xl_failure_text(problem)
+        Ok(grid):
+            var out = "Ok " + int_to_text(grid.rows) + "x" + int_to_text(grid.cols)
+            let kinds = array_to_list(array_to_i64(grid.kinds))
+            let values = array_to_list(grid.values)
+            var at = 0
+            while at < len(kinds):
+                if kinds[at] != 0:
+                    set out = out + " " + int_to_text(at) + ":" + int_to_text(kinds[at]) + "=" + float_to_text(values[at])
+                set at = at + 1
+            return out + " | " + text_join(grid.strings, "~")
+
+# The same for a shared-strings part.
+pub fn excel_strings_scan_text(raw: Bytes, native: Bool) -> Text:
+    var read = xl_strings_events(raw, "strings.xml")
+    if native:
+        match native_xlsx_shared_strings(raw, xl_xml_limits()):
+            Err(problem):
+                set read = Err(xl_xml_failure(problem, "strings.xml"))
+            Ok(strings):
+                set read = Ok(strings)
+    match read:
+        Err(problem):
+            return xl_failure_text(problem)
+        Ok(strings):
+            return "Ok " + int_to_text(len(strings)) + " | " + text_join(strings, "~")
 
 # Cells found in the sheet, kept in blocks of arrays: a list holds at most `max_collection_items` (a million by default).
 record XlChunk:
@@ -590,14 +668,18 @@ fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[Shee
                         set v = v + event.text
                     else if in_t:
                         set inline = inline + event.text
+    if len(cell_row) > 0:
+        set chunks = list_push(chunks, XlChunk(array_i64(cell_row), array_i64(cell_col), array_u8(cell_kind), array_f64(cell_value)))
+    return xl_sheet_grid(chunks, max_row, max_col, strings)
+
+# The dense grid of the cells found, a column at a time, within the limits of a used range.
+fn xl_sheet_grid(chunks: List[XlChunk], max_row: Int, max_col: Int, strings: List[Text]) -> Result[SheetCells, StdError]:
     if max_row * max_col > xl_max_cells():
         return Err(xl_format_failure("the used range of the sheet holds more than " + int_to_text(xl_max_cells()) + " cells"))
     if max_row > docio_limit("collection_items"):
         return Err(xl_format_failure("the sheet has more rows than `max_collection_items` allows"))
     var kinds = array_u8_zeros([max_row * max_col])
     var values = array_f64_zeros([max_row * max_col])
-    if len(cell_row) > 0:
-        set chunks = list_push(chunks, XlChunk(array_i64(cell_row), array_i64(cell_col), array_u8(cell_kind), array_f64(cell_value)))
     for chunk in chunks:
         var at = 0
         let count = array_size(chunk.rows)
@@ -797,28 +879,53 @@ fn xl_exact_int(text: Text) -> Int:
         Err(problem):
             return 0
 
+# How many cells of a grid column have the kind `kind`.
+fn xl_kind_count(kinds: Array[i64], kind: Int) -> Int:
+    return array_count(array_eq_scalar(kinds, kind))
+
+# A column whose cells are serial dates (kind 4) or blank, built with array operations as `xl_serial_micros` builds each
+# cell; `None` when it mixes dates and times of day, or has no date in range.
+fn xl_serial_column(name: Text, codes: Array[i64], values: Array[f64], date1904: Bool) -> Result[Option[Column], StdError]:
+    let rows = array_size(codes)
+    let none = array_f64_zeros([rows])
+    var offset = 25569
+    var low = -10000000.0
+    var high = 2958466.0
+    if date1904:
+        set offset = 24107
+        set high = 2957004.0
+    let in_range = array_and(array_gt_scalar(values, low), array_lt_scalar(values, high))
+    let valid = array_and(array_eq_scalar(codes, 4), in_range)
+    if not array_any(valid):
+        return Ok(None)
+    let serial = array_where(valid, values, none)
+    let whole = array_floor(serial)
+    let millis = array_to_i64(array_round(array_mul_scalar(array_sub(serial, whole), 86400000.0)))
+    let time_only = array_and(valid, array_and(array_and(array_ge_scalar(serial, 0.0), array_lt_scalar(serial, 1.0)), array_lt_scalar(millis, 86400000)))
+    let of_day = array_mul_scalar(millis, 1000)
+    if array_any(time_only):
+        if not array_all(array_or(time_only, array_not(valid))):
+            return Ok(None)
+        return Ok(Some(column_from_micros_of_day(name, array_where(valid, of_day, array_i64_zeros([rows])), valid)?))
+    var days = array_to_i64(whole)
+    if not date1904:
+        let early = array_and(array_gt_scalar(serial, 0.0), array_lt_scalar(serial, 60.0))
+        set days = array_where(early, array_add_scalar(days, 1), days)
+    let micros = array_add(array_mul_scalar(array_sub_scalar(days, offset), 86400000000), of_day)
+    return Ok(Some(column_from_timestamp(name, array_where(valid, micros, array_i64_zeros([rows])), valid)))
+
 # One column from the cells of one grid column.
-fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings: List[Text], date1904: Bool, comment: Text, rules: CellRules) -> Result[Column, StdError]:
-    var blanks = 0
-    var numbers = 0
-    var texts = 0
-    var flags = 0
-    var dates = 0
-    var durations = 0
-    for kind in kinds:
-        if kind == 0:
-            set blanks = blanks + 1
-        else if kind == 1 or kind == 6 or kind == 8:
-            set numbers = numbers + 1
-        else if kind == 2:
-            set texts = texts + 1
-        else if kind == 3:
-            set flags = flags + 1
-        else if xl_is_date_kind(kind):
-            set dates = dates + 1
-        else:
-            set durations = durations + 1
-    let rows = len(kinds)
+fn xl_build_column(name: Text, kinds: Array[u8], values: Array[f64], strings: List[Text], date1904: Bool, comment: Text, rules: CellRules) -> Result[Column, StdError]:
+    let rows = array_size(kinds)
+    let codes = array_to_i64(kinds)
+    let blanks = xl_kind_count(codes, 0)
+    let exact_ints = xl_kind_count(codes, 6)
+    let exact_floats = xl_kind_count(codes, 8)
+    let numbers = xl_kind_count(codes, 1) + exact_ints + exact_floats
+    let texts = xl_kind_count(codes, 2)
+    let flags = xl_kind_count(codes, 3)
+    let dates = xl_kind_count(codes, 4) + xl_kind_count(codes, 7) + xl_kind_count(codes, 9) + xl_kind_count(codes, 10)
+    let durations = rows - blanks - numbers - texts - flags - dates
     var forced = rules.default_kind
     match map_get(rules.kinds, name):
         Some(chosen):
@@ -829,25 +936,28 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
     if forced == "" and texts == 0 and blanks < rows:
         if numbers > 0 and flags > 0 and numbers + flags == rows - blanks:
             # Numbers and Booleans in one column: pandas' parser turns the Booleans into 1 and 0.
-            var number_kinds: List[Int] = []
-            var number_values: List[Float64] = []
-            for index in list_range(0, rows):
-                if kinds[index] == 3:
-                    set number_kinds = list_push(number_kinds, 1)
-                    set number_values = list_push(number_values, values[index])
-                else:
-                    set number_kinds = list_push(number_kinds, kinds[index])
-                    set number_values = list_push(number_values, values[index])
-            return xl_build_column(name, number_kinds, number_values, strings, date1904, comment, rules)
+            let number_kinds = array_where(array_eq_scalar(codes, 3), array_i64_full([rows], 1), codes)
+            return xl_build_column(name, array_to_u8(number_kinds), values, strings, date1904, comment, rules)
         if numbers == rows - blanks:
+            if exact_ints == 0 and exact_floats == 0:
+                # Every cell that is not blank is a plain number (a blank one holds 0.0).
+                let present = array_eq_scalar(codes, 1)
+                if array_all(array_and(array_eq(values, array_floor(values)), array_le_scalar(array_abs(values), 9.0e18))):
+                    let ints = array_to_i64(values)
+                    if blanks == 0:
+                        return Ok(column_from_i64(name, ints, array_bool_zeros([0])))
+                    return Ok(column_from_i64(name, ints, present))
+                return Ok(column_from_f64(name, values, present))
+            let kind_list = array_to_list(codes)
+            let value_list = array_to_list(values)
             var integral = true
             var ints: List[Int] = []
             var floats: List[Float64] = []
             var valid: List[Bool] = []
             var at = 0
             while at < rows:
-                if kinds[at] == 1:
-                    let v = values[at]
+                if kind_list[at] == 1:
+                    let v = value_list[at]
                     if v != math_floor(v) or v > 9.0e18 or v < -9.0e18:
                         set integral = false
                         set ints = list_push(ints, 0)
@@ -855,14 +965,14 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                         set ints = list_push(ints, float_to_int(v))
                     set floats = list_push(floats, v)
                     set valid = list_push(valid, true)
-                else if kinds[at] == 8:
+                else if kind_list[at] == 8:
                     set integral = false
                     set ints = list_push(ints, 0)
-                    set floats = list_push(floats, values[at])
+                    set floats = list_push(floats, value_list[at])
                     set valid = list_push(valid, true)
-                else if kinds[at] == 6:
+                else if kind_list[at] == 6:
                     # The digits of the cell, which a float would round.
-                    let exact = xl_exact_int(strings[float_to_int(values[at])])
+                    let exact = xl_exact_int(strings[float_to_int(value_list[at])])
                     set ints = list_push(ints, exact)
                     set floats = list_push(floats, int_to_float(exact))
                     set valid = list_push(valid, true)
@@ -877,27 +987,21 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                 # Whole numbers with gaps stay `i64` with missing values (the delimited-file and JSON readers do the same).
                 return Ok(column_from_i64(name, array_i64(ints), array_bool(valid)))
             return Ok(column_from_f64(name, array_f64(floats), array_bool(valid)))
-        if flags == rows - blanks and blanks > 0:
-            var flag_numbers: List[Float64] = []
-            var flag_present: List[Bool] = []
-            var flag_at = 0
-            while flag_at < rows:
-                if kinds[flag_at] == 3 and values[flag_at] > 0.5:
-                    set flag_numbers = list_push(flag_numbers, 1.0)
-                else:
-                    set flag_numbers = list_push(flag_numbers, 0.0)
-                set flag_present = list_push(flag_present, kinds[flag_at] == 3)
-                set flag_at = flag_at + 1
-            return Ok(column_from_f64(name, array_f64(flag_numbers), array_bool(flag_present)))
         if flags == rows - blanks:
-            var items: List[Bool] = []
-            var valid: List[Bool] = []
-            var at = 0
-            while at < rows:
-                set items = list_push(items, kinds[at] == 3 and values[at] > 0.5)
-                set valid = list_push(valid, kinds[at] == 3)
-                set at = at + 1
-            return Ok(column_from_bool(name, array_bool(items), array_bool(valid)))
+            let there = array_eq_scalar(codes, 3)
+            let items = array_and(there, array_gt_scalar(values, 0.5))
+            if blanks > 0:
+                return Ok(column_from_f64(name, array_to_f64(array_to_i64(items)), there))
+            return Ok(column_from_bool(name, items, there))
+        # A column of serial numbers under a date format (and blank cells), all dates or all times of day.
+        if dates == rows - blanks and xl_kind_count(codes, 4) == dates and blanks < rows:
+            match xl_serial_column(name, codes, values, date1904)?:
+                Some(found):
+                    return Ok(found)
+                None:
+                    let mixed = 0
+        let cell_kinds = array_to_list(codes)
+        let cell_values = array_to_list(values)
         if dates == rows - blanks:
             var micros: List[Int] = []
             var subs: List[Int] = []
@@ -906,15 +1010,15 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
             var any_time = false
             var at = 0
             while at < rows:
-                if xl_is_date_kind(kinds[at]) and xl_date_ok(kinds[at], values[at], date1904):
-                    let parts = xl_parts(kinds[at], values[at], date1904, strings)
+                if xl_is_date_kind(cell_kinds[at]) and xl_date_ok(cell_kinds[at], cell_values[at], date1904):
+                    let parts = xl_parts(cell_kinds[at], cell_values[at], date1904, strings)
                     if parts[1] == 0:
                         set all_time = false
                     else:
                         set any_time = true
                     set micros = list_push(micros, parts[0])
                     set valid = list_push(valid, true)
-                    set subs = list_push(subs, xl_sub_micro(kinds[at], values[at], strings))
+                    set subs = list_push(subs, xl_sub_micro(cell_kinds[at], cell_values[at], strings))
                 else:
                     set micros = list_push(micros, 0)
                     set valid = list_push(valid, false)
@@ -925,8 +1029,8 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                 var mixed: List[Option[Json]] = []
                 var slot = 0
                 while slot < rows:
-                    if xl_is_date_kind(kinds[slot]) and xl_date_ok(kinds[slot], values[slot], date1904):
-                        let parts = xl_parts(kinds[slot], values[slot], date1904, strings)
+                    if xl_is_date_kind(cell_kinds[slot]) and xl_date_ok(cell_kinds[slot], cell_values[slot], date1904):
+                        let parts = xl_parts(cell_kinds[slot], cell_values[slot], date1904, strings)
                         if parts[1] == 1:
                             set mixed = list_push(mixed, Some(json_text(xl_time_text(parts[2]))))
                         else:
@@ -939,8 +1043,8 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                 var day_micros: List[Int] = []
                 var index = 0
                 while index < rows:
-                    if xl_is_date_kind(kinds[index]) and xl_date_ok(kinds[index], values[index], date1904):
-                        set day_micros = list_push(day_micros, xl_parts(kinds[index], values[index], date1904, strings)[2])
+                    if xl_is_date_kind(cell_kinds[index]) and xl_date_ok(cell_kinds[index], cell_values[index], date1904):
+                        set day_micros = list_push(day_micros, xl_parts(cell_kinds[index], cell_values[index], date1904, strings)[2])
                     else:
                         set day_micros = list_push(day_micros, 0)
                     set index = index + 1
@@ -961,8 +1065,8 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
             var valid: List[Bool] = []
             var at = 0
             while at < rows:
-                if kinds[at] == 5:
-                    set micros = list_push(micros, float_to_int(math_round(values[at] * 86400000.0)) * 1000)
+                if cell_kinds[at] == 5:
+                    set micros = list_push(micros, float_to_int(math_round(cell_values[at] * 86400000.0)) * 1000)
                     set valid = list_push(valid, true)
                 else:
                     set micros = list_push(micros, 0)
@@ -975,27 +1079,33 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
     if blanks == rows:
         var none_values: List[Float64] = []
         var none_valid: List[Bool] = []
-        for kind in kinds:
+        for row in range(0, rows):
             set none_values = list_push(none_values, 0.0)
             set none_valid = list_push(none_valid, false)
         if forced != "":
             var empties: List[Text] = []
-            for kind in kinds:
+            for row in range(0, rows):
                 set empties = list_push(empties, "")
             return cells_column(name, empties, rules)
         return Ok(column_from_f64(name, array_f64(none_values), array_bool(none_valid)))
     # Text cells (or a kind named by the caller): the texts as `read_csv` reads them.
     var cells: List[Text] = []
-    var at = 0
-    while at < rows:
-        if kinds[at] == 0:
-            set cells = list_push(cells, "")
-        else:
-            var shown = xl_cell_text(kinds[at], values[at], strings, date1904)
-            if kinds[at] == 2:
-                set shown = xl_comment_cut(shown, comment)
-            set cells = list_push(cells, shown)
-        set at = at + 1
+    if texts == rows and comment == "":
+        # Every cell is a string: the column is the table's strings at the cells' indices.
+        set cells = list_take(strings, array_to_list(array_to_i64(values)))
+    else:
+        let kind_list = array_to_list(codes)
+        let value_list = array_to_list(values)
+        var at = 0
+        while at < rows:
+            if kind_list[at] == 0:
+                set cells = list_push(cells, "")
+            else:
+                var shown = xl_cell_text(kind_list[at], value_list[at], strings, date1904)
+                if kind_list[at] == 2:
+                    set shown = xl_comment_cut(shown, comment)
+                set cells = list_push(cells, shown)
+            set at = at + 1
     let inferred = docio_floaten_column(cells_column(name, cells, rules)?, rules)
     if forced != "" or texts == rows - blanks:
         return Ok(inferred)
@@ -1003,23 +1113,25 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
     if kind == "i64" or kind == "f64" or kind == "bool":
         return Ok(inferred)
     # A column that mixes numbers and text keeps every cell as it is.
+    let cell_kinds = array_to_list(codes)
+    let cell_values = array_to_list(values)
     var items: List[Option[Json]] = []
     var index = 0
     while index < rows:
-        let k = kinds[index]
+        let k = cell_kinds[index]
         if k == 0:
             set items = list_push(items, None)
         else if k == 6:
-            set items = list_push(items, Some(json_int(xl_exact_int(strings[float_to_int(values[index])]))))
+            set items = list_push(items, Some(json_int(xl_exact_int(strings[float_to_int(cell_values[index])]))))
         else if k == 8:
-            set items = list_push(items, Some(json_float(values[index])))
+            set items = list_push(items, Some(json_float(cell_values[index])))
         else if k == 1:
-            if values[index] == math_floor(values[index]) and values[index] > -9.0e15 and values[index] < 9.0e15:
-                set items = list_push(items, Some(json_int(float_to_int(values[index]))))
+            if cell_values[index] == math_floor(cell_values[index]) and cell_values[index] > -9.0e15 and cell_values[index] < 9.0e15:
+                set items = list_push(items, Some(json_int(float_to_int(cell_values[index]))))
             else:
-                set items = list_push(items, Some(json_float(values[index])))
+                set items = list_push(items, Some(json_float(cell_values[index])))
         else if k == 3:
-            set items = list_push(items, Some(json_bool(values[index] > 0.5)))
+            set items = list_push(items, Some(json_bool(cell_values[index] > 0.5)))
         else:
             let shown = cells[index]
             if k == 2 and docio_is_na(shown, name, rules):
@@ -1071,11 +1183,14 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
     let width = grid.cols
     # The rows that stay after the skipped ones.
     var keep: List[Int] = []
-    var at = 0
-    while at < rows:
-        if at >= options.skiprows and not list_contains(options.skip_rows, at):
-            set keep = list_push(keep, at)
-        set at = at + 1
+    if len(options.skip_rows) == 0:
+        set keep = list_range(max_of(0, min_of(options.skiprows, rows)), rows)
+    else:
+        var at = 0
+        while at < rows:
+            if at >= options.skiprows and not list_contains(options.skip_rows, at):
+                set keep = list_push(keep, at)
+            set at = at + 1
     # Header names.
     var names: List[Text] = []
     var name_keys: List[Text] = []
@@ -1164,20 +1279,19 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
                         set end = scan
                 set scan = scan + 1
             set row_ends = list_push(row_ends, end)
+    let picked = array_i64(data_rows)
     var columns: List[Column] = []
     for column in wanted:
-        var kinds: List[Int] = []
-        var values: List[Float64] = []
-        var seen = 0
-        for row in data_rows:
-            let slot = column * rows + row
-            if options.comment != "" and column > row_ends[seen]:
-                set kinds = list_push(kinds, 0)
-                set values = list_push(values, 0.0)
-            else:
-                set kinds = list_push(kinds, array_get(grid.kinds, slot))
-                set values = list_push(values, array_get(grid.values, slot))
-            set seen = seen + 1
+        let slots = array_add_scalar(picked, column * rows)
+        var kinds = array_take(grid.kinds, slots)
+        var values = array_take(grid.values, slots)
+        if options.comment != "":
+            var seen = 0
+            while seen < len(data_rows):
+                if column > row_ends[seen]:
+                    set kinds = array_set(kinds, seen, 0)
+                    set values = array_set(values, seen, 0.0)
+                set seen = seen + 1
         set columns = list_push(columns, xl_build_column(names[column], kinds, values, grid.strings, book.date1904, options.comment, options.rules)?)
     var frame = frame_new(columns)?
     if len(options.index_col) > 0:
@@ -1252,6 +1366,28 @@ fn xlsb_style_classes(book: XlsbBook) -> List[Int]:
             None:
                 set classes = list_push(classes, xl_builtin_class(id))
     return classes
+
+# The sheets of an `.xls` or `.xlsb` file as grids, in workbook order.
+pub record ExcelGrids:
+    names: List[Text]
+    grids: List[XlGrid]
+
+# Whether `data` is an `.xls` or `.xlsb` file, and if so the cells of its sheets (`grids` is empty otherwise).
+pub fn excel_binary_grids(data: Bytes) -> Result[Option[ExcelGrids], StdError]:
+    if not xls_is_biff(data):
+        let entries = xl_entry_names(data)?
+        if not xlsb_is_package(entries):
+            return Ok(None)
+    let book = xl_open_any(data)?
+    var grids: List[XlGrid] = []
+    var position = 0
+    while position < len(book.names):
+        if book.kind == 1:
+            set grids = list_push(grids, xls_grid(book.xls, position)?)
+        else:
+            set grids = list_push(grids, xlsb_grid(book.xlsb, position, book.classes)?)
+        set position = position + 1
+    return Ok(Some(ExcelGrids(book.names, grids)))
 
 fn xl_read_frame(book: XlsxBook, position: Int, options: ExcelReadOptions) -> Result[Frame, StdError]:
     let grid = xl_read_sheet(book, book.parts[position])?
@@ -1745,7 +1881,8 @@ record XlCol:
 
 # The text of one data column's cells: `mids[i]` is everything of the cell after its reference's quote
 # (empty for no cell).
-fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_cells: Array[i64], style_base: Int, style_slots: List[Int], blanks: Bool) -> Result[List[Text], StdError]:
+fn xl_column_mids(raw: Column, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_cells: Array[i64], style_base: Int, style_slots: List[Int], blanks: Bool) -> Result[List[Text], StdError]:
+    let column = column_coded(raw)
     let rows = column_len(column)
     var mids: List[Text] = []
     let valid = column_valid(column)

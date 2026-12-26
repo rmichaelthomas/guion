@@ -173,12 +173,13 @@ fn a_built_list_passed_to_a_reader_stays_in_machine_code() {
 
 #[test]
 fn a_callee_that_updates_its_own_copy_leaves_the_callers_list_alone() {
-    // The callee pushes to its parameter, so the caller holds the list too: the interpreter
-    // copies. The callee cannot be proven the only owner, so neither function is machine code.
+    // The callee pushes to a second name of its parameter, so the parameter and the caller hold
+    // the list too: the interpreter copies, and machine code, which compares the names and reads
+    // the list's `owned` mark where the push is made, copies as well.
     let source = "fn grown(xs: List[Int]) -> Int:\n    var ys = xs\n    set ys = list_push(ys, 42)\n    return len(ys)\n\nfn bump(xs: List[Int]) -> Int:\n    var mine = xs\n    set mine = list_set(mine, 0, 99)\n    return mine[0] + len(xs)\n\nfn run(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    return grown(xs) * 1000 + bump(xs) * 10 + len(xs) + xs[0]\n\nfn main() -> Unit:\n    print(run(3))\n    print(run(30))\n";
     let (out, names) = same_compiled(source);
     assert_eq!(out, "5023\n32320\n");
-    assert!(!names.iter().any(|name| name == "grown"), "{names:?}");
+    assert_compiled(&names, &["grown"]);
     sweep_limits(source, 100..2_000, 101, &[100_000, 3_000, 1_500, 800, 400]);
 }
 

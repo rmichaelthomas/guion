@@ -2,6 +2,10 @@ import "std:pst"
 import "std:mbox"
 import "std:calendar"
 import "std:mime"
+import "std:html"
+import "std:vcard"
+import "std:text"
+import "std:time"
 
 # guion run fuzz.gu KIND DIRECTORY COUNT: reads DIRECTORY/0 to DIRECTORY/COUNT-1 with one parser,
 # for fuzz.py. Each file's name is printed before it is read, so the last one printed is the one
@@ -20,14 +24,19 @@ fn main() -> Int:
             match vcard_parse(unwrap(read_bytes(path)), vcard_limits_default()):
                 Ok(cards):
                     print(len(cards.cards))
+                    if len(cards.cards) > 0:
+                        written_cards(path, cards.cards)
                 Err(problem):
                     print(problem.code)
         if kind == "calendar":
             match calendar_parse_full(text_from_bytes_lossy(unwrap(read_bytes(path))), "America/New_York"):
                 Ok(found):
                     print(len(found.events))
+                    written_calendar(path, found)
                 Err(problem):
                     print(problem.code)
+        if kind == "html":
+            page(path)
         if kind == "rtf":
             match pst_rtf_unpack(unwrap(read_bytes(path)), 10000000):
                 Ok(text):
@@ -36,6 +45,64 @@ fn main() -> Int:
                     print(problem.code)
             print(len(pst_rtf_text(unwrap(read_bytes(path))).html))
     return 0
+
+# What is written must read back as it was.
+fn written_cards(path: Text, cards: List[VCard]) -> Unit:
+    match vcard_write(cards):
+        Err(problem):
+            print(problem.code)
+        Ok(written):
+            match vcard_parse(bytes_from_text(written), vcard_limits_default()):
+                Err(problem):
+                    print("DIFFERS not read " + problem.message + " " + path)
+                Ok(back):
+                    if len(back.cards) != len(cards):
+                        print("DIFFERS in number " + path)
+                    else:
+                        for index in range(0, len(cards)):
+                            var first = cards[index]
+                            set first.version = back.cards[index].version
+                            if first != back.cards[index]:
+                                print("DIFFERS card " + path)
+
+fn written_calendar(path: Text, found: CalendarFull) -> Unit:
+    match calendar_write(found, Instant(0)):
+        Err(problem):
+            print(problem.code)
+        Ok(written):
+            match calendar_parse_full(written):
+                Err(problem):
+                    print("DIFFERS not read " + problem.message + " " + path)
+                Ok(back):
+                    if back.events != found.events or back.name != found.name:
+                        print("DIFFERS calendar " + path)
+
+# Cleaned HTML must have nothing left to clean, and a written tree must read as itself again.
+fn page(path: Text) -> Unit:
+    let data = unwrap(read_bytes(path))
+    match html_parse(data):
+        Err(problem):
+            print(problem.code)
+        Ok(document):
+            print(len(document.kind))
+            let found = html_select(document, html_document_node(document), "div > a[href], td ~ td, .x #y")
+            print(is_ok(found))
+    let source = text_from_bytes_lossy(data)
+    match html_to_text(source):
+        Err(problem):
+            print(problem.code)
+        Ok(plain):
+            print(len(plain) >= 0)
+    match html_sanitize(source):
+        Err(problem):
+            print(problem.code)
+        Ok(clean):
+            match html_sanitize(clean.html):
+                Err(problem):
+                    print(problem.code)
+                Ok(again):
+                    if again.html != clean.html:
+                        print("DIFFERS cleaned twice " + path)
 
 fn outlook(path: Text) -> Unit:
     match pst_open(path, PstLimits(20000000, 4000000, 4)):
@@ -55,6 +122,10 @@ fn outlook(path: Text) -> Unit:
                                     print("MIME " + problem.code + " " + problem.message)
                             print(is_some(pst_contact(pst, message)))
                             print(is_some(pst_appointment(pst, message)))
+                            print(is_some(pst_task(pst, message)))
+                            print(is_some(pst_note(pst, message)))
+                            print(is_some(pst_journal_entry(pst, message)))
+                            print(is_some(pst_dist_list(pst, message)))
                         Err(problem):
                             set read = read
             print(read)

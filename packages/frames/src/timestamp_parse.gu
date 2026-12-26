@@ -715,8 +715,9 @@ pub fn column_to_datetime_with(column: Column, options: DatetimeOptions) -> Resu
         var aware = false
         var shared_offset = 0
         var offsets_seen = 0
+        let coded = column_coded(column)
         var table: List[Option[Reading]] = []
-        for entry in column_dictionary(column):
+        for entry in coded.dictionary:
             match read_one(entry, options):
                 Ok(reading):
                     set table = list_push(table, Some(reading))
@@ -739,7 +740,7 @@ pub fn column_to_datetime_with(column: Column, options: DatetimeOptions) -> Resu
         var at = 0
         while at < column_len(column):
             if array_get(column_valid(column), at):
-                match table[array_get(column_codes(column), at)]:
+                match table[array_get(coded.codes, at)]:
                     Some(reading):
                         set out = list_push(out, Some(reading.nanos))
                     None:

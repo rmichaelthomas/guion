@@ -1,0 +1,11 @@
+[package]
+name = "guion-office"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own readers of office documents as structure: docx, pptx, odt, odp, rtf and doc."
+
+[dependencies]
+guion-sort.workspace = true
+guion-xml.workspace = true
+guion-encodings.workspace = true

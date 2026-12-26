@@ -1,0 +1,46 @@
+# A frame as a sheet and back, through both file formats, and the older formats as workbooks.
+
+import "src/lib.gu"
+import "src/excel.gu"
+import "src/workbook.gu"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn sample() -> Frame:
+    let names = column_text("matter", ["Ng", "Okafor", "Silva"])
+    let fees = column_f64("fee", [1250.5, 0.25, 99.0])
+    let hours = column_i64("hours", [3, 12, 1])
+    let open = column_bool("open", [true, false, true])
+    return unwrap(frame_new([names, fees, hours, open]))
+
+fn same_frame(a: Frame, b: Frame) -> Bool:
+    return frame_show(a, 100) == frame_show(b, 100)
+
+fn test_a_frame_comes_back_from_a_sheet() -> Unit:
+    let frame = sample()
+    let sheet = frame_to_sheet(frame, "Fees")
+    assert(len(sheet.cells) == 16)
+    assert(same_frame(unwrap(frame_from_sheet(sheet)), frame))
+
+fn test_through_xlsx_and_ods() -> Unit:
+    let frame = sample()
+    let book = workbook_new([frame_to_sheet(frame, "Fees")])
+    for data in [unwrap(workbook_write(book)), unwrap(workbook_write_ods(book))]:
+        let read = unwrap(workbook_read_any(data))
+        assert(same_frame(unwrap(frame_from_sheet(read.sheets[0])), frame))
+
+fn test_a_sheet_reads_as_the_file_does() -> Unit:
+    let data = unwrap(workbook_write(workbook_new([frame_to_sheet(sample(), "Fees")])))
+    let from_file = unwrap(frame_read_excel_bytes(data, excel_read_options()))
+    let from_sheet = unwrap(frame_from_sheet(unwrap(workbook_read(data)).sheets[0]))
+    assert(same_frame(from_file, from_sheet))
+
+fn test_older_files_read_as_workbooks() -> Unit:
+    for path in ["fixtures/binary/xls_basic.xls", "fixtures/binary/xlsb_basic.xlsb"]:
+        let data = unwrap(fs_read_range(path, 0, unwrap(fs_size(path))))
+        let book = unwrap(workbook_read_any(data))
+        let direct = unwrap(frame_read_excel(path))
+        let sheet = unwrap(frame_from_sheet(book.sheets[0], book.date_1904))
+        assert(frame_show(sheet, 100) == frame_show(direct, 100))
