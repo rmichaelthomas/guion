@@ -1981,9 +1981,7 @@ impl NativeBackend {
                     if let Some(types) = stack_types[ip].as_ref().filter(|_| taken > 0) {
                         let first = stack.len().saturating_sub(taken);
                         for (value, ty) in stack.iter().zip(types.iter()).skip(first) {
-                            if matches!(ty, Type::List(item)
-                                if matches!(**item, Type::Int | Type::Bool))
-                            {
+                            if matches!(ty, Type::List(item) if counted_list_item(item)) {
                                 let cleared = builder.ins().iconst(types::I8, 0);
                                 builder.ins().store(
                                     MemFlagsData::new(),
@@ -5517,14 +5515,16 @@ impl NativeBackend {
                             None => stack.push(updated),
                         }
                     }
-                    // A list of `Int` or `Bool` that another name may hold: decided at run time
-                    // as a counted push is, from the list's `owned` mark and the function's
+                    // A list of numbers or `Bool` that another name may hold: decided at run
+                    // time as a counted push is, from the list's `owned` mark and the function's
                     // other names of it.
                     Op::ListSetLocal(slot)
                         if stack_types[ip]
                             .as_ref()
                             .and_then(|types| types.last())
-                            .is_some_and(|ty| matches!(ty, Type::Int | Type::Bool))
+                            .is_some_and(|ty| {
+                                matches!(ty, Type::Int | Type::Bool | Type::Float64)
+                            })
                             && counted_list_set_local(function, all_functions, *slot) =>
                     {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -5602,6 +5602,35 @@ impl NativeBackend {
                             .and_then(|types| types.last())
                             .and_then(|item| native_kept_list_kind(item, records))
                             .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        // A list of texts that another name may hold: its other names here are
+                        // compared with it, and its `owned` mark says the rest
+                        // (`counted_list_set_local`).
+                        let mut holders = Vec::new();
+                        if counted_list_set_local(function, all_functions, *slot) {
+                            let locals = type_states
+                                .locals_at_ip
+                                .get(ip)
+                                .and_then(Option::as_ref)
+                                .ok_or_else(|| "missing local types".to_owned())?;
+                            let list_type = locals
+                                .get(*slot)
+                                .cloned()
+                                .flatten()
+                                .ok_or_else(|| "missing list local type".to_owned())?;
+                            for (other, ty) in locals.iter().enumerate() {
+                                if other != *slot && ty.as_ref() == Some(&list_type) {
+                                    holders.push(builder.use_var(local_vars[other]));
+                                }
+                            }
+                            let type_stack = stack_types[ip]
+                                .as_ref()
+                                .ok_or_else(|| "missing list update types".to_owned())?;
+                            for (below, ty) in stack.iter().zip(type_stack.iter()) {
+                                if *ty == list_type {
+                                    holders.push(*below);
+                                }
+                            }
+                        }
                         let helper = collection_helper(
                             &mut self.module,
                             builder.func,
@@ -5615,7 +5644,7 @@ impl NativeBackend {
                             list_index,
                             value,
                             kind,
-                            &[],
+                            &holders,
                             self.count_guest_branch.is_some(),
                         );
                         emit_or_fallback(
@@ -5678,7 +5707,7 @@ impl NativeBackend {
                             .flatten()
                             .ok_or_else(|| "missing list local type".to_owned())?;
                         let kind = match &list_type {
-                            Type::List(item) if matches!(**item, Type::Int | Type::Bool) => {
+                            Type::List(item) if counted_list_item(item) => {
                                 native_list_kind(item)
                                     .ok_or_else(|| "unsupported native list item".to_owned())?
                             }
@@ -7123,9 +7152,7 @@ impl NativeBackend {
                         .and_then(Option::as_ref)
                         .and_then(|types| types.last());
                     let owned_offset = match read_type {
-                        Some(Type::List(item))
-                            if counted_pushes && matches!(**item, Type::Int | Type::Bool) =>
-                        {
+                        Some(Type::List(item)) if counted_pushes && counted_list_item(item) => {
                             Some(NATIVE_LIST_OWNED_OFFSET)
                         }
                         Some(Type::Array(_)) if array_counted_at_run_time => {

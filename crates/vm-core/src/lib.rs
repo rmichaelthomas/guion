@@ -1710,6 +1710,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             }
                             // The budget counts the appended bytes, as a fresh concatenation
                             // counts its length, so it does not depend on how text grows.
+                            // Where the text has the room, nothing grows.
+                            if SharedText::try_append_fitting(&mut x, &y) {
+                                charge_allocation(budget.as_ref(), y.len(), instruction.span)?;
+                                push_stack!(Value::Text(x));
+                                continue;
+                            }
                             // Near the limit the text grows by less than doubling.
                             // A large piece is charged before the text grows to take it.
                             let ahead =
@@ -6120,11 +6126,16 @@ pub struct AllocationPool {
     kept_bytes: AtomicUsize,
     /// Whether machine code is running under this allowance: its charges are measured.
     measured: AtomicBool,
-    /// While machine code runs, the allowance below which the next charge compares it with
-    /// the memory the process holds (`check_live_memory`): one read for each charge. 0 when
-    /// no comparison is due: machine code is not running, or there is nothing to compare
-    /// with (no probe, a worker's share).
-    check_below: AtomicUsize,
+    /// The part of the allowance set aside while machine code runs: `remaining` then holds
+    /// only what may be charged before the allowance is next compared with the memory the
+    /// process holds, and the charge that runs it out makes the comparison (`take_parked`).
+    /// A charge that fits costs nothing more for it. 0 when no comparison is due: machine
+    /// code is not running, there is nothing to compare with (no probe, a worker's share),
+    /// or worker threads share the pool.
+    parked: AtomicUsize,
+    /// The least the whole allowance was up to the last change of `parked`, and what parallel
+    /// calls committed: `low` counts `remaining` alone since then.
+    low_before: AtomicUsize,
     /// The bytes machine code may still charge before the next comparison, as it was when
     /// machine code was last left: what the interpreter charges in between does not count.
     /// `usize::MAX` where there is nothing to compare with.
@@ -6200,6 +6211,30 @@ pub fn release_thread_memory() {
     }
 }
 
+static FREED_PAGE_RETURN: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Registers what makes large blocks give their pages back to the system as they are freed
+/// (on) and stops it (off), for an allocator under which a freed block's pages stay with the
+/// process until a request of its size comes. Only the first registration counts.
+pub fn set_freed_page_return(switch: fn(bool)) {
+    let _ = FREED_PAGE_RETURN.set(switch);
+}
+
+/// Runs `free` with large blocks giving their pages back to the system as they are freed,
+/// where that is registered: for a megabyte or more of one form of a value that the run is
+/// about to make again in another.
+pub fn returning_freed_pages<R>(free: impl FnOnce() -> R) -> R {
+    match FREED_PAGE_RETURN.get() {
+        Some(switch) => {
+            switch(true);
+            let freed = free();
+            switch(false);
+            freed
+        }
+        None => free(),
+    }
+}
+
 /// The memory the process holds, when a probe is registered.
 pub fn live_memory() -> Option<usize> {
     LIVE_MEMORY_PROBE.get().map(|probe| probe())
@@ -6245,7 +6280,8 @@ impl AllocationPool {
             kept: std::sync::Mutex::new(Vec::new()),
             kept_bytes: AtomicUsize::new(0),
             measured: AtomicBool::new(false),
-            check_below: AtomicUsize::new(0),
+            parked: AtomicUsize::new(0),
+            low_before: AtomicUsize::new(usize::MAX),
             last_refused: AtomicUsize::new(0),
             unchecked: AtomicUsize::new(if LIVE_MEMORY_PROBE.get().is_some() {
                 live_check_step(limit)
@@ -6259,7 +6295,7 @@ impl AllocationPool {
     pub fn limit_to_share(&self) {
         self.share_only.store(true, Ordering::Relaxed);
         self.unchecked.store(usize::MAX, Ordering::Relaxed);
-        self.check_below.store(0, Ordering::Relaxed);
+        self.unpark();
     }
 
     /// Notes that a parallel call was made under this allowance.
@@ -6277,6 +6313,27 @@ impl AllocationPool {
         self.low
             .load(Ordering::Relaxed)
             .min(self.remaining.load(Ordering::Relaxed))
+            .saturating_add(self.parked.load(Ordering::Relaxed))
+            .min(self.low_before.load(Ordering::Relaxed))
+    }
+
+    /// Divides the allowance anew: `left` to charge from and `parked` set aside. Only the
+    /// thread that runs under the pool does it, and never while worker threads share it.
+    fn repark(&self, left: usize, parked: usize) {
+        self.low_before
+            .fetch_min(self.low_water(), Ordering::Relaxed);
+        self.remaining.store(left, Ordering::Relaxed);
+        self.parked.store(parked, Ordering::Relaxed);
+        self.low.store(left, Ordering::Relaxed);
+    }
+
+    /// Puts what was set aside back into the allowance charges are taken from.
+    fn unpark(&self) {
+        let parked = self.parked.load(Ordering::Relaxed);
+        if parked != 0 {
+            let left = self.remaining.load(Ordering::Relaxed);
+            self.repark(left.saturating_add(parked), 0);
+        }
     }
 
     /// Notes that a limit refused something under this allowance.
@@ -6296,6 +6353,11 @@ impl AllocationPool {
     /// mark shows it. The committed charges fit by construction.
     pub fn commit_parallel(&self, started_at: usize, net: usize, peak: usize, refused: bool) {
         let left = self.remaining.load(Ordering::Relaxed);
+        if net > left {
+            // More than the part charges are taken from: the part set aside pays too.
+            self.unpark();
+        }
+        let left = self.remaining.load(Ordering::Relaxed);
         self.remaining
             .store(left.saturating_sub(net), Ordering::Relaxed);
         // What the workers used is charged here, on the thread that made the call, so a tally
@@ -6303,30 +6365,52 @@ impl AllocationPool {
         if self.tallies.load(Ordering::Relaxed) != 0 {
             tally_add(net.min(i64::MAX as usize) as i64);
         }
-        self.low
+        self.low_before
             .fetch_min(started_at.saturating_sub(peak), Ordering::Relaxed);
         if refused {
             self.note_refusal();
         }
     }
 
+    /// The whole allowance: what charges are taken from and what is set aside.
     pub fn remaining(&self) -> usize {
-        self.remaining.load(Ordering::Relaxed)
+        self.remaining
+            .load(Ordering::Relaxed)
+            .saturating_add(self.parked.load(Ordering::Relaxed))
     }
 
-    /// Mark the pool as shared with worker threads; call it before starting them.
+    /// Mark the pool as shared with worker threads; call it before starting them. Nothing
+    /// stays set aside while they charge it.
     pub fn begin_sharing(&self) {
+        if self.sharers.load(Ordering::Relaxed) == 0 {
+            self.unpark();
+        }
         self.sharers.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Call it after every worker started since `begin_sharing` has been joined.
     pub fn end_sharing(&self) {
-        self.sharers.fetch_sub(1, Ordering::Relaxed);
+        if self.sharers.fetch_sub(1, Ordering::Relaxed) == 1
+            && self.measured.load(Ordering::Relaxed)
+        {
+            self.park_unchecked();
+        }
+    }
+
+    /// Sets aside all but what machine code may charge before the next comparison.
+    fn park_unchecked(&self) {
+        let unchecked = self.unchecked.load(Ordering::Relaxed);
+        let left = self.remaining.load(Ordering::Relaxed);
+        // Nothing to compare with, or less left than may go unchecked: no comparison.
+        if left > unchecked && self.parked.load(Ordering::Relaxed) == 0 {
+            self.repark(unchecked, left - unchecked);
+        }
     }
 
     #[inline]
     fn take(&self, bytes: usize, floor: usize) -> bool {
         self.try_take(bytes, floor)
+            || self.take_parked(bytes, floor)
             || self.refill_from_live_memory(bytes, floor)
             || self.take_by_dropping_kept(bytes, floor)
     }
@@ -6338,11 +6422,7 @@ impl AllocationPool {
             if bytes > left.saturating_sub(floor) {
                 return false;
             }
-            let left = left - bytes;
-            self.remaining.store(left, Ordering::Relaxed);
-            if left < self.check_below.load(Ordering::Relaxed) {
-                self.check_live_memory();
-            }
+            self.remaining.store(left - bytes, Ordering::Relaxed);
             return true;
         }
         self.remaining
@@ -6354,7 +6434,9 @@ impl AllocationPool {
 
     /// `take` without giving up anything kept for reuse.
     fn take_keeping(&self, bytes: usize, floor: usize) -> bool {
-        self.try_take(bytes, floor) || self.refill_from_live_memory(bytes, floor)
+        self.try_take(bytes, floor)
+            || self.take_parked(bytes, floor)
+            || self.refill_from_live_memory(bytes, floor)
     }
 
     /// Starts or stops measuring the charges made under this allowance (machine code is
@@ -6365,45 +6447,54 @@ impl AllocationPool {
         let was = self.measured.load(Ordering::Relaxed);
         if was != on {
             self.measured.store(on, Ordering::Relaxed);
-            let left = self.remaining.load(Ordering::Relaxed);
-            if on {
-                let unchecked = self.unchecked.load(Ordering::Relaxed);
-                // Nothing to compare with, or less left than may go unchecked: no comparison.
-                self.check_below
-                    .store(left.saturating_sub(unchecked), Ordering::Relaxed);
-            } else {
-                let below = self.check_below.load(Ordering::Relaxed);
-                if below != 0 {
+            if self.sharers.load(Ordering::Relaxed) == 0 {
+                if on {
+                    self.park_unchecked();
+                } else if self.parked.load(Ordering::Relaxed) != 0 {
                     self.unchecked
-                        .store(left.saturating_sub(below), Ordering::Relaxed);
-                    self.check_below.store(0, Ordering::Relaxed);
+                        .store(self.remaining.load(Ordering::Relaxed), Ordering::Relaxed);
+                    self.unpark();
                 }
             }
         }
         was
     }
 
-    /// Lowers the allowance to the limit minus the memory actually held, when the charges made
-    /// so far left more than that, once for every `live_check_step` bytes charged while machine
-    /// code runs. Machine code charges what the interpreter would for the same values and holds
-    /// them in an arena that takes room of its own, so its charges fall short of what it holds,
-    /// and the process would hold more than the limit until the allowance ran out.
+    /// A charge found less than it needs in `remaining` while part of the allowance is set
+    /// aside: machine code has charged a `live_check_step` since the last comparison. Lowers
+    /// the allowance to the limit minus the memory actually held when the charges made so far
+    /// left more than that, sets aside all but the next step, then retries. Machine code
+    /// charges what the interpreter would for the same values and holds them in an arena that
+    /// takes room of its own, so its charges fall short of what it holds, and the process
+    /// would hold more than the limit until the allowance ran out.
     #[cold]
-    fn check_live_memory(&self) {
-        let Some(held) = run_live_memory() else {
-            self.check_below.store(0, Ordering::Relaxed);
-            self.unchecked.store(usize::MAX, Ordering::Relaxed);
-            return;
-        };
-        let allowed = self.limit.saturating_sub(held);
-        let left = self
+    fn take_parked(&self, bytes: usize, floor: usize) -> bool {
+        let parked = self.parked.load(Ordering::Relaxed);
+        if parked == 0 || self.sharers.load(Ordering::Relaxed) != 0 {
+            return false;
+        }
+        let whole = self
             .remaining
-            .fetch_min(allowed, Ordering::Relaxed)
-            .min(allowed);
-        self.check_below.store(
-            left.saturating_sub(live_check_step(self.limit)),
-            Ordering::Relaxed,
+            .load(Ordering::Relaxed)
+            .saturating_add(parked);
+        let Some(held) = run_live_memory() else {
+            self.repark(whole, 0);
+            self.unchecked.store(usize::MAX, Ordering::Relaxed);
+            return self.try_take(bytes, floor);
+        };
+        self.divide(whole.min(self.limit.saturating_sub(held)), bytes, floor);
+        self.try_take(bytes, floor)
+    }
+
+    /// Divides an allowance of `whole` so that a charge of `bytes` above `floor` and a
+    /// `live_check_step` after it are taken before the next comparison.
+    fn divide(&self, whole: usize, bytes: usize, floor: usize) {
+        let left = whole.min(
+            bytes
+                .saturating_add(floor)
+                .saturating_add(live_check_step(self.limit)),
         );
+        self.repark(left, whole - left);
     }
 
     /// Resets the allowance to the limit minus the memory actually held, then retries.
@@ -6416,17 +6507,22 @@ impl AllocationPool {
             return false;
         };
         let refilled = self.limit.saturating_sub(held);
-        let left = self
-            .remaining
-            .fetch_max(refilled, Ordering::Relaxed)
-            .max(refilled);
-        // The allowance is what the memory held leaves: the next comparison is a step away.
-        let step = live_check_step(self.limit);
-        if self.measured.load(Ordering::Relaxed) {
-            self.check_below
-                .store(left.saturating_sub(step), Ordering::Relaxed);
+        let measured = self.measured.load(Ordering::Relaxed);
+        if self.sharers.load(Ordering::Relaxed) == 0 {
+            let whole = self.remaining().max(refilled);
+            if measured {
+                // The allowance is what the memory held leaves: the next comparison is a
+                // step away.
+                self.divide(whole, bytes, floor);
+            } else {
+                self.repark(whole, 0);
+            }
         } else {
-            self.unchecked.store(step, Ordering::Relaxed);
+            self.remaining.fetch_max(refilled, Ordering::Relaxed);
+        }
+        if !measured {
+            self.unchecked
+                .store(live_check_step(self.limit), Ordering::Relaxed);
         }
         self.try_take(bytes, floor)
     }
@@ -11044,6 +11140,61 @@ mod tests {
         assert_eq!(taken, 60);
         assert_eq!(pool.remaining(), 0);
         assert!(!pool.take(1, 0));
+    }
+
+    /// While machine code runs, part of the allowance is set aside. Every reading of the
+    /// allowance counts it, a charge past what is left out takes from it, and leaving machine
+    /// code puts it back.
+    #[test]
+    fn an_allowance_set_aside_is_still_the_pools() {
+        let pool = AllocationPool::new(1_000);
+        assert!(pool.take(100, 0));
+        // As where a probe is registered: 50 bytes may be charged before a comparison.
+        pool.unchecked.store(50, Ordering::Relaxed);
+        assert!(!pool.measure(true));
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 850);
+        assert_eq!(pool.remaining(), 900);
+        assert_eq!(pool.low_water(), 900);
+        assert!(pool.take(20, 0));
+        assert_eq!(pool.remaining(), 880);
+        pool.give_back(5);
+        assert_eq!(pool.remaining(), 885);
+        assert_eq!(pool.low_water(), 880);
+        // Leaving machine code keeps what was left to charge before the comparison.
+        assert!(pool.measure(false));
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.unchecked.load(Ordering::Relaxed), 35);
+        assert_eq!(pool.remaining(), 885);
+        assert!(pool.take(300, 0));
+        assert_eq!(pool.low_water(), 585);
+        // The interpreter's charges in between did not count toward it.
+        pool.measure(true);
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 550);
+        // A parallel call's charges come out of the part set aside too.
+        pool.commit_parallel(585, 100, 150, false);
+        assert_eq!(pool.remaining(), 485);
+        assert_eq!(pool.low_water(), 435);
+        // No probe is registered here, so the charge that runs the part out finds nothing to
+        // compare with and takes from the whole allowance.
+        assert!(pool.take(400, 0));
+        assert_eq!(pool.remaining(), 85);
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 0);
+        assert!(!pool.take(86, 0));
+        assert!(pool.take(85, 0));
+        assert_eq!(pool.low_water(), 0);
+        pool.measure(false);
+        // Nothing stays set aside while worker threads share the pool.
+        pool.give_back(500);
+        pool.unchecked.store(50, Ordering::Relaxed);
+        pool.measure(true);
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 450);
+        pool.begin_sharing();
+        assert_eq!(pool.parked.load(Ordering::Relaxed), 0);
+        assert!(pool.take(450, 0));
+        pool.end_sharing();
+        assert_eq!(pool.remaining(), 50);
+        pool.measure(false);
+        assert_eq!(pool.remaining(), 50);
     }
 
     #[test]

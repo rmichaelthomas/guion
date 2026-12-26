@@ -3900,7 +3900,7 @@ impl SharedText {
             .checked_add(right.len())
             .expect("text length fits in memory");
         let mut text = Self::with_capacity(left, len.max(min_capacity), true);
-        let appended = Self::try_append(&mut text, right);
+        let appended = Self::try_append_fitting(&mut text, right);
         debug_assert!(
             appended,
             "a fresh text has room for the bytes it was sized for"
@@ -4000,13 +4000,60 @@ impl SharedText {
     /// Append `more` in place when the text is growable and no other value shares it,
     /// doubling the capacity when it runs out. Returns whether it appended.
     pub fn try_append(text: &mut Self, more: &str) -> bool {
-        Self::try_append_sparing(text, more, &|| usize::MAX)
+        Self::append_growing(text, more, None)
     }
 
     /// `try_append`, where a text of `SPARING_GROWTH_BYTES` or more that must grow asks `spare`
     /// how many bytes beyond what it needs it may reserve, and takes no more than that: near
     /// a memory limit it grows by less than doubling.
     pub fn try_append_sparing(text: &mut Self, more: &str, spare: &dyn Fn() -> usize) -> bool {
+        Self::append_growing(text, more, Some(spare))
+    }
+
+    /// `try_append`, only where the room the text already has holds `more`: nothing grows.
+    pub fn try_append_fitting(text: &mut Self, more: &str) -> bool {
+        let header = text.header();
+        if header.capacity & TEXT_GROWABLE == 0 || !header.count.claim_unique() {
+            return false;
+        }
+        let len = header.len;
+        let needed = len
+            .checked_add(more.len())
+            .expect("text length fits in memory");
+        if needed > header.capacity & !TEXT_GROWABLE {
+            return false;
+        }
+        // SAFETY: the count is one and `text` is borrowed mutably, and the capacity covers
+        // the bytes.
+        unsafe { Self::write_appended(text, len, needed, more) };
+        true
+    }
+
+    /// Writes `more` after the `len` bytes of a text whose capacity holds `needed`, and
+    /// brings its length, hash and count of characters up to date.
+    ///
+    /// # Safety
+    /// The text is held only by `text`, and its capacity is at least `needed`, which is `len`
+    /// plus the length of `more`.
+    #[inline(always)]
+    unsafe fn write_appended(text: &mut Self, len: usize, needed: usize, more: &str) {
+        // SAFETY: nothing else reads the bytes being written, and the capacity covers them.
+        unsafe {
+            let bytes = text.0.as_ptr().cast::<u8>().add(TEXT_HEADER_BYTES);
+            std::ptr::copy_nonoverlapping(more.as_ptr(), bytes.add(len), more.len());
+            (*text.0.as_ptr()).len = needed;
+            *(*text.0.as_ptr()).hash.get_mut() = HASH_UNKNOWN;
+            let scalars = (*text.0.as_ptr()).scalars.get_mut();
+            if *scalars != SCALARS_UNKNOWN {
+                *scalars = u32::try_from(more.chars().count())
+                    .ok()
+                    .and_then(|more| scalars.checked_add(more))
+                    .unwrap_or(SCALARS_UNKNOWN);
+            }
+        }
+    }
+
+    fn append_growing(text: &mut Self, more: &str, spare: Option<&dyn Fn() -> usize>) -> bool {
         let header = text.header();
         if header.capacity & TEXT_GROWABLE == 0 || !header.count.claim_unique() {
             return false;
@@ -4018,7 +4065,7 @@ impl SharedText {
             .expect("text length fits in memory");
         if needed > capacity {
             let mut grown = needed.max(capacity.saturating_mul(2));
-            if grown >= Self::SPARING_GROWTH_BYTES {
+            if let Some(spare) = spare.filter(|_| grown >= Self::SPARING_GROWTH_BYTES) {
                 grown = grown.min(needed.saturating_add(spare()));
             }
             let new_layout = Self::layout(grown);
@@ -4038,21 +4085,9 @@ impl SharedText {
             // SAFETY: the count is one and `text` is borrowed mutably.
             unsafe { (*text.0.as_ptr()).capacity = grown | TEXT_GROWABLE };
         }
-        // SAFETY: the count is one and `text` is borrowed mutably, so nothing reads the bytes
-        // being written, and the capacity covers them.
-        unsafe {
-            let bytes = text.0.as_ptr().cast::<u8>().add(TEXT_HEADER_BYTES);
-            std::ptr::copy_nonoverlapping(more.as_ptr(), bytes.add(len), more.len());
-            (*text.0.as_ptr()).len = needed;
-            *(*text.0.as_ptr()).hash.get_mut() = HASH_UNKNOWN;
-            let scalars = (*text.0.as_ptr()).scalars.get_mut();
-            if *scalars != SCALARS_UNKNOWN {
-                *scalars = u32::try_from(more.chars().count())
-                    .ok()
-                    .and_then(|more| scalars.checked_add(more))
-                    .unwrap_or(SCALARS_UNKNOWN);
-            }
-        }
+        // SAFETY: the count is one and `text` is borrowed mutably, and the capacity covers
+        // the bytes.
+        unsafe { Self::write_appended(text, len, needed, more) };
         true
     }
 

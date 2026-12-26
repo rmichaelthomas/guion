@@ -17,7 +17,8 @@ use guion_vm_core::{
     VmLimits,
 };
 pub use guion_vm_core::{
-    live_memory, set_live_memory_probe, set_live_memory_shared, set_thread_memory_release,
+    live_memory, set_freed_page_return, set_live_memory_probe, set_live_memory_shared,
+    set_thread_memory_release,
 };
 use std::{
     cmp::Ordering as CmpOrdering,
@@ -1276,6 +1277,9 @@ impl Drop for CarriedFuel {
 /// What a batch holds fixed across its elements.
 struct BatchTarget {
     fuel: CarriedFuel,
+    /// The batch was opened by the interpreter: each element enters machine code from outside
+    /// it (`NativeCode::invoke_raw`).
+    outer: bool,
     /// Native calls made and not yet added to the instance's count.
     calls: std::cell::Cell<usize>,
     /// The target and everything it calls print and read nothing, so the output base the arena
@@ -6634,6 +6638,14 @@ impl Instance {
                     .copied()
                     .unwrap_or(0)
                     >= COPY_DOMINATED_ENTRY_LIMIT)
+            // Machine code would hold the lists a second time, in its own form: where the
+            // memory limit has no room for that, the interpreter runs the call on the lists
+            // as they are.
+            || (entry_list_items.saturating_mul(size_of::<i64>())
+                >= guion_vm_core::LIST_GROWTH_CHECK_BYTES
+                && budget
+                    .live_room()
+                    .is_some_and(|room| room < entry_list_items.saturating_mul(size_of::<i64>())))
         {
             return Ok(FrameStart::Vm(new_vm_frame(
                 &artifact, index, args, depth, call_site,
@@ -6667,7 +6679,13 @@ impl Instance {
             entry_list_items,
             &mut entry,
         );
-        release_native_entry(entry);
+        if matches!(entered, Ok(None)) {
+            // The call gave up and the interpreter runs it again: what it held in machine
+            // code's form leaves the process before the interpreter makes its own.
+            guion_vm_core::returning_freed_pages(|| release_native_entry(entry));
+        } else {
+            release_native_entry(entry);
+        }
         if let Some(frame) = entered? {
             if let Some(started) = timed_from {
                 self.note_native_entry(
@@ -7135,8 +7153,10 @@ impl Instance {
             let native_code = self.native_code.clone();
             let call_depth_limit = self.policy.call_depth_limit;
             let fuel_before = budget.remaining.load(Ordering::Relaxed);
+            let outer = !budget.charges_measured();
             if let Some(outcome) = native_code.as_ref().and_then(|native| {
                 let raw = native.invoke_raw(
+                    outer,
                     index,
                     native_args,
                     Arc::as_ptr(budget) as *const std::ffi::c_void,
@@ -7144,8 +7164,12 @@ impl Instance {
                     call_depth_limit,
                     native_arena,
                     scratch,
-                    native_backend::RawFuel::NONE,
+                    native_backend::RawFuel {
+                        handed: 0,
+                        keep_unused: false,
+                    },
                 )?;
+                Self::note_refused_growth(&raw, native_arena, budget, outer);
                 native.outcome(raw, depth, native_arena, scratch)
             }) {
                 self.native_calls
@@ -7506,10 +7530,11 @@ impl Instance {
                                 ) =>
                             {
                                 native_arena
-                                    .list_result_value(outcome.value, item)
+                                    .take_list_result(outcome.value, item)
                                     .ok_or_else(|| {
-                                        RuntimeError::new(
-                                            "R_NATIVE_RESULT",
+                                        Self::native_result_error(
+                                            native_arena,
+                                            budget,
                                             "native function returned an invalid list handle",
                                             f.code
                                                 .last()
@@ -7529,8 +7554,9 @@ impl Instance {
                                 native_arena
                                     .rows_result(outcome.value, row, args)
                                     .ok_or_else(|| {
-                                        RuntimeError::new(
-                                            "R_NATIVE_RESULT",
+                                        Self::native_result_error(
+                                            native_arena,
+                                            budget,
                                             "native function returned an invalid list handle",
                                             f.code
                                                 .last()
@@ -7542,8 +7568,9 @@ impl Instance {
                             _ => native_arena
                                 .materialize_native_typed(outcome.value, &f.result)
                                 .ok_or_else(|| {
-                                    RuntimeError::new(
-                                        "R_NATIVE_RESULT",
+                                    Self::native_result_error(
+                                        native_arena,
+                                        budget,
                                         "native function returned an invalid value handle",
                                         f.code
                                             .last()
@@ -8480,6 +8507,7 @@ impl Instance {
         }
         let batch = BatchTarget {
             fuel: CarriedFuel::new(budget),
+            outer: !budget.charges_measured(),
             calls: std::cell::Cell::new(0),
             effect_free: native.effect_free(target),
             native,
@@ -8924,6 +8952,7 @@ impl Instance {
             ..
         } = &mut *entry;
         let raw = batch.native.invoke_raw(
+            batch.outer,
             batch.index,
             words,
             Arc::as_ptr(budget) as *const std::ffi::c_void,
@@ -9089,6 +9118,7 @@ impl Instance {
         let depth_limit = self.policy.call_depth_limit;
         let handed = batch.fuel.take();
         let Some(raw) = batch.native.invoke_raw(
+            batch.outer,
             batch.index,
             words,
             Arc::as_ptr(budget) as *const std::ffi::c_void,
@@ -9191,6 +9221,7 @@ impl Instance {
         if carry_fuel && raw.unused_fuel > 0 {
             budget.refund(raw.unused_fuel);
         }
+        Self::note_refused_growth(&raw, arena, budget, batch.outer);
         let Some(outcome) = batch.native.outcome(raw, batch.call_depth, arena, scratch) else {
             return general(self).map(Stepped::Value);
         };
@@ -9237,6 +9268,36 @@ impl Instance {
         }
     }
 
+    /// After a raw call that gave up: a charge the limit refused is why (see
+    /// `refused_growth_error`), and its bytes are kept for that. One refused inside a call
+    /// made from machine code is forgotten: the interpreter runs that call again and meets
+    /// the limit. Nothing is charged between the call's return and this.
+    fn note_refused_growth(
+        raw: &native_backend::RawOutcome,
+        native_arena: &mut NativeListArena,
+        budget: &Budget,
+        outer: bool,
+    ) {
+        if raw.status == 1 {
+            let refused = budget.take_refused_bytes();
+            native_arena.refused_growth = if outer { refused } else { 0 };
+        }
+    }
+
+    /// The error for a result of machine code that could not be made the interpreter's value:
+    /// the allocation limit's where the limit had no room for it (`handover_fits`).
+    fn native_result_error(
+        native_arena: &NativeListArena,
+        budget: &Budget,
+        message: &str,
+        span: Span,
+    ) -> RuntimeError {
+        match native_arena.handover_refused.take() {
+            0 => RuntimeError::new("R_NATIVE_RESULT", message, span),
+            refused => guion_vm_core::allocation_limit_error(budget, refused, span),
+        }
+    }
+
     /// A charge that the memory limit refused machine code becomes the limit's error here, where
     /// the memory the process holds is measured: the interpreter would be refused the same charge
     /// at the same instruction, and handing it the function's values first would hold every one
@@ -9248,6 +9309,9 @@ impl Instance {
         budget: &Arc<Budget>,
     ) {
         let refused = std::mem::take(&mut native_arena.refused_growth);
+        // A value the interpreter was to be handed, which the limit has no room for.
+        let handover = native_arena.handover_refused.take();
+        let refused = if refused == 0 { handover } else { refused };
         if refused == 0
             || outcome.status != 1
             || native_arena.host_error.is_some()
@@ -12237,7 +12301,8 @@ unsafe extern "C" fn native_list_push_value(
     native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
 }
 
-/// `set xs = list_push(xs, v)` on a list local of `Int` or `Bool` (`Op::ListPushLocal`) whose
+/// `set xs = list_push(xs, v)` on a list local of `Int`, `Bool`, `Float64` or `Text`
+/// (`Op::ListPushLocal`) whose
 /// holders machine code counts at run time (`native_backend::counted_list_push_local`): the
 /// interpreter's push on its local, decided as the interpreter decides it. A list nothing else
 /// holds (`held` is 0 and the list is marked owned) is appended to in place, charged as
@@ -12253,12 +12318,24 @@ unsafe extern "C" fn native_list_push_local_counted(
     kind: i64,
     held: i64,
 ) -> i64 {
-    if arena.is_null() || list == 0 || !matches!(kind, NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND)
+    if arena.is_null()
+        || list == 0
+        || !matches!(
+            kind,
+            NATIVE_LIST_INT_KIND
+                | NATIVE_LIST_BOOL_KIND
+                | NATIVE_LIST_FLOAT_KIND
+                | NATIVE_LIST_HANDLE_KIND
+        )
     {
         return 0;
     }
-    // SAFETY: a list local of `Int` or `Bool` holds a live `NativeIntList` descriptor.
-    let owned = unsafe { (*(list as usize as *const NativeIntList)).owned };
+    // SAFETY: a list local holds a live descriptor of its kind.
+    let owned = match kind {
+        NATIVE_LIST_FLOAT_KIND => unsafe { (*(list as usize as *const NativeFloatList)).owned },
+        NATIVE_LIST_HANDLE_KIND => unsafe { (*(list as usize as *const NativeHandleList)).owned },
+        _ => unsafe { (*(list as usize as *const NativeIntList)).owned },
+    };
     if held == 0 && owned {
         // SAFETY: as above; `native_list_push` handles a list a closure also holds.
         return unsafe {
@@ -12280,7 +12357,16 @@ unsafe extern "C" fn native_list_push_local_counted(
         .saturating_mul(2)
         .max(header.len.saturating_add(1))
         .max(4);
-    let bytes = size_of::<Vec<Value>>().saturating_add(grown.saturating_mul(size_of::<Value>()));
+    // A list of `Float64` the interpreter holds as boxed values stays boxed when it is copied
+    // for a push, which no list of the arena's is: the interpreter makes that copy.
+    if kind == NATIVE_LIST_FLOAT_KIND && header.value_list {
+        return 0;
+    }
+    let bytes = if header.value_list {
+        size_of::<Vec<Value>>().saturating_add(grown.saturating_mul(size_of::<Value>()))
+    } else {
+        size_of::<Vec<Float64>>().saturating_add(grown.saturating_mul(size_of::<Float64>()))
+    };
     // The copy holds exactly the items, and the push grows it as the interpreter's copy grows.
     // SAFETY: nothing has changed the list since its header was read.
     let mut words = unsafe { header.words() };
@@ -12288,7 +12374,7 @@ unsafe extern "C" fn native_list_push_local_counted(
         return 0;
     }
     words.push(value);
-    native_store_updated_list(arena, kind, true, words).unwrap_or(0)
+    native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
 }
 
 /// `list_set(xs, index, value)` that hands back a list (`Op::ListSet`), decided as the

@@ -655,11 +655,11 @@ pub(super) fn unseen_holder(
                 continue;
             }
             let types = states.locals_at_ip[ip].as_ref();
-            // A map literal marks a list of `Int` or `Bool` it takes as held, and an update
-            // that looks at who holds its list (`counted_list_push_local`) then copies it.
+            // A map literal marks a list of numbers, `Bool` or `Text` it takes as held, and an
+            // update that looks at who holds its list (`counted_list_push_local`) then copies it.
             let looks = |op: &Op, slot: usize| {
                 matches!(op, Op::MakeMap(_))
-                    && matches!(ty, Type::List(item) if matches!(**item, Type::Int | Type::Bool))
+                    && matches!(ty, Type::List(item) if counted_list_item(item))
                     && match op_of_update(function, slot) {
                         Some(true) => counted_list_set_local(function, functions, slot),
                         Some(false) => {

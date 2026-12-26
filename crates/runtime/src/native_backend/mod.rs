@@ -1470,12 +1470,56 @@ impl NativeCode {
             .unwrap_or(false)
     }
 
+    /// `invoke_raw_from`, for a call that enters machine code from outside it (`OUTER`:
+    /// nothing that runs machine code under the same budget made it) or from machine code.
+    /// The charges of the first are measured from here until it returns
+    /// (`Budget::measure_charges`); the second leaves that to the call it was made from, and
+    /// is compiled without it.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(crate) fn invoke_raw(
+        &self,
+        outer: bool,
+        index: usize,
+        args: &[i64],
+        budget: *const std::ffi::c_void,
+        depth: usize,
+        depth_limit: usize,
+        arena: &mut NativeListArena,
+        scratch: &mut NativeScratch,
+        fuel: RawFuel,
+    ) -> Option<RawOutcome> {
+        if outer {
+            self.invoke_raw_from::<true>(
+                index,
+                args,
+                budget,
+                depth,
+                depth_limit,
+                arena,
+                scratch,
+                fuel,
+            )
+        } else {
+            self.invoke_raw_from::<false>(
+                index,
+                args,
+                budget,
+                depth,
+                depth_limit,
+                arena,
+                scratch,
+                fuel,
+            )
+        }
+    }
+
     /// Calls the compiled function through `scratch`'s reused trace and output buffers and
     /// refunds the fuel it did not use. The trace buffer is filled with -1 once, when it is
     /// sized: native code writes a frame before it descends into it and puts the depth back when a
     /// call succeeds, so a frame the decoder reads was written by this call.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn invoke_raw(
+    fn invoke_raw_from<const OUTER: bool>(
         &self,
         index: usize,
         args: &[i64],
@@ -1528,16 +1572,13 @@ impl NativeCode {
         // these locals would make the common call keep them in memory.
         // What machine code charges is compared with the memory held as it adds up: its arena
         // takes room the charges do not count. A call made from machine code (an element of a
-        // batch) finds that already so and leaves it to the call it was made from.
-        // SAFETY: a non-null `budget` points to the live Budget for the whole call.
-        let whole_budget =
-            (!budget.is_null()).then(|| unsafe { &*(budget as *const guion_vm_core::Budget) });
-        let entered = whole_budget.filter(|budget| !budget.charges_measured());
-        if let Some(budget) = entered {
-            budget.measure_charges(true);
+        // batch) leaves that to the call it was made from.
+        let outer = OUTER && !budget.is_null();
+        if outer {
+            Self::measure_charges(budget, true);
         }
         let status = if depth_limit > self.own_stack_above_limit || machine_stack::on_own_stack() {
-            self.call_on_own_stack(
+            let status = self.call_on_own_stack(
                 function,
                 NativeCallWords {
                     args: args.as_ptr(),
@@ -1550,10 +1591,19 @@ impl NativeCode {
                 },
                 depth,
                 depth_limit,
-            )
+            );
+            match status {
+                Some(status) => status,
+                None => {
+                    if outer {
+                        Self::measure_charges(budget, false);
+                    }
+                    return None;
+                }
+            }
         } else {
             // SAFETY: `args` and `output` are live, properly aligned arrays for this call.
-            Some(unsafe {
+            unsafe {
                 function(
                     args.as_ptr(),
                     output_pointer,
@@ -1563,21 +1613,11 @@ impl NativeCode {
                     trace_pointer,
                     arena_pointer,
                 )
-            })
+            }
         };
-        if let Some(budget) = whole_budget {
-            // A charge the limit refused is why the function gave up (see
-            // `Runtime::refused_growth_error`). One refused inside a call made from machine
-            // code is forgotten: the interpreter runs that call again and meets the limit.
-            let refused = budget.take_refused_bytes();
-            if entered.is_some() {
-                budget.measure_charges(false);
-            }
-            if status == Some(1) {
-                arena.refused_growth = if entered.is_some() { refused } else { 0 };
-            }
+        if outer {
+            Self::measure_charges(budget, false);
         }
-        let status = status?;
         let output = &scratch.output;
         let unused_fuel = output[metadata_start + 4].max(0) as u64;
         if unused_fuel > 0 && !budget.is_null() && !fuel.keep_unused {
@@ -1593,6 +1633,14 @@ impl NativeCode {
             fault_function: output[metadata_start + 2].max(0) as usize,
             calls: output[metadata_start + 3].max(0) as usize,
         })
+    }
+
+    /// Says that machine code runs under `budget` from here (`on`), or no longer does.
+    #[cold]
+    #[inline(never)]
+    fn measure_charges(budget: *const std::ffi::c_void, on: bool) {
+        // SAFETY: the caller passes a non-null pointer to the live Budget for the whole call.
+        unsafe { (*(budget as *const guion_vm_core::Budget)).measure_charges(on) };
     }
 
     /// The words a record-returning call left in the scratch output, as its result.
@@ -1700,13 +1748,6 @@ pub(crate) struct RawFuel {
     /// The unused fuel stays with the caller (it is in `RawOutcome::unused_fuel`) instead of
     /// going back to the budget.
     pub keep_unused: bool,
-}
-
-impl RawFuel {
-    pub(crate) const NONE: Self = Self {
-        handed: 0,
-        keep_unused: false,
-    };
 }
 
 /// What a call returned, before any decoding.
@@ -3074,6 +3115,13 @@ pub(crate) fn list_local_is_exclusive_in(
         })
     })
     .is_ok()
+}
+
+/// The items of a list whose push and whose `set xs[i] = v` machine code decides at run time
+/// from the list's `owned` mark (`counted_list_push_local`, `counted_list_set_local`): the
+/// mark is kept for these lists wherever something else comes to hold one.
+pub(crate) fn counted_list_item(item: &Type) -> bool {
+    matches!(item, Type::Int | Type::Bool | Type::Float64 | Type::Text)
 }
 
 /// Whether `set xs[i] = v` on the list local `slot` (`Op::ListSetLocal`) is decided at run time
@@ -6185,8 +6233,16 @@ fn find_native_types(
             .is_some_and(is_kept_item);
         // Who holds a row taken out of a list was found when it was taken.
         let taken = taken_rows.get(slot) == Some(&true);
+        // A list of texts is looked at where its holders are counted at run time.
+        let counted = stack_at_ip
+            .get(ip)
+            .and_then(Option::as_ref)
+            .and_then(|stack| stack.last())
+            .is_some_and(|ty| *ty == Type::Text)
+            && counted_list_set_local(function, functions, slot);
         if kept
             && !taken
+            && !counted
             && !is_followed(slot)
             && !list_local_is_exclusive_in(function, functions, slot)
         {
@@ -6195,8 +6251,8 @@ fn find_native_types(
         }
     }
     // A push to a list local whose holders are counted at run time (`counted_list_push_local`)
-    // is made in machine code for lists of `Int` and `Bool`, whose copies the arena makes as the
-    // interpreter makes them.
+    // or a set of an item of one is made in machine code for lists of `Int`, `Bool`, `Float64`
+    // and `Text`: the arena makes their copies as the interpreter makes them.
     if !followed_lists.is_empty() {
         for (ip, instruction) in function.code.iter().enumerate() {
             let Some(slot) = collections::list_update_slot(&instruction.op) else {
@@ -6232,7 +6288,7 @@ fn find_native_types(
                 .get(ip)
                 .and_then(Option::as_ref)
                 .and_then(|stack| stack.last())
-                .is_some_and(|ty| matches!(ty, Type::Int | Type::Bool));
+                .is_some_and(counted_list_item);
             if counted && !item_ok {
                 *blocking_ip = Some(ip);
                 return None;
@@ -7735,7 +7791,7 @@ fn native_host_op_pops(op: &Op) -> usize {
 }
 
 /// The functions that have no effect beyond their result, and call only such functions: made
-/// of arithmetic, comparisons, local variables, records, lists and options, with no output, no
+/// of arithmetic, comparisons, local variables, records, lists, arrays and options, with no output, no
 /// input, no time, no function values to call and no higher-order operation. A higher-order
 /// helper that has run some elements of such a function and then gives up can have the
 /// interpreter run the whole operation again, with nothing to undo but the steps and the
@@ -7802,6 +7858,9 @@ fn effect_free_functions(artifact: &Artifact) -> Vec<bool> {
                     | Op::Float64Bits
                     | Op::MakeFn(_)
                     | Op::MakeClosure(_, _) => true,
+                    // An array function works out a new array or a number from its operands:
+                    // the random ones continue a stream from a seed they are given.
+                    Op::Array(_, _) => true,
                     Op::Codec(function) => function.is_integer_bit_operation(),
                     _ => false,
                 });
