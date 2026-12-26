@@ -2505,3 +2505,46 @@ fn main() -> Int:
         &["jpeg 2 4 48|E_IMAGE_UNSUPPORTED"],
     )
 }
+
+#[test]
+fn browser_workbook_work_matches_native() {
+    agree(
+        "workbook-work",
+        r#"import "std:workbook"
+import "std:types"
+
+fn transcript() -> Text:
+    let cells = [
+        cell_new(0, 0, TextCell("Fee")),
+        cell_new(1, 0, NumberCell(1250.5)),
+        cell_new(2, 0, DateCell("2026-03-05")),
+        cell_formula(3, 0, "SUM(A2:A2)"),
+    ]
+    let book = workbook_new([sheet_new("Fees", cells)])
+    var out = ""
+    for data in [unwrap(workbook_write(book)), unwrap(workbook_write_ods(book))]:
+        let read = unwrap(workbook_read(data))
+        set out = out + read.format + " " + int_to_text(len(data))
+        for cell in read.sheets[0].cells:
+            set out = out + " " + cell_address(cell.row, cell.column) + "=" + cell_value_text(cell.value) + cell.formula
+        set out = out + "|"
+    var problem = ""
+    match workbook_read(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(found):
+            set problem = found.format
+    return out + problem
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &[
+            "xlsx ",
+            "ods ",
+            " A1=Fee A2=1250.5 A3=2026-03-05 A4=SUM(A2:A2)|",
+            "|E_WORKBOOK_UNSUPPORTED",
+        ],
+    )
+}

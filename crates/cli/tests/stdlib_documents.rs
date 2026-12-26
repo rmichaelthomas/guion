@@ -120,3 +120,20 @@ fn std_document_reads_each_office_format() {
     args.extend(paths.iter().map(String::as_str));
     assert_eq!(guion(&scratch.0, &args), expected("office_read.txt"));
 }
+
+#[test]
+fn std_workbook_writes_and_reads_workbooks() {
+    let scratch = Scratch::new("workbook");
+    scratch.copy("evaluation/development/documents/workbook.gu");
+    let report = guion(&scratch.0, &["run", "workbook.gu"]);
+    assert_eq!(report, expected("workbook.txt"));
+}
+
+#[test]
+fn the_ledger_example_runs() {
+    let scratch = Scratch::new("ledger");
+    scratch.copy("language/examples/workbook_ledger.gu");
+    let report = guion(&scratch.0, &["run", "workbook_ledger.gu"]);
+    assert!(report.contains("  E4 =SUM(E2:E3)\n"), "{report}");
+    assert!(scratch.0.join("ledger.xlsx").is_file());
+}

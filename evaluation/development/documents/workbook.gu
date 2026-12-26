@@ -1,0 +1,98 @@
+# `std:workbook`'s helpers, a workbook through both formats, and the errors it answers with.
+
+import "std:workbook"
+import "std:types"
+
+fn said(value: CellValue) -> Text:
+    return cell_value_text(value)
+
+fn outcome(found: Result[Workbook, StdError]) -> Text:
+    match found:
+        Ok(book):
+            return "read " + book.format
+        Err(error):
+            return error.code
+
+fn written(found: Result[Bytes, StdError]) -> Text:
+    match found:
+        Ok(data):
+            return "written"
+        Err(error):
+            return error.code + ": " + error.message
+
+fn serial(date: Text, date_1904: Bool) -> Text:
+    match date_to_serial(date, date_1904):
+        Ok(found):
+            return to_text(found)
+        Err(error):
+            return error.code
+
+fn dated(number: Float64, date_1904: Bool) -> Text:
+    match serial_to_date(number, date_1904):
+        Ok(found):
+            return found
+        Err(error):
+            return error.code
+
+fn show(book: Workbook) -> Unit:
+    for name in book.names:
+        print(f"name {name.name} = {name.refers_to} [{name.sheet}]")
+    for sheet in book.sheets:
+        print(f"sheet {sheet.name} {sheet.visibility} frozen {sheet.frozen_rows},{sheet.frozen_columns}")
+        for width in sheet.column_widths:
+            print(f"  width {column_letters(width.column)} {width.width}")
+        for height in sheet.row_heights:
+            print(f"  height {height.row} {height.height}")
+        for range in sheet.merged:
+            print("  merged " + range_address(range))
+        match sheet.autofilter:
+            Some(range):
+                print("  filter " + range_address(range))
+            None:
+                print("  no filter")
+        for cell in sheet.cells:
+            let style = cell.style
+            print(f"  {cell_address(cell.row, cell.column)} {said(cell.value)} [{cell.formula}] {style.number_format} {style.bold} {style.fill_color} {style.bottom.line}")
+
+fn main() -> Unit:
+    print(column_letters(0) + " " + column_letters(25) + " " + column_letters(26) + " " + column_letters(16383))
+    for address in ["A1", "$AB$12", "XFD1048576", "XFE1", "A0", "1A"]:
+        match cell_position(address):
+            Ok(position):
+                print(f"{address} {position.row},{position.column}")
+            Err(error):
+                print(f"{address} {error.code}")
+    let range = unwrap(range_parse("C3:B2"))
+    var positions: List[Text] = []
+    for position in range_cells(range):
+        set positions = list_push(positions, cell_address(position.row, position.column))
+    print(range_address(range) + " " + to_text(positions))
+    print(dated(1.0, false) + " " + dated(59.0, false) + " " + dated(60.0, false) + " " + dated(61.0, false) + " " + dated(0.0, true))
+    print(dated(45292.5, false) + " " + dated(0.25, false) + " " + dated(-1.0, false))
+    print(serial("1900-02-29", false) + " " + serial("2026-03-05T12:00:00", false) + " " + serial("2026-03-05", true) + " " + serial("06:00:00", false) + " " + serial("2026-02-30", false))
+
+    let base = cell_style()
+    let head = CellStyle("", true, false, false, "", 0.0, "", "#ddeeff", "center", "", false, base.left, base.right, base.top, cell_border("double"))
+    var sheet = rows_to_sheet("Matters", [[TextCell("name"), TextCell("open")], [TextCell("Ng"), BoolCell(true)], [EmptyCell, ErrorCell("#N/A")]])
+    set sheet = sheet_set_cell(sheet, Cell(0, 0, TextCell("matter"), "", head))
+    set sheet = sheet_set_cell(sheet, cell_new(5, 2, DateCell("09:30:00")))
+    set sheet = sheet_set_cell(sheet, cell_formula(4, 0, "=COUNTA(A2:A3)"))
+    print(to_text(unwrap(sheet_to_rows(sheet))))
+    print(said(sheet_value(sheet, 1, 0)) + "|" + said(sheet_value(sheet, 9, 9)))
+    let full = Sheet(sheet.name, sheet.cells, [ColumnWidth(0, 24.0)], [RowHeight(0, 30.0)], 1, 1, [CellRange(7, 0, 8, 1)], Some(CellRange(0, 0, 2, 1)), "visible")
+    let hidden = Sheet("Old", [], [], [], 0, 0, [], None, "hidden")
+    let properties = {"title": "Matters"}
+    let book = Workbook("", [full, hidden], [DefinedName("Open", "Matters!$B$2", ""), DefinedName("Here", "1", "Old")], true, properties, false)
+    for data in [unwrap(workbook_write(book)), unwrap(workbook_write_ods(book))]:
+        let read = unwrap(workbook_read(data))
+        let title = read.properties["title"]
+        print(f"{read.format} {read.date_1904} {title} {read.has_macros}")
+        show(read)
+        let again = workbook_write(read)
+        print(written(again))
+        print(outcome(workbook_read_limited(data, WorkbookLimits(1000000, 1000000, 2, 10, 100, 1000))))
+    print(to_text(unwrap(workbook_write(book)) == unwrap(workbook_write(book))))
+    print(written(workbook_write(workbook_new([sheet_new("a/b")]))))
+    print(written(workbook_write(workbook_new([]))))
+    print(outcome(workbook_read(bytes_from_text("PK nonsense"))))
+    print(outcome(workbook_read(bytes_from_text("name,fee\n"))))

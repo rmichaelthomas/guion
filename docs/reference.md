@@ -241,6 +241,25 @@ fn main() -> Int:
     return 0
 ```
 
+`std:workbook` reads and writes spreadsheet workbooks as workbooks (artifact format 118), on Guion's own readers and writers (`crates/office`); `std:document` reads a spreadsheet as text blocks and the `frames` package reads a sheet as a table. `workbook_read(data)` reads an `.xlsx`, `.xlsm` or `.ods` file into a `Workbook`: sheets (name, visibility, cells, column widths, row heights, frozen rows and columns, merged ranges, autofilter), defined names, the 1900 or 1904 date system and document properties. A cell has a value (`EmptyCell`, `NumberCell`, `TextCell`, `BoolCell`, `DateCell` or `ErrorCell`), the text of its formula and a `CellStyle` (number format, bold, italic, underline, font, colours, alignment, wrapping, borders). A number whose format shows a date or time is a `DateCell` holding ISO 8601 text; in the 1900 system serial 60 is "1900-02-29", as spreadsheets count. `workbook_write` makes an `.xlsx` file and `workbook_write_ods` an `.ods` file; the same workbook gives the same bytes, and a workbook no spreadsheet program would open (a bad sheet name, two cells at one place, overlapping merged ranges) is `E_WORKBOOK_INVALID`.
+
+**Formulas are not worked out.** A formula is read and written as text. A formula read from a file keeps the value the file held beside it; a formula given with `EmptyCell` is written without a value, and the program that opens the file computes it. (`std:formula` is a separate engine over records.)
+
+Not read, and so not there when a workbook is written again: charts, pictures, shapes, comments, hyperlinks, data validation, conditional formats, tables, pivot tables, rich text within a cell (its runs are joined), gradient and pattern fills, diagonal borders, indent and rotation, cell protection, page setup, headers and footers, print ranges' settings, row and column grouping and hidden rows and columns, named cell styles, themes (their colours are read as plain colours), external links, and macros (`has_macros` says a file held them). `.xls` and `.xlsb` are `E_WORKBOOK_UNSUPPORTED` here; `workbook_read_any` in the `frames` package (`src/workbook.gu`) reads their values. `.ods` has no very-hidden sheet (written as hidden) and no `fill` or `centerContinuous` alignment (left out), keeps the nearest border line, writes a number format's first section, and writes a flag without a number format.
+
+Readers take limits (`workbook_read_limited`, `WorkbookLimits`: file bytes, decompressed bytes, cells, sheets, styles, text bytes) and are also held to the run's allocation limit, the largest list and the largest text; errors are `E_WORKBOOK_FORMAT`, `E_WORKBOOK_UNSUPPORTED`, `E_WORKBOOK_ENCRYPTED`, `E_WORKBOOK_LIMIT` and `E_WORKBOOK_INVALID`. Helpers: `cell_address`, `cell_position`, `column_letters`, `range_address`, `range_parse`, `range_cells`, `sheet_cell`, `sheet_value`, `sheet_set_cell`, `sheet_used_range`, `sheet_to_rows`, `rows_to_sheet`, `serial_to_date` and `date_to_serial`. It needs no grant and runs in the browser VM. `language/examples/workbook_ledger.gu` writes a fee ledger.
+
+```guion
+import "std:workbook"
+
+fn main() -> Int:
+    let fees = [cell_new(0, 0, TextCell("Fee")), cell_new(1, 0, NumberCell(1250.5)), cell_formula(2, 0, "SUM(A2:A2)")]
+    let data = unwrap(workbook_write(workbook_new([sheet_new("Fees", fees)])))
+    for cell in unwrap(workbook_read(data)).sheets[0].cells:
+        print(cell_address(cell.row, cell.column) + " " + cell_value_text(cell.value) + cell.formula)
+    return 0
+```
+
 `std:image` decodes and encodes still images (artifact format 118) on Guion's own codecs (`crates/image`): PNG and APNG, JPEG, GIF, BMP and TIFF, writes lossless WebP (`image_encode_webp`) and decodes WebP (lossy, lossless, alpha, animated) to libwebp's pixels; the header of all of those, HEIC and AVIF is read without decoding (`image_probe`). `image_decode(data)` answers an `Image` of width, height, layout (`"gray8"`, `"graya8"`, `"rgb8"`, `"rgba8"`, their 16-bit big-endian forms, or `"cmyk8"`) and pixel bytes; `orient: true` turns it as its Exif orientation says, and `image_decode_frames` answers every frame of an animation or page of a TIFF. A fax-coded TIFF (compressions 2, 3 and 4) is read. JPEG (Huffman or arithmetic coded, 8 or 12 bits a sample) pixels are those of libjpeg-turbo's default decoder; the writer is baseline JPEG with a `quality` of 1 to 100. `image_convert`, `image_alpha`, `image_crop`, `image_resize` (`"nearest"`, `"bilinear"`, `"area"`, `"lanczos3"`), `image_rotate` and `image_flip` change a picture, and `image_metadata` reads Exif tags, the ICC profile, gamma, density and text notes. A size a file states is checked against the allocation limit before anything is allocated for it. HEIC and AVIF are not decoded, and WebP is not written. It needs no grant and runs in the browser VM.
 
 ```guion

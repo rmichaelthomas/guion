@@ -11,7 +11,7 @@ use guion_office::{Block, Document, Error, Limits, Parts};
 /// The most entries a package may have.
 const MAX_ENTRIES: usize = 20_000;
 
-struct Package<'a> {
+pub(super) struct Package<'a> {
     reader: Cursor<&'a [u8]>,
     entries: std::collections::HashMap<String, Entry>,
 }
@@ -44,7 +44,7 @@ fn trimmed(data: &[u8]) -> &[u8] {
 }
 
 impl<'a> Package<'a> {
-    fn open(data: &'a [u8]) -> Result<Package<'a>, Error> {
+    pub(super) fn open(data: &'a [u8]) -> Result<Package<'a>, Error> {
         let mut reader = Cursor::new(trimmed(data));
         let entries = read_directory(&mut reader, MAX_ENTRIES).map_err(zip_failure)?;
         Ok(Package {

@@ -1,0 +1,69 @@
+# A fee ledger as a spreadsheet workbook: dates, money and formulas, column widths, a frozen
+# header row, a filter and a second sheet. Writes ledger.xlsx, reads it back and prints it.
+#
+#   guion run language/examples/workbook_ledger.gu
+
+import "std:workbook"
+import "std:fs"
+
+record Entry:
+    day: Text
+    matter: Text
+    hours: Float64
+    rate: Float64
+
+fn styled(number_format: Text, bold: Bool) -> CellStyle:
+    let none = cell_border()
+    var under = none
+    if bold:
+        set under = cell_border("thin")
+    return CellStyle(number_format, bold, false, false, "", 0.0, "", "", "", "", false, none, none, none, under)
+
+fn ledger(entries: List[Entry]) -> Sheet:
+    let plain = cell_style()
+    let money = styled("#,##0.00", false)
+    let heading = styled("", true)
+    var cells: List[Cell] = []
+    var column = 0
+    for title in ["Date", "Matter", "Hours", "Rate", "Fee"]:
+        set cells = list_push(cells, Cell(0, column, TextCell(title), "", heading))
+        set column = column + 1
+    var row = 1
+    for entry in entries:
+        let n = int_to_text(row + 1)
+        set cells = list_push(cells, Cell(row, 0, DateCell(entry.day), "", styled("d mmm yyyy", false)))
+        set cells = list_push(cells, Cell(row, 1, TextCell(entry.matter), "", plain))
+        set cells = list_push(cells, Cell(row, 2, NumberCell(entry.hours), "", styled("0.00", false)))
+        set cells = list_push(cells, Cell(row, 3, NumberCell(entry.rate), "", money))
+        set cells = list_push(cells, Cell(row, 4, EmptyCell, f"C{n}*D{n}", money))
+        set row = row + 1
+    set cells = list_push(cells, Cell(row, 3, TextCell("Total"), "", heading))
+    set cells = list_push(cells, Cell(row, 4, EmptyCell, f"SUM(E2:E{row})", styled("#,##0.00", true)))
+    let widths = [ColumnWidth(0, 14.0), ColumnWidth(1, 28.0), ColumnWidth(3, 10.0), ColumnWidth(4, 12.0)]
+    let filter = CellRange(0, 0, row - 1, 4)
+    return Sheet("Fees", cells, widths, [], 1, 0, [], Some(filter), "visible")
+
+fn rates() -> Sheet:
+    let rows = [[TextCell("Grade"), TextCell("Rate")], [TextCell("Partner"), NumberCell(420.0)], [TextCell("Associate"), NumberCell(260.0)]]
+    return rows_to_sheet("Rates", rows)
+
+fn main() -> Unit:
+    let entries = [
+        Entry("2026-03-02", "Ng v. Silva: drafting", 3.5, 260.0),
+        Entry("2026-03-03", "Okafor estate: review", 1.25, 420.0),
+    ]
+    let properties = {"title": "Fee ledger", "creator": "Guion example", "created": "2026-03-04T09:00:00Z"}
+    let names = [DefinedName("PartnerRate", "Rates!$B$2", "")]
+    let book = Workbook("", [ledger(entries), rates()], names, false, properties, false)
+    let data = unwrap(workbook_write(book))
+    let writer = unwrap(fs_open_writer("ledger.xlsx"))
+    unwrap(fs_write_bytes(writer, data))
+    unwrap(fs_close_writer(writer))
+    let read = unwrap(workbook_read(data))
+    for sheet in read.sheets:
+        print(sheet.name)
+        for cell in sheet.cells:
+            var said = cell_value_text(cell.value)
+            if cell.formula != "":
+                set said = "=" + cell.formula
+            print(f"  {cell_address(cell.row, cell.column)} {said}")

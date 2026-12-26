@@ -9377,10 +9377,16 @@ pub enum DocumentFunction {
     /// `Result[Record[Image], Record[StdError]]`: "convert", "crop", "resize", "rotate",
     /// "flip" or "alpha".
     ImageTransform,
+    /// `(data: Bytes, limits: List[Int])` -> `Result[Record[Workbook], Record[StdError]]`: a
+    /// spreadsheet workbook's sheets, cells and styles.
+    WorkbookRead,
+    /// `(workbook: Record[Workbook], format: Text)` -> `Result[Bytes, Record[StdError]]`: an
+    /// "xlsx" or "ods" file.
+    WorkbookWrite,
 }
 
 impl DocumentFunction {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::PdfRead,
         Self::DocumentRead,
         Self::RtfText,
@@ -9389,6 +9395,8 @@ impl DocumentFunction {
         Self::ImageMetadata,
         Self::ImageEncode,
         Self::ImageTransform,
+        Self::WorkbookRead,
+        Self::WorkbookWrite,
     ];
 
     pub fn code(self) -> u8 {
@@ -9409,6 +9417,8 @@ impl DocumentFunction {
             Self::ImageMetadata => "ImageMetadata",
             Self::ImageEncode => "ImageEncode",
             Self::ImageTransform => "ImageTransform",
+            Self::WorkbookRead => "WorkbookRead",
+            Self::WorkbookWrite => "WorkbookWrite",
         }
     }
 
@@ -9441,6 +9451,8 @@ impl DocumentFunction {
             Self::ImageTransform => {
                 vec![Type::Record("Image".into()), Type::Text, Type::Text, limits]
             }
+            Self::WorkbookRead => vec![Type::Bytes, limits],
+            Self::WorkbookWrite => vec![Type::Record("Workbook".into()), Type::Text],
         }
     }
 
@@ -9462,6 +9474,8 @@ impl DocumentFunction {
             Self::PdfRead => fallible("PdfContent"),
             Self::DocumentRead => fallible("Document"),
             Self::RtfText => Type::Record("RtfText".into()),
+            Self::WorkbookRead => fallible("Workbook"),
+            Self::WorkbookWrite => or_error(Type::Bytes),
         }
     }
 }

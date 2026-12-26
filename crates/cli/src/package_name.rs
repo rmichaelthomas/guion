@@ -82,6 +82,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "url",
     "vcard",
     "websocket",
+    "workbook",
     "xml",
     "yaml",
     "zip",

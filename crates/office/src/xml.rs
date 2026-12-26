@@ -33,6 +33,7 @@ fn prefix(namespace: &str) -> &'static str {
             "office" => "office",
             "presentation" => "presentation",
             "meta" => "meta",
+            "config" => "config",
             "xsl-fo-compatible" => "fo",
             "svg-compatible" => "svg",
             "datastyle" => "number",
