@@ -15,6 +15,7 @@ guion-deflate.workspace = true
 guion-pdf.workspace = true
 guion-image.workspace = true
 guion-office.workspace = true
+guion-workbook.workspace = true
 guion-xml.workspace = true
 guion-encodings.workspace = true
 guion-crypto.workspace = true

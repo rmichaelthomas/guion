@@ -153,7 +153,7 @@ fn damaged_rtf_and_doc_files_never_panic() {
 
 /// A workbook as the file a user would give: zipped by this crate.
 fn workbook_file(format: &str) -> Vec<u8> {
-    use guion_office::workbook::{write, Cell, CellValue, Name, Range, Sheet, Style, Workbook};
+    use guion_workbook::{write, Cell, CellValue, Name, Range, Sheet, Style, Workbook};
     let cell = |row, column, value, formula: &str| Cell {
         row,
         column,
@@ -224,7 +224,7 @@ fn workbook_file(format: &str) -> Vec<u8> {
 }
 
 fn read_workbook_file(data: &[u8]) -> bool {
-    use guion_office::workbook;
+    use guion_workbook as workbook;
     let mut reader = Cursor::new(data);
     let Ok(entries) = read_directory(&mut reader, 1_000) else {
         return false;

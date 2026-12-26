@@ -180,3 +180,15 @@ Measured with `site/tools/build-wasm.sh`. The released 0.16.0 module is 8,135,21
 Under Node, the time for one decode of a 1600 x 1200 image is the same before and after: baseline JPEG 44 ms, progressive JPEG 59 ms, PNG 11.3 ms.
 
 Lower optimisation levels for the reader crates were measured and not used. `z` for `guion-pdf` and `guion-office` saves 78,968 bytes, for `guion-image` 31,693 bytes, and for `guion-pdf`, `guion-office`, `guion-xml` and `guion-html` together 131,421 bytes. `s` or `z` for `guion-toml`, `guion-ical`, `guion-tz`, `guion-model`, `x509-cert` and `der` makes the module larger.
+
+`std:workbook` added 291,927 bytes as first built (8,603,699 to 8,895,626). Its reader, writer and records are now the crate `guion-workbook`, built at `opt-level = "z"`:
+
+| Step | `guion_vm.wasm` | Added by the module |
+|---|---:|---:|
+| As first built | 8,895,626 | 291,927 |
+| One hash table and the shared sort; no ordered maps | 8,818,891 | 215,192 |
+| A crate of its own at `z` | 8,785,215 | 181,516 |
+| One writer of XML and one table of distinct pieces | 8,784,796 | 181,097 |
+| The records made in that crate | 8,772,033 | 168,334 |
+
+What the workbooks read and written are is unchanged byte for byte. The speed of the module in the browser was not measured.

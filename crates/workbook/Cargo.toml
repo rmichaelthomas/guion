@@ -1,0 +1,12 @@
+[package]
+name = "guion-workbook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own reader and writer of spreadsheet workbooks: xlsx and ods."
+
+[dependencies]
+guion-model.workspace = true
+guion-office.workspace = true
+guion-sort.workspace = true
+guion-xml.workspace = true

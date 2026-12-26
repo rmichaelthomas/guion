@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 
-use guion_office::workbook::dates::{self, Shows};
-use guion_office::workbook::{
-    self, Border, Cell, CellValue, Limits, Name, Range, Sheet, Style, StyleSet, Workbook,
-};
 use guion_office::{Error, Parts};
+use guion_workbook::dates::{self, Shows};
+use guion_workbook::{
+    self as workbook, Border, Cell, CellValue, Limits, Name, Range, Sheet, Style, StyleSet,
+    Workbook,
+};
 
 struct Package(HashMap<String, Vec<u8>>);
 
@@ -619,7 +620,7 @@ fn damaged_workbooks_are_read_or_refused() {
     damage(1, 4000, None);
 }
 
-/// `WORKBOOK_FUZZ=<inputs>` or more: `cargo test --release -p guion-office --test workbook
+/// `WORKBOOK_FUZZ=<inputs>` or more: `cargo test --release -p guion-workbook --test workbook
 /// -- --ignored --nocapture`.
 #[test]
 #[ignore]

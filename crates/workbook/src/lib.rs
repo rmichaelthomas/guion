@@ -2,20 +2,24 @@
 //! `.xlsx`, `.xlsm` and `.ods` and written to `.xlsx` and `.ods`.
 //!
 //! A formula is text in and text out: nothing here works one out. The zip formats are read through
-//! [`Parts`](crate::Parts), and written as a list of parts the caller packs.
+//! [`Parts`](guion_office::Parts), and written as a list of parts the caller packs.
 
 pub mod dates;
 mod formula;
+mod markup;
 mod ods;
 mod ods_write;
+mod table;
+pub mod value;
 mod xlsx;
 mod xlsx_write;
 
-use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use crate::Parts;
+use guion_sort::ColdSort as _;
+
+use guion_office::Parts;
+use table::Names;
 
 pub use formula::shift_formula;
 
@@ -70,8 +74,8 @@ impl Error {
 }
 
 /// What the zip reader and the XML reader report, under this module's codes.
-impl From<crate::Error> for Error {
-    fn from(error: crate::Error) -> Error {
+impl From<guion_office::Error> for Error {
+    fn from(error: guion_office::Error) -> Error {
         let code = match error.code {
             "E_DOCUMENT_LIMIT" => "E_WORKBOOK_LIMIT",
             "E_DOCUMENT_ENCRYPTED" => "E_WORKBOOK_ENCRYPTED",
@@ -134,7 +138,7 @@ pub enum CellValue {
     Error(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Border {
     /// `thin`, `medium` and the other line styles, or "" for none.
     pub line: String,
@@ -162,19 +166,32 @@ pub struct Style {
     pub borders: [Border; 4],
 }
 
-impl Eq for Style {}
-
-impl Hash for Style {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.number_format.hash(state);
-        (self.bold, self.italic, self.underline, self.wrap).hash(state);
-        self.font_name.hash(state);
-        self.font_size.to_bits().hash(state);
-        self.font_color.hash(state);
-        self.fill_color.hash(state);
-        self.horizontal.hash(state);
-        self.vertical.hash(state);
-        self.borders.hash(state);
+impl Style {
+    /// A text that two styles share only if they are the same.
+    fn key(&self) -> String {
+        let mut out = String::new();
+        let mut text = |part: &str| {
+            // Its length first, so that where one part ends is never in doubt.
+            out.push(char::from_u32(part.len() as u32 % 0xd800).unwrap_or('\0'));
+            out.push_str(part);
+        };
+        text(&self.number_format);
+        text(&self.font_name);
+        text(&self.font_color);
+        text(&self.fill_color);
+        text(&self.horizontal);
+        text(&self.vertical);
+        for border in &self.borders {
+            text(&border.line);
+            text(&border.color);
+        }
+        let flags = u32::from(self.bold)
+            | u32::from(self.italic) << 1
+            | u32::from(self.underline) << 2
+            | u32::from(self.wrap) << 3;
+        out.push(char::from_u32(flags).unwrap_or('\0'));
+        out.push_str(&self.font_size.to_bits().to_string());
+        out
     }
 }
 
@@ -242,7 +259,7 @@ pub struct Workbook {
 #[derive(Default)]
 pub struct StyleSet {
     pub styles: Vec<Style>,
-    index: HashMap<Style, u32>,
+    index: Names,
 }
 
 impl StyleSet {
@@ -253,13 +270,11 @@ impl StyleSet {
     }
 
     pub fn insert(&mut self, style: Style) -> u32 {
-        if let Some(&at) = self.index.get(&style) {
-            return at;
+        let (at, added) = self.index.add(&style.key());
+        if added {
+            self.styles.push(style);
         }
-        let at = self.styles.len() as u32;
-        self.styles.push(style.clone());
-        self.index.insert(style, at);
-        at
+        at as u32
     }
 }
 
@@ -464,7 +479,7 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
     for style in &workbook.styles {
         check_style(style)?;
     }
-    let mut names = HashSet::new();
+    let mut names = Names::default();
     for sheet in &workbook.sheets {
         let name = &sheet.name;
         let length = name.chars().count();
@@ -480,7 +495,7 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
                 shorten(name)
             )));
         }
-        if !names.insert(name.to_lowercase()) {
+        if !names.add(&name.to_lowercase()).1 {
             return Err(Error::invalid(format!("two sheets are named `{name}`")));
         }
         if !matches!(
@@ -489,14 +504,14 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
         ) {
             return Err(Error::invalid("a sheet is visible, hidden or very-hidden"));
         }
-        let mut places = HashSet::with_capacity(sheet.cells.len());
-        for cell in &sheet.cells {
+        let again = second_cell(&sheet.cells);
+        for (at, cell) in sheet.cells.iter().enumerate() {
             if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
                 return Err(Error::invalid(format!(
                     "a cell of `{name}` is outside the sheet"
                 )));
             }
-            if !places.insert((cell.row, cell.column)) {
+            if again == Some(at) {
                 return Err(Error::invalid(format!(
                     "`{name}` has two cells at {}",
                     cell_name(cell.row, cell.column)
@@ -542,7 +557,7 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
             check_range(range, "the autofilter")?;
         }
     }
-    let mut defined = HashSet::new();
+    let mut defined = Names::default();
     for entry in &workbook.names {
         let valid_start = entry
             .name
@@ -561,13 +576,17 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
                 shorten(&entry.name)
             )));
         }
-        if !entry.sheet.is_empty() && !names.contains(&entry.sheet.to_lowercase()) {
+        if !entry.sheet.is_empty() && names.find(&entry.sheet.to_lowercase()).is_none() {
             return Err(Error::invalid(format!(
                 "a defined name belongs to the sheet `{}`, which is not there",
                 shorten(&entry.sheet)
             )));
         }
-        if !defined.insert((entry.name.to_lowercase(), entry.sheet.to_lowercase())) {
+        // A defined name holds no control character, so the two parts cannot run together.
+        let mut key = entry.name.to_lowercase();
+        key.push('\0');
+        key.push_str(&entry.sheet.to_lowercase());
+        if !defined.add(&key).1 {
             return Err(Error::invalid(format!(
                 "the name `{}` is defined twice",
                 entry.name
@@ -577,10 +596,30 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
     Ok(())
 }
 
+/// A cell's place as one number, in row order and then column order.
+pub(crate) fn place(row: u32, column: u32) -> u64 {
+    u64::from(row) << 32 | u64::from(column)
+}
+
+/// The first of the cells whose place an earlier one has.
+fn second_cell(cells: &[Cell]) -> Option<usize> {
+    let mut places: Vec<(u64, usize)> = cells
+        .iter()
+        .enumerate()
+        .map(|(at, cell)| (place(cell.row, cell.column), at))
+        .collect();
+    places.cold_sort();
+    places
+        .windows(2)
+        .filter(|w| w[0].0 == w[1].0)
+        .map(|w| w[1].1)
+        .min()
+}
+
 /// Merged ranges that share a cell, found by sweeping down the rows.
 fn check_overlaps(merged: &[Range]) -> Result<(), Error> {
     let mut sorted: Vec<&Range> = merged.iter().collect();
-    sorted.sort_by_key(|r| (r.first_row, r.first_column));
+    sorted.cold_sort_by_key(|r| place(r.first_row, r.first_column));
     let mut open: Vec<&Range> = Vec::new();
     let mut work = 0usize;
     for range in sorted {
@@ -683,7 +722,7 @@ pub(crate) fn finish_sheet(sheet: &mut Sheet) -> Result<(), Error> {
         .windows(2)
         .all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column));
     if !ordered {
-        sheet.cells.sort_by_key(|c| (c.row, c.column));
+        sheet.cells.cold_sort_by_key(|c| place(c.row, c.column));
         if sheet
             .cells
             .windows(2)

@@ -1,18 +1,18 @@
 //! Reading `.xlsx` and `.xlsm` (ECMA-376, SpreadsheetML). The sheets and the shared strings are
 //! read as events, so a large sheet is never held as a tree.
 
-use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use guion_xml::{EventKind, Pull, Reader};
 
 use super::dates::{self, Shows};
+use super::table::{by_number, Table};
 use super::{
     finish_sheet, parse_cell, parse_range, shift_formula, Border, Budget, Cell, CellValue, Error,
     Name, Sheet, Style, StyleSet, Workbook, MAX_COLUMNS, MAX_ROWS,
 };
-use crate::xml::{parse, Node};
-use crate::Parts;
+use guion_office::xml::{parse, Node};
+use guion_office::Parts;
 
 /// The pieces of a part, one at a time.
 pub(super) struct Events {
@@ -135,12 +135,12 @@ fn relationships(
     parts: &mut dyn Parts,
     budget: &mut Budget,
     part: &str,
-) -> Result<HashMap<String, (String, String)>, Error> {
+) -> Result<Table<(String, String)>, Error> {
     let (folder, file) = match part.rsplit_once('/') {
         Some((folder, file)) => (format!("{folder}/"), file),
         None => (String::new(), part),
     };
-    let mut out = HashMap::new();
+    let mut out = Table::default();
     let Some(data) = budget.part(parts, &format!("{folder}_rels/{file}.rels"))? else {
         return Ok(out);
     };
@@ -153,7 +153,7 @@ fn relationships(
         }
         let kind = rel.attr("Type").unwrap_or("");
         let kind = kind.rsplit('/').next().unwrap_or(kind).to_owned();
-        out.insert(id.to_owned(), (kind, crate::resolve(part, target)));
+        out.insert(id, (kind, guion_office::resolve(part, target)));
     }
     Ok(out)
 }
@@ -350,10 +350,13 @@ fn cell_formats(
             None => Vec::new(),
         }
     }
-    let formats: HashMap<u32, &str> = items(styles, "numFmts", "numFmt")
-        .into_iter()
-        .filter_map(|n| Some((n.attr("numFmtId")?.parse().ok()?, n.attr("formatCode")?)))
-        .collect();
+    let mut formats: Table<&str> = Table::default();
+    for node in items(styles, "numFmts", "numFmt") {
+        let id = node.attr("numFmtId").and_then(|v| v.parse::<u32>().ok());
+        if let (Some(id), Some(code)) = (id, node.attr("formatCode")) {
+            formats.insert(&id.to_string(), code);
+        }
+    }
     let fonts: Vec<Font> = items(styles, "fonts", "font")
         .into_iter()
         .map(|n| font(n, theme))
@@ -402,7 +405,7 @@ fn cell_formats(
         };
         let id = number("numFmtId");
         let code = formats
-            .get(&id)
+            .get(&id.to_string())
             .copied()
             .unwrap_or_else(|| builtin_format(id));
         let code = if code.eq_ignore_ascii_case("general") || code.chars().count() > 255 {
@@ -546,7 +549,7 @@ enum Within {
 fn finish_cell(
     cell: Pending,
     context: &Context,
-    shared: &mut HashMap<String, (String, u32, u32)>,
+    shared: &mut Table<(String, u32, u32)>,
     budget: &mut Budget,
 ) -> Result<Cell, Error> {
     let (style, shows) = context
@@ -559,7 +562,7 @@ fn finish_cell(
         formula = cell.formula;
         if let Some(group) = cell.shared {
             if !formula.is_empty() && formula.len() <= 4 * MAX_FORMULA {
-                shared.insert(group, (formula.clone(), cell.row, cell.column));
+                shared.insert(&group, (formula.clone(), cell.row, cell.column));
             } else if let Some((master, row, column)) = shared.get(&group) {
                 formula = shift_formula(
                     master,
@@ -664,11 +667,11 @@ fn sheet(
 ) -> Result<(), Error> {
     let mut events = Events::new(data)?;
     let mut open: Vec<Within> = Vec::new();
-    let mut shared: HashMap<String, (String, u32, u32)> = HashMap::new();
+    let mut shared: Table<(String, u32, u32)> = Table::default();
     let mut cell = Pending::default();
     let (mut row, mut next_row, mut next_column) = (0u32, 0u32, 0u32);
-    let mut widths: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut heights: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut widths: Vec<(u32, f64)> = Vec::new();
+    let mut heights: Vec<(u32, f64)> = Vec::new();
     let mut expanded = 0usize;
     while let Some(piece) = events.next()? {
         match piece {
@@ -712,9 +715,7 @@ fn sheet(
                                 if expanded > 4 * MAX_COLUMNS as usize {
                                     return Err(Error::limit("column descriptions"));
                                 }
-                                for column in min - 1..max {
-                                    widths.insert(column, width);
-                                }
+                                widths.extend((min - 1..max).map(|column| (column, width)));
                             }
                         }
                         Within::Other
@@ -734,7 +735,7 @@ fn sheet(
                                 .filter(|h| (0.0..=409.0).contains(h))
                             {
                                 budget.cells(1)?;
-                                heights.insert(row, height);
+                                heights.push((row, height));
                             }
                         }
                         Within::Row
@@ -816,8 +817,8 @@ fn sheet(
             }
         }
     }
-    sheet.column_widths = widths.into_iter().collect();
-    sheet.row_heights = heights.into_iter().collect();
+    sheet.column_widths = by_number(widths);
+    sheet.row_heights = by_number(heights);
     finish_sheet(sheet)
 }
 
@@ -849,6 +850,7 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
     let rels = relationships(parts, budget, main)?;
     let related = |kind: &str| {
         rels.values()
+            .iter()
             .find(|(k, _)| k == kind)
             .map(|(_, t)| t.clone())
     };
