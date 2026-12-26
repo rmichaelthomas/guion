@@ -4,7 +4,9 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
-Artifact format 118; older artifacts still load.
+## 0.17.0 — 2026-12-26
+
+Artifact format 118; older artifacts still load. In short: new modules for spreadsheet workbooks, office documents, HTML, images, mail, contacts and Outlook files; `std:pdf` reads PDF files; `frames` 0.7.0 reads `.xlsx` natively and is faster across its file formats and kernels; Guion has its own HTTP client; and more programs run in machine code. A few constructors and messages change: see [Moving from 0.16.0 to 0.17.0](docs/compatibility-and-migrations.md#moving-from-0160-to-0170).
 
 - Frames: Arrow and Feather files are read and written faster, ORC and HDF5 readers give a text column of mostly distinct texts as offsets and bytes, and `column_parse_timestamp` reads such a column where it lies (it had become about five times slower on one).
 - Frames: a text column held as offsets and bytes has no size limit of its own (it was 16 MiB); its bytes are an array, and the run's allocation limit is the one limit. CSV reads pass over plain text a word at a time, Arrow reads and writes copy less, and the zlib and Zstandard blocks of an ORC stream are compressed on several threads, with the same file.
