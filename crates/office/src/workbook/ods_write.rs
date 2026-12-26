@@ -5,14 +5,16 @@
 //! gives one, and a number format is written as the nearest data style (its first section, without
 //! colours or conditions).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+
+use guion_sort::ColdSort as _;
 
 use super::dates::{self, Shows};
 use super::formula::to_open_formula;
+use super::table::{by_number, numbered, rows_to_write, Table};
 use super::xlsx_write::{active_sheet, properties, with_date_format, xml};
 use super::{
-    column_name, Border, Cell, CellValue, Error, Range, Sheet, Style, StyleSet, Workbook,
+    column_name, place, Border, Cell, CellValue, Error, Range, Sheet, Style, StyleSet, Workbook,
     MAX_COLUMNS, MAX_ROWS,
 };
 
@@ -512,23 +514,34 @@ impl Writing<'_> {
         cells: &[&Cell],
         merged: &[&Range],
     ) -> Result<(), Error> {
-        // Columns that must be written out one by one: cells, and everything a range covers.
-        let mut columns: BTreeMap<u32, (Option<&Cell>, Option<&Range>, bool)> = cells
+        // Columns that must be written out one by one: cells, and everything a range covers. A
+        // column is held with the order it was named in, so that a later word on it wins.
+        let mut columns: Vec<(u32, Option<&Cell>, Option<&Range>, bool)> = cells
             .iter()
-            .map(|c| (c.column, (Some(*c), None, false)))
+            .map(|c| (c.column, Some(*c), None, false))
             .collect();
         for range in merged {
             for column in range.first_column..=range.last_column {
-                let entry = columns.entry(column).or_insert((None, None, false));
-                if row == range.first_row && column == range.first_column {
-                    entry.1 = Some(range);
-                } else {
-                    entry.2 = true;
-                }
+                let first = row == range.first_row && column == range.first_column;
+                columns.push((column, None, first.then_some(*range), !first));
             }
         }
+        columns.cold_sort_by_key(|c| c.0);
+        let mut kept = 0;
+        for at in 0..columns.len() {
+            let found = columns[at];
+            if kept > 0 && columns[kept - 1].0 == found.0 {
+                let held = &mut columns[kept - 1];
+                held.2 = found.2.or(held.2);
+                held.3 |= found.3;
+            } else {
+                columns[kept] = found;
+                kept += 1;
+            }
+        }
+        columns.truncate(kept);
         let mut next = 0;
-        for (column, (cell, span, covered)) in columns {
+        for (column, cell, span, covered) in columns {
             if column > next {
                 let _ = write!(
                     out,
@@ -558,9 +571,8 @@ impl Writing<'_> {
             xml(&sheet.name)?,
             if hidden { "taH" } else { "ta" }
         );
-        let widths: BTreeMap<u32, f64> = sheet.column_widths.iter().copied().collect();
         let mut next = 0;
-        for (&column, &width) in &widths {
+        for (column, width) in by_number(sheet.column_widths.clone()) {
             if column > next {
                 let _ = write!(
                     out,
@@ -579,19 +591,18 @@ impl Writing<'_> {
             out.push_str("<table:table-column/>");
         }
 
-        let heights: BTreeMap<u32, f64> = sheet.row_heights.iter().copied().collect();
+        let heights = by_number(sheet.row_heights.clone());
         let mut cells: Vec<&Cell> = sheet.cells.iter().collect();
-        cells.sort_by_key(|c| (c.row, c.column));
+        cells.cold_sort_by_key(|c| place(c.row, c.column));
         let mut merged: Vec<&Range> = sheet
             .merged
             .iter()
             .filter(|r| r.first_row != r.last_row || r.first_column != r.last_column)
             .collect();
-        merged.sort_by_key(|r| r.first_row);
+        merged.cold_sort_by_key(|r| r.first_row);
         // Every row a merged range covers is written out.
         let mut covered_cells = 0u64;
-        let mut rows: BTreeMap<u32, (usize, usize)> =
-            heights.keys().map(|&r| (r, (0, 0))).collect();
+        let mut others: Vec<u32> = heights.iter().map(|h| h.0).collect();
         for range in &merged {
             let area = u64::from(range.last_row - range.first_row + 1)
                 * u64::from(range.last_column - range.first_column + 1);
@@ -601,21 +612,12 @@ impl Writing<'_> {
                     "the merged ranges cover too many cells for an .ods file",
                 ));
             }
-            for row in range.first_row..=range.last_row {
-                rows.entry(row).or_insert((0, 0));
-            }
-        }
-        let mut start = 0;
-        while start < cells.len() {
-            let row = cells[start].row;
-            let end = start + cells[start..].iter().take_while(|c| c.row == row).count();
-            rows.insert(row, (start, end));
-            start = end;
+            others.extend(range.first_row..=range.last_row);
         }
         let mut next = 0;
         let mut open: Vec<&Range> = Vec::new();
         let mut taken = 0;
-        for (row, (start, end)) in rows {
+        for (row, start, end) in rows_to_write(&cells, others) {
             if row > next {
                 let _ = write!(
                     out,
@@ -624,7 +626,7 @@ impl Writing<'_> {
                 );
             }
             out.push_str("<table:table-row");
-            if let Some(&height) = heights.get(&row) {
+            if let Some(height) = numbered(&heights, row) {
                 let _ = write!(out, " table:style-name=\"{}\"", automatic.row(height));
             }
             out.push('>');
@@ -649,42 +651,38 @@ impl Writing<'_> {
 #[derive(Default)]
 struct Automatic {
     text: String,
-    columns: HashMap<u64, String>,
-    rows: HashMap<u64, String>,
+    columns: Table<String>,
+    rows: Table<String>,
 }
 
 impl Automatic {
     fn column(&mut self, width: f64) -> String {
-        let made = self.columns.len();
-        let text = &mut self.text;
-        self.columns
-            .entry(width.to_bits())
-            .or_insert_with(|| {
-                let name = format!("co{made}");
-                let _ = write!(
-                    text,
-                    "<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{}in\"/></style:style>",
-                    characters_to_inches(width)
-                );
-                name
-            })
-            .clone()
+        let key = width.to_bits().to_string();
+        if let Some(name) = self.columns.get(&key) {
+            return name.clone();
+        }
+        let name = format!("co{}", self.columns.len());
+        let _ = write!(
+            self.text,
+            "<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{}in\"/></style:style>",
+            characters_to_inches(width)
+        );
+        self.columns.insert(&key, name.clone());
+        name
     }
 
     fn row(&mut self, height: f64) -> String {
-        let made = self.rows.len();
-        let text = &mut self.text;
-        self.rows
-            .entry(height.to_bits())
-            .or_insert_with(|| {
-                let name = format!("ro{made}");
-                let _ = write!(
-                    text,
-                    "<style:style style:name=\"{name}\" style:family=\"table-row\"><style:table-row-properties style:row-height=\"{height}pt\" style:use-optimal-row-height=\"false\"/></style:style>"
-                );
-                name
-            })
-            .clone()
+        let key = height.to_bits().to_string();
+        if let Some(name) = self.rows.get(&key) {
+            return name.clone();
+        }
+        let name = format!("ro{}", self.rows.len());
+        let _ = write!(
+            self.text,
+            "<style:style style:name=\"{name}\" style:family=\"table-row\"><style:table-row-properties style:row-height=\"{height}pt\" style:use-optimal-row-height=\"false\"/></style:style>"
+        );
+        self.rows.insert(&key, name.clone());
+        name
     }
 }
 
@@ -826,7 +824,7 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     }
 
     let mut styles = String::new();
-    let mut formats: HashMap<&str, String> = HashMap::new();
+    let mut formats: Table<String> = Table::default();
     let used = std::mem::take(&mut writing.styles.styles);
     for (at, style) in used.iter().enumerate().skip(1) {
         let data = if style.number_format.is_empty() {
@@ -855,12 +853,14 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     }
 
     // The default is what a spreadsheet file without a word about fonts is shown in.
-    let mut faces = BTreeSet::from(["Calibri"]);
+    let mut faces = vec!["Calibri"];
     faces.extend(
         used.iter()
             .map(|s| s.font_name.as_str())
             .filter(|n| !n.is_empty()),
     );
+    faces.cold_sort_unstable();
+    faces.dedup();
     let mut declared = String::from("<office:font-face-decls>");
     for name in faces {
         let _ = write!(

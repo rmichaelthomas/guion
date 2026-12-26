@@ -1,14 +1,16 @@
 //! Writing `.xlsx`. The same workbook gives the same bytes: nothing is taken from the clock or
 //! from the order of a hash table.
 
-use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
+use guion_sort::ColdSort as _;
+
 use super::dates::{self, Shows};
+use super::table::{by_number, numbered, rows_to_write, Names, Table};
 use super::xlsx::BUILTIN_FORMATS;
 use super::{
-    cell_name, column_name, range_name, Border, Cell, CellValue, Error, Sheet, Style, StyleSet,
-    Workbook,
+    cell_name, column_name, place, range_name, Border, Cell, CellValue, Error, Sheet, Style,
+    StyleSet, Workbook,
 };
 
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
@@ -83,17 +85,16 @@ fn text_element(out: &mut String, text: &str) {
 #[derive(Default)]
 struct Pieces {
     list: Vec<String>,
-    index: HashMap<String, usize>,
+    index: Names,
 }
 
 impl Pieces {
     fn add(&mut self, piece: String) -> usize {
-        if let Some(&at) = self.index.get(&piece) {
-            return at;
+        let (at, added) = self.index.add(&piece);
+        if added {
+            self.list.push(piece);
         }
-        self.index.insert(piece.clone(), self.list.len());
-        self.list.push(piece);
-        self.list.len() - 1
+        at
     }
 
     fn write(&self, out: &mut String, name: &str) {
@@ -163,10 +164,10 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
     let mut fills = Pieces::default();
     let mut borders = Pieces::default();
     let mut formats: Vec<(u32, String)> = Vec::new();
-    let mut format_ids: HashMap<String, u32> = BUILTIN_FORMATS
-        .iter()
-        .map(|(id, code)| ((*code).to_owned(), *id))
-        .collect();
+    let mut format_ids: Table<u32> = Table::default();
+    for (id, code) in BUILTIN_FORMATS {
+        format_ids.insert(code, id);
+    }
     fonts.add(font(&Style::default())?);
     fills.add("<fill><patternFill patternType=\"none\"/></fill>".to_owned());
     fills.add("<fill><patternFill patternType=\"gray125\"/></fill>".to_owned());
@@ -177,7 +178,7 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
             Some(&id) => id,
             None => {
                 let id = 164 + formats.len() as u32;
-                format_ids.insert(style.number_format.clone(), id);
+                format_ids.insert(&style.number_format, id);
                 formats.push((id, xml(&style.number_format)?));
                 id
             }
@@ -335,7 +336,7 @@ impl Writing<'_> {
 
     fn sheet(&mut self, sheet: &Sheet, active: bool) -> Result<String, Error> {
         let mut cells: Vec<&Cell> = sheet.cells.iter().collect();
-        cells.sort_by_key(|c| (c.row, c.column));
+        cells.cold_sort_by_key(|c| place(c.row, c.column));
         let mut out = format!("{HEAD}<worksheet xmlns=\"{MAIN}\" xmlns:r=\"{RELATIONS}\">");
         out.push_str("<sheetViews><sheetView workbookViewId=\"0\"");
         if active {
@@ -366,8 +367,7 @@ impl Writing<'_> {
         out.push_str("<sheetFormatPr defaultRowHeight=\"15\"/>");
         if !sheet.column_widths.is_empty() {
             out.push_str("<cols>");
-            let widths: BTreeMap<u32, f64> = sheet.column_widths.iter().copied().collect();
-            for (column, width) in widths {
+            for (column, width) in by_number(sheet.column_widths.clone()) {
                 let n = column + 1;
                 let _ = write!(
                     out,
@@ -377,19 +377,11 @@ impl Writing<'_> {
             out.push_str("</cols>");
         }
         out.push_str("<sheetData>");
-        let heights: BTreeMap<u32, f64> = sheet.row_heights.iter().copied().collect();
-        let mut rows: BTreeMap<u32, (usize, usize)> =
-            heights.keys().map(|&r| (r, (0, 0))).collect();
-        let mut start = 0;
-        while start < cells.len() {
-            let row = cells[start].row;
-            let end = start + cells[start..].iter().take_while(|c| c.row == row).count();
-            rows.insert(row, (start, end));
-            start = end;
-        }
-        for (row, (start, end)) in rows {
+        let heights = by_number(sheet.row_heights.clone());
+        let sized = heights.iter().map(|h| h.0).collect();
+        for (row, start, end) in rows_to_write(&cells, sized) {
             let _ = write!(out, "<row r=\"{}\"", row + 1);
-            if let Some(height) = heights.get(&row) {
+            if let Some(height) = numbered(&heights, row) {
                 let _ = write!(out, " ht=\"{height}\" customHeight=\"1\"");
             }
             out.push('>');

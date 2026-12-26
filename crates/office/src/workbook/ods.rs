@@ -2,11 +2,11 @@
 //! styles, sizes, frozen panes, merged ranges, names and the autofilter. `content.xml` is read as
 //! events.
 
-use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use super::dates::{self, Shows};
 use super::formula::from_open_formula;
+use super::table::{by_number, Table};
 use super::xlsx::{Events, Piece};
 use super::{
     finish_sheet, Border, Budget, Cell, CellValue, Error, Name, Range, Sheet, Style, StyleSet,
@@ -14,6 +14,7 @@ use super::{
 };
 use crate::xml::{parse, Node};
 use crate::Parts;
+use guion_sort::ColdSort as _;
 
 /// A run of styled blank cells longer than this is the padding programs write, and is dropped.
 const BLANK_RUN: u32 = 64;
@@ -189,12 +190,12 @@ struct CellStyleSource {
 
 #[derive(Default)]
 struct Styles {
-    formats: HashMap<String, String>,
-    cells: HashMap<String, CellStyleSource>,
-    columns: HashMap<String, f64>,
-    rows: HashMap<String, f64>,
-    hidden_tables: HashMap<String, bool>,
-    made: HashMap<String, u32>,
+    formats: Table<String>,
+    cells: Table<CellStyleSource>,
+    columns: Table<f64>,
+    rows: Table<f64>,
+    hidden_tables: Table<bool>,
+    made: Table<u32>,
 }
 
 impl Styles {
@@ -205,7 +206,7 @@ impl Styles {
                 continue;
             };
             if node.name.starts_with("number:") {
-                self.formats.insert(name.to_owned(), format_code(node));
+                self.formats.insert(name, format_code(node));
                 continue;
             }
             if node.name != "style:style" {
@@ -226,7 +227,7 @@ impl Styles {
                             .attributes
                             .extend(properties.attributes.iter().take(64).cloned());
                     }
-                    self.cells.insert(name.to_owned(), source);
+                    self.cells.insert(name, source);
                 }
                 Some("table-column") => {
                     if let Some(width) = node
@@ -234,7 +235,7 @@ impl Styles {
                         .and_then(|p| p.attr("style:column-width"))
                         .and_then(points)
                     {
-                        self.columns.insert(name.to_owned(), characters(width));
+                        self.columns.insert(name, characters(width));
                     }
                 }
                 Some("table-row") => {
@@ -246,7 +247,7 @@ impl Styles {
                         .and_then(points)
                         .filter(|h| fixed && (0.0..=409.0).contains(h))
                     {
-                        self.rows.insert(name.to_owned(), hundredths(height));
+                        self.rows.insert(name, hundredths(height));
                     }
                 }
                 Some("table") => {
@@ -254,7 +255,7 @@ impl Styles {
                         .child("style:table-properties")
                         .and_then(|p| p.attr("table:display"))
                         == Some("false");
-                    self.hidden_tables.insert(name.to_owned(), hidden);
+                    self.hidden_tables.insert(name, hidden);
                 }
                 _ => {}
             }
@@ -344,7 +345,7 @@ impl Styles {
             }
         }
         let made = set.insert(style);
-        self.made.insert(name.to_owned(), made);
+        self.made.insert(name, made);
         made
     }
 }
@@ -430,8 +431,8 @@ fn database_range(value: &str) -> Option<(String, Range)> {
 }
 
 /// The rows and columns frozen for each sheet, from `settings.xml`.
-fn frozen(settings: &Node) -> HashMap<String, (u32, u32)> {
-    let mut out = HashMap::new();
+fn frozen(settings: &Node) -> Table<(u32, u32)> {
+    let mut out = Table::default();
     let mut maps = Vec::new();
     settings.find_all("config:config-item-map-named", &mut maps);
     for map in maps {
@@ -460,14 +461,14 @@ fn frozen(settings: &Node) -> HashMap<String, (u32, u32)> {
             } else {
                 0
             };
-            out.insert(sheet.to_owned(), (rows, columns));
+            out.insert(sheet, (rows, columns));
         }
     }
     out
 }
 
 fn properties(meta: &Node) -> Vec<(String, String)> {
-    let mut found: BTreeMap<&str, String> = BTreeMap::new();
+    let mut found: Vec<(&str, String)> = Vec::new();
     if let Some(holder) = meta.child("office:meta") {
         for node in &holder.children {
             let key = match node.name.as_str() {
@@ -485,18 +486,17 @@ fn properties(meta: &Node) -> Vec<(String, String)> {
             if value.is_empty() || value.len() > 32_768 {
                 continue;
             }
-            match found.get_mut(key) {
-                Some(held) if key == "keywords" && held.len() < 32_768 => {
+            match found.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, held)) if key == "keywords" && held.len() < 32_768 => {
                     held.push_str(", ");
                     held.push_str(&value);
                 }
                 Some(_) => {}
-                None => {
-                    found.insert(key, value);
-                }
+                None => found.push((key, value)),
             }
         }
     }
+    found.cold_sort_unstable_by_key(|(key, _)| *key);
     found.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
 }
 
@@ -590,8 +590,8 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
     let mut row_cells: Vec<RowCell> = Vec::new();
     let mut column_defaults: Vec<(u32, u32, String)> = Vec::new();
     let mut described = 0u32;
-    let mut widths: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut heights: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut widths: Vec<(u32, f64)> = Vec::new();
+    let mut heights: Vec<(u32, f64)> = Vec::new();
     let mut cell: Option<Pending> = None;
     let mut annotation = 0usize;
     let mut filters: Vec<(String, Range)> = Vec::new();
@@ -643,9 +643,7 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         {
                             // The padding to the last column of the sheet says nothing.
                             if repeat <= 1024 && widths.len() < MAX_COLUMNS as usize {
-                                for column in described..end {
-                                    widths.insert(column, width);
-                                }
+                                widths.extend((described..end).map(|column| (column, width)));
                             }
                         }
                         if let Some(default) = get("default-cell-style-name") {
@@ -881,9 +879,7 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         if let Some(&height) = styles.rows.get(&row_style) {
                             if row_repeat <= BLANK_RUN {
                                 budget.cells(row_repeat as usize)?;
-                                for r in row..end {
-                                    heights.insert(r, height);
-                                }
+                                heights.extend((row..end).map(|r| (r, height)));
                             }
                         }
                         let blank = row_cells
@@ -924,8 +920,8 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         let Some(mut done) = sheet.take() else {
                             continue;
                         };
-                        done.column_widths = widths.iter().map(|(k, v)| (*k, *v)).collect();
-                        done.row_heights = heights.iter().map(|(k, v)| (*k, *v)).collect();
+                        done.column_widths = by_number(std::mem::take(&mut widths));
+                        done.row_heights = by_number(std::mem::take(&mut heights));
                         finish_sheet(&mut done)?;
                         out.sheets.push(done);
                     }
