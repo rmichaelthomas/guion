@@ -1,0 +1,178 @@
+# `std:workbook` and frames: a sheet of a workbook as a frame and a frame as a sheet, and the
+# values of `.xls` and `.xlsb` files as a workbook (read by the readers of this package).
+#
+# `frame_to_sheet` writes a header row of the column names and then the rows: numbers, flags,
+# text, timestamps and dates (as date cells), times, durations (as a number of days under
+# "[h]:mm:ss"), and anything else as the text the frame shows. A missing value is an empty cell.
+# `frame_from_sheet` reads a sheet as `frame_read_excel` reads it from a file, with its default
+# options unless you give others.
+
+import "lib.gu"
+import "excel.gu"
+import "xls.gu"
+import "xlsb.gu"
+import "xlgrid.gu"
+import "std:text"
+pub import "std:workbook"
+
+fn workbook_styled(number_format: Text) -> CellStyle:
+    let none = cell_border()
+    return CellStyle(number_format, false, false, false, "", 0.0, "", "", "", "", false, none, none, none, none)
+
+# The serial number of days since 1970-01-01, in the 1900 system.
+fn workbook_date_cell(row: Int, col: Int, serial: Float64, number_format: Text, date_1904: Bool) -> Cell:
+    match serial_to_date(serial, date_1904):
+        Ok(text):
+            return Cell(row, col, DateCell(text), "", workbook_styled(number_format))
+        Err(problem):
+            return Cell(row, col, NumberCell(serial), "", cell_style())
+
+fn workbook_frame_cell(column: Column, row: Int, at: Int, col: Int) -> Option[Cell]:
+    let scalar = column_get(column, row)
+    if scalar.missing:
+        return None
+    let kind = scalar.kind
+    if kind == "i64":
+        if scalar.int > 9007199254740992 or scalar.int < -9007199254740992:
+            return Some(cell_new(at, col, TextCell(int_to_text(scalar.int))))
+        return Some(cell_new(at, col, NumberCell(int_to_float(scalar.int))))
+    if kind == "f64":
+        if scalar.float - scalar.float != 0.0:
+            return None
+        return Some(cell_new(at, col, NumberCell(scalar.float)))
+    if kind == "bool":
+        return Some(cell_new(at, col, BoolCell(scalar.flag)))
+    if kind == "text":
+        return Some(cell_new(at, col, TextCell(scalar.text)))
+    if kind == "timestamp" or kind == "date":
+        # Both count from 1970-01-01, a date in days and a timestamp in microseconds.
+        var serial = int_to_float(scalar.int) / 86400000000.0 + 25569.0
+        var format = "yyyy-mm-dd hh:mm:ss"
+        if kind == "date":
+            set serial = int_to_float(scalar.int) + 25569.0
+            set format = "yyyy-mm-dd"
+        if serial >= 61.0:
+            return Some(workbook_date_cell(at, col, serial, format, false))
+        return Some(cell_new(at, col, TextCell(column_cell_text(column, row))))
+    if kind == "time":
+        return Some(workbook_date_cell(at, col, int_to_float(scalar.int) / 86400000000.0, "hh:mm:ss", false))
+    if kind == "duration":
+        return Some(Cell(at, col, NumberCell(int_to_float(scalar.int) / 86400000000.0), "", workbook_styled("[h]:mm:ss")))
+    return Some(cell_new(at, col, TextCell(column_cell_text(column, row))))
+
+pub fn frame_to_sheet(frame: Frame, name: Text) -> Sheet:
+    let columns = frame_columns(frame)
+    var cells: List[Cell] = []
+    var col = 0
+    while col < len(columns):
+        set cells = list_push(cells, cell_new(0, col, TextCell(column_name(columns[col]))))
+        set col = col + 1
+    var row = 0
+    while row < frame_rows(frame):
+        set col = 0
+        while col < len(columns):
+            match workbook_frame_cell(columns[col], row, row + 1, col):
+                Some(cell):
+                    set cells = list_push(cells, cell)
+                    set col = col + 1
+                None:
+                    set col = col + 1
+        set row = row + 1
+    return sheet_new(name, cells)
+
+pub fn frame_from_sheet_with(sheet: Sheet, date_1904: Bool, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    var rows = 0
+    var cols = 0
+    for cell in sheet.cells:
+        if not cell_is_empty(cell.value):
+            if cell.row + 1 > rows:
+                set rows = cell.row + 1
+            if cell.column + 1 > cols:
+                set cols = cell.column + 1
+    if rows * cols > 4000000:
+        return Err(std_error("E_WORKBOOK_LIMIT", "the sheet is too large for a frame"))
+    var kinds = array_u8_zeros([rows * cols])
+    var values = array_f64_zeros([rows * cols])
+    var strings: List[Text] = []
+    for cell in sheet.cells:
+        if cell_is_empty(cell.value):
+            continue
+        let slot = cell.column * rows + cell.row
+        match cell.value:
+            EmptyCell:
+                set kinds = array_set(kinds, slot, 0)
+            NumberCell(number):
+                set kinds = array_set(kinds, slot, 1)
+                set values = array_set(values, slot, number)
+            TextCell(text):
+                set kinds = array_set(kinds, slot, 2)
+                set values = array_set(values, slot, int_to_float(len(strings)))
+                set strings = list_push(strings, text)
+            BoolCell(flag):
+                set kinds = array_set(kinds, slot, 3)
+                if flag:
+                    set values = array_set(values, slot, 1.0)
+            DateCell(date):
+                let serial = date_to_serial(date, date_1904)?
+                if text_slice(date, 2, 3) == ":":
+                    set kinds = array_set(kinds, slot, 7)
+                else:
+                    set kinds = array_set(kinds, slot, 4)
+                set values = array_set(values, slot, serial)
+            ErrorCell(error):
+                set kinds = array_set(kinds, slot, 0)
+    return excel_grid_frame_dated(rows, cols, kinds, values, strings, date_1904, options)
+
+pub fn frame_from_sheet(sheet: Sheet, date_1904: Bool = false) -> Result[Frame, StdError]:
+    return frame_from_sheet_with(sheet, date_1904, excel_read_options())
+
+fn workbook_grid_sheet(name: Text, grid: XlGrid) -> Sheet:
+    var cells: List[Cell] = []
+    var row = 0
+    while row < grid.rows:
+        var col = 0
+        while col < grid.cols:
+            let slot = col * grid.rows + row
+            let kind = array_get(grid.kinds, slot)
+            let value = array_get(grid.values, slot)
+            if kind == 1 or kind == 8:
+                set cells = list_push(cells, cell_new(row, col, NumberCell(value)))
+            else if kind == 2 or kind == 6:
+                set cells = list_push(cells, cell_new(row, col, TextCell(grid.strings[float_to_int(value)])))
+            else if kind == 3:
+                set cells = list_push(cells, cell_new(row, col, BoolCell(value != 0.0)))
+            else if kind == 4:
+                var format = "yyyy-mm-dd"
+                if value != int_to_float(float_to_int(value)):
+                    set format = "yyyy-mm-dd hh:mm:ss"
+                set cells = list_push(cells, workbook_date_cell(row, col, value, format, grid.date1904))
+            else if kind == 5:
+                set cells = list_push(cells, Cell(row, col, NumberCell(value), "", workbook_styled("[h]:mm:ss")))
+            else if kind == 7:
+                set cells = list_push(cells, workbook_date_cell(row, col, value, "hh:mm:ss", false))
+            else if kind == 9:
+                set cells = list_push(cells, workbook_date_cell(row, col, value + 25569.0, "yyyy-mm-dd hh:mm:ss", false))
+            set col = col + 1
+        set row = row + 1
+    return sheet_new(name, cells)
+
+# Any workbook this package or `std:workbook` can read. Of an `.xls` or `.xlsb` file the values
+# are read: no formulas, styles, sizes or names, and dates as their serial numbers say.
+pub fn workbook_read_any(data: Bytes) -> Result[Workbook, StdError]:
+    match excel_binary_grids(data)?:
+        Some(found):
+            var sheets: List[Sheet] = []
+            var date_1904 = false
+            var position = 0
+            while position < len(found.grids):
+                let grid = found.grids[position]
+                set sheets = list_push(sheets, workbook_grid_sheet(found.names[position], grid))
+                set date_1904 = date_1904 or grid.date1904
+                set position = position + 1
+            let properties: Map[Text, Text] = {}
+            var format = "xlsb"
+            if xls_is_biff(data):
+                set format = "xls"
+            return Ok(Workbook(format, sheets, [], date_1904, properties, false))
+        None:
+            return workbook_read(data)

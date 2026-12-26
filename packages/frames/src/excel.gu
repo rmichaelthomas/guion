@@ -1367,6 +1367,28 @@ fn xlsb_style_classes(book: XlsbBook) -> List[Int]:
                 set classes = list_push(classes, xl_builtin_class(id))
     return classes
 
+# The sheets of an `.xls` or `.xlsb` file as grids, in workbook order.
+pub record ExcelGrids:
+    names: List[Text]
+    grids: List[XlGrid]
+
+# Whether `data` is an `.xls` or `.xlsb` file, and if so the cells of its sheets (`grids` is empty otherwise).
+pub fn excel_binary_grids(data: Bytes) -> Result[Option[ExcelGrids], StdError]:
+    if not xls_is_biff(data):
+        let entries = xl_entry_names(data)?
+        if not xlsb_is_package(entries):
+            return Ok(None)
+    let book = xl_open_any(data)?
+    var grids: List[XlGrid] = []
+    var position = 0
+    while position < len(book.names):
+        if book.kind == 1:
+            set grids = list_push(grids, xls_grid(book.xls, position)?)
+        else:
+            set grids = list_push(grids, xlsb_grid(book.xlsb, position, book.classes)?)
+        set position = position + 1
+    return Ok(Some(ExcelGrids(book.names, grids)))
+
 fn xl_read_frame(book: XlsxBook, position: Int, options: ExcelReadOptions) -> Result[Frame, StdError]:
     let grid = xl_read_sheet(book, book.parts[position])?
     return xl_frame_of(book, grid, options)
