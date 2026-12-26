@@ -3567,7 +3567,13 @@ impl NativeListArena {
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()?;
-                self.store_native_text_list_charged(texts, false)
+                // The list keeps the room the interpreter's has: a push to it, or to a copy
+                // of it, is charged by that room.
+                let capacity = match list {
+                    Value::List(items) => items.capacity(),
+                    _ => items.len(),
+                };
+                self.store_native_text_list_sized(texts, false, capacity)
             }
             Type::Record(_) | Type::Result(_, _) => {
                 let mut encoded = Vec::new();

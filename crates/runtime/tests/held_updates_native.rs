@@ -396,6 +396,20 @@ fn texts_beside_a_map(k: Text) -> Int:
     set xs = list_push(xs, k)
     return len(xs) * 1000 + len(w.items) * 100 + len(held[\"a\"]) * 10 + len(xs[0]) + len(held[\"a\"][0])
 
+fn texts_out_of_a_record(w: Words, k: Text) -> Int:
+    var xs = w.items
+    set xs = list_push(xs, k)
+    set xs[0] = k
+    return len(xs) * 100 + len(w.items) * 10 + len(xs[0]) + len(w.items[0])
+
+fn grown(n: Int) -> List[Text]:
+    var xs: List[Text] = []
+    var i = 0
+    while i < n:
+        set xs = list_push(xs, \"w\" + int_to_text(i))
+        set i = i + 1
+    return xs
+
 fn many(n: Int) -> List[Float64]:
     var xs: List[Float64] = []
     var i = 0
@@ -424,6 +438,8 @@ fn main() -> Unit:
     let large = many(3000)
     print(floats_by_a_second_name(large, 7.0))
     print(len(large) + float_to_int(large[0]))
+    print(texts_out_of_a_record(Words(3, grown(3)), \"dddd\"))
+    print(texts_out_of_a_record(Words(5, grown(5)), \"dddd\"))
 ";
     assert_eq!(
         check(
@@ -435,10 +451,11 @@ fn main() -> Unit:
                 "floats_out_of_a_map",
                 "texts_out_of_a_map",
                 "floats_beside_a_record",
-                "texts_beside_a_map"
+                "texts_beside_a_map",
+                "texts_out_of_a_record"
             ]
         ),
-        "435\n325\n435\n325\n[1, 2, 3]\n[a, bb]\n439\n436\n{\"a\": [1, 2, 3]}\n{\"a\": [a, bb, ccc]}\n334\n4326\n330107\n3000\n"
+        "435\n325\n435\n325\n[1, 2, 3]\n[a, bb]\n439\n436\n{\"a\": [1, 2, 3]}\n{\"a\": [a, bb, ccc]}\n334\n4326\n330107\n3000\n436\n656\n"
     );
 }
 
