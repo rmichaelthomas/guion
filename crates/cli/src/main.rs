@@ -41,6 +41,9 @@ fn main() -> ExitCode {
     guion_runtime::set_live_memory_probe(pool_alloc::held_by_program);
     // A worker thread hands the memory it freed to the others when its job ends.
     guion_runtime::set_thread_memory_release(pool_alloc::release_thread_memory);
+    // What a machine-code call that gave up held leaves the process before the interpreter
+    // makes it again.
+    guion_runtime::set_freed_page_return(pool_alloc::return_freed_pages);
     let args = env::args().skip(1).collect();
     match execute(args) {
         Ok(code) => code,

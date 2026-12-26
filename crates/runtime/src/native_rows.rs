@@ -706,6 +706,9 @@ impl NativeListArena {
         };
         // SAFETY: a descriptor's data holds `len` words while the arena lives.
         let handles = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
+        if !self.rows_fit(handles) {
+            return None;
+        }
         let mut made: std::collections::HashMap<i64, Value> = Default::default();
         let mut rows = Vec::with_capacity(capacity.max(handles.len()));
         for held in handles {

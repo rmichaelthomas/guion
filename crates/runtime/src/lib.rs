@@ -17,7 +17,8 @@ use guion_vm_core::{
     VmLimits,
 };
 pub use guion_vm_core::{
-    live_memory, set_live_memory_probe, set_live_memory_shared, set_thread_memory_release,
+    live_memory, set_freed_page_return, set_live_memory_probe, set_live_memory_shared,
+    set_thread_memory_release,
 };
 use std::{
     cmp::Ordering as CmpOrdering,
@@ -6637,6 +6638,14 @@ impl Instance {
                     .copied()
                     .unwrap_or(0)
                     >= COPY_DOMINATED_ENTRY_LIMIT)
+            // Machine code would hold the lists a second time, in its own form: where the
+            // memory limit has no room for that, the interpreter runs the call on the lists
+            // as they are.
+            || (entry_list_items.saturating_mul(size_of::<i64>())
+                >= guion_vm_core::LIST_GROWTH_CHECK_BYTES
+                && budget
+                    .live_room()
+                    .is_some_and(|room| room < entry_list_items.saturating_mul(size_of::<i64>())))
         {
             return Ok(FrameStart::Vm(new_vm_frame(
                 &artifact, index, args, depth, call_site,
@@ -6670,7 +6679,13 @@ impl Instance {
             entry_list_items,
             &mut entry,
         );
-        release_native_entry(entry);
+        if matches!(entered, Ok(None)) {
+            // The call gave up and the interpreter runs it again: what it held in machine
+            // code's form leaves the process before the interpreter makes its own.
+            guion_vm_core::returning_freed_pages(|| release_native_entry(entry));
+        } else {
+            release_native_entry(entry);
+        }
         if let Some(frame) = entered? {
             if let Some(started) = timed_from {
                 self.note_native_entry(
@@ -7515,10 +7530,11 @@ impl Instance {
                                 ) =>
                             {
                                 native_arena
-                                    .list_result_value(outcome.value, item)
+                                    .take_list_result(outcome.value, item)
                                     .ok_or_else(|| {
-                                        RuntimeError::new(
-                                            "R_NATIVE_RESULT",
+                                        Self::native_result_error(
+                                            native_arena,
+                                            budget,
                                             "native function returned an invalid list handle",
                                             f.code
                                                 .last()
@@ -7538,8 +7554,9 @@ impl Instance {
                                 native_arena
                                     .rows_result(outcome.value, row, args)
                                     .ok_or_else(|| {
-                                        RuntimeError::new(
-                                            "R_NATIVE_RESULT",
+                                        Self::native_result_error(
+                                            native_arena,
+                                            budget,
                                             "native function returned an invalid list handle",
                                             f.code
                                                 .last()
@@ -7551,8 +7568,9 @@ impl Instance {
                             _ => native_arena
                                 .materialize_native_typed(outcome.value, &f.result)
                                 .ok_or_else(|| {
-                                    RuntimeError::new(
-                                        "R_NATIVE_RESULT",
+                                    Self::native_result_error(
+                                        native_arena,
+                                        budget,
                                         "native function returned an invalid value handle",
                                         f.code
                                             .last()
@@ -9266,6 +9284,20 @@ impl Instance {
         }
     }
 
+    /// The error for a result of machine code that could not be made the interpreter's value:
+    /// the allocation limit's where the limit had no room for it (`handover_fits`).
+    fn native_result_error(
+        native_arena: &NativeListArena,
+        budget: &Budget,
+        message: &str,
+        span: Span,
+    ) -> RuntimeError {
+        match native_arena.handover_refused.take() {
+            0 => RuntimeError::new("R_NATIVE_RESULT", message, span),
+            refused => guion_vm_core::allocation_limit_error(budget, refused, span),
+        }
+    }
+
     /// A charge that the memory limit refused machine code becomes the limit's error here, where
     /// the memory the process holds is measured: the interpreter would be refused the same charge
     /// at the same instruction, and handing it the function's values first would hold every one
@@ -9277,6 +9309,9 @@ impl Instance {
         budget: &Arc<Budget>,
     ) {
         let refused = std::mem::take(&mut native_arena.refused_growth);
+        // A value the interpreter was to be handed, which the limit has no room for.
+        let handover = native_arena.handover_refused.take();
+        let refused = if refused == 0 { handover } else { refused };
         if refused == 0
             || outcome.status != 1
             || native_arena.host_error.is_some()

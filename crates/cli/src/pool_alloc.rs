@@ -89,6 +89,55 @@ pub fn held_by_program() -> usize {
     in_use.max(held)
 }
 
+/// The size of a freed block from which its pages go back to the system while
+/// `return_freed_pages` is on.
+const RETURNED_BLOCK_BYTES: usize = 1024 * 1024;
+
+static RETURN_FREED: AtomicBool = AtomicBool::new(false);
+
+/// While on, a block of `RETURNED_BLOCK_BYTES` or more gives its pages back to the system as
+/// it is freed. The system allocator keeps a freed block's pages for the next request of its
+/// size, and until one comes they count as memory the process holds: a run that frees one
+/// form of a large value to make another turns this on around the free.
+pub fn return_freed_pages(on: bool) {
+    RETURN_FREED.store(on, Ordering::Relaxed);
+}
+
+/// Replaces the whole pages inside a block that is about to be freed with pages that hold
+/// nothing, so the old ones leave the process.
+///
+/// # Safety
+/// `block` is an allocation of `size` bytes that nothing reads again before it is freed.
+#[cfg(target_os = "macos")]
+unsafe fn return_pages(block: *mut u8, size: usize) {
+    // SAFETY: `sysconf` has no preconditions.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
+    if !page.is_power_of_two() {
+        return;
+    }
+    let start = (block as usize).saturating_add(page - 1) & !(page - 1);
+    let end = (block as usize).saturating_add(size) & !(page - 1);
+    if end > start {
+        // SAFETY: the pages from `start` to `end` lie inside the block. A fixed mapping over
+        // them keeps the addresses the allocator's and drops what they held. A failure
+        // leaves them as they were.
+        unsafe {
+            libc::mmap(
+                start as *mut libc::c_void,
+                end - start,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                -1,
+                0,
+            );
+        }
+    }
+}
+
+/// Elsewhere the system allocator gives a large block's pages back when it is freed.
+#[cfg(not(target_os = "macos"))]
+unsafe fn return_pages(_block: *mut u8, _size: usize) {}
+
 /// Gives the system back the pages of blocks the system allocator holds free. Blocks over
 /// `MAX_SMALL` are its own, and it keeps the pages of what was freed; `guion test` calls this
 /// between files, so that one file's peak is not still resident while the next one runs.
@@ -1028,6 +1077,10 @@ unsafe impl GlobalAlloc for PoolAllocator {
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if !is_small(&layout) {
             HELD_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+            if layout.size() >= RETURNED_BLOCK_BYTES && RETURN_FREED.load(Ordering::Relaxed) {
+                // SAFETY: the block is the caller's to free, `layout.size()` bytes long.
+                unsafe { return_pages(block, layout.size()) };
+            }
             return unsafe { System.dealloc(block, layout) };
         }
         let class = class_of(layout.size());

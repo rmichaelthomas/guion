@@ -333,6 +333,9 @@ pub(crate) struct NativeListArena {
     /// The bytes of the charge that the memory limit refused the machine code that then gave
     /// up, 0 when it refused none (see `Runtime::refused_growth_error`).
     pub(crate) refused_growth: usize,
+    /// The bytes of the second form of a value that the memory limit left no room for
+    /// (`handover_fits`), 0 when every one fitted.
+    pub(crate) handover_refused: std::cell::Cell<usize>,
     /// Where the rows of the lists of rows this call was handed came from: the argument and the
     /// place in it. Empty unless the function may hand such rows back (see `native_rows`).
     pub(crate) entry_rows: std::collections::HashMap<
@@ -882,6 +885,7 @@ impl NativeListArena {
             array_sole_operands: 0,
             decline_persists: false,
             refused_growth: 0,
+            handover_refused: std::cell::Cell::new(0),
             budget,
             profile,
             max_collection_items,
@@ -952,6 +956,7 @@ impl NativeListArena {
             host_error,
             decline_persists,
             refused_growth,
+            handover_refused,
             entry_lists_changed,
             entry_rows,
             rows_copied,
@@ -1029,6 +1034,7 @@ impl NativeListArena {
         *host_error = None;
         *decline_persists = false;
         *refused_growth = 0;
+        handover_refused.set(0);
         *entry_lists_changed = false;
         if !entry_rows.is_empty() {
             entry_rows.clear();
@@ -1206,6 +1212,54 @@ impl NativeListArena {
         }
         self.charged_bytes = self.charged_bytes.saturating_add(bytes);
         true
+    }
+
+    /// Whether the memory the process holds leaves room for `bytes` more inside the limit:
+    /// asked before a list is made a second time, in the interpreter's form beside machine
+    /// code's or the other way round. A list of less than `LIST_GROWTH_CHECK_BYTES` always
+    /// fits, and so does any where no probe of the memory held is registered.
+    pub(crate) fn second_form_fits(&self, bytes: usize) -> bool {
+        bytes < guion_vm_core::LIST_GROWTH_CHECK_BYTES || self.room_holds(bytes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn room_holds(&self, bytes: usize) -> bool {
+        if self.budget.is_null() {
+            return true;
+        }
+        // SAFETY: a non-null budget outlives the native invocation using this arena.
+        unsafe { (*self.budget).live_room() }.is_none_or(|room| bytes <= room)
+    }
+
+    /// `handover_fits` for a list of rows, whose rows are counted together.
+    pub(crate) fn rows_fit(&self, rows: &[i64]) -> bool {
+        let items = rows
+            .iter()
+            .map(|row| {
+                if self.constant_origin(*row).is_some() {
+                    0
+                } else if let Some(list) = self.int_list(*row) {
+                    list.len
+                } else if let Some(list) = self.float_list(*row) {
+                    list.len / 3
+                } else {
+                    self.handle_list(*row).map_or(0, |list| list.len)
+                }
+            })
+            .fold(rows.len(), usize::saturating_add);
+        self.handover_fits(items.saturating_mul(size_of::<Value>()))
+    }
+
+    /// `second_form_fits` for a value machine code hands to the interpreter. One that does
+    /// not fit is noted, and the call that needed it ends with the allocation limit's error
+    /// (`Runtime::refused_growth_error`): the interpreter could not hold the value either.
+    pub(crate) fn handover_fits(&self, bytes: usize) -> bool {
+        let fits = self.second_form_fits(bytes);
+        if !fits {
+            self.handover_refused.set(bytes.max(1));
+        }
+        fits
     }
 
     /// After the charge for doubling a full list of `capacity` items was refused: where the
@@ -3416,6 +3470,10 @@ impl NativeListArena {
         if items.len() > self.max_collection_items {
             return None;
         }
+        // A list the memory limit has no room to hold a second time stays the interpreter's.
+        if !self.second_form_fits(items.len().saturating_mul(size_of::<i64>())) {
+            return None;
+        }
         match item {
             Type::Float64 => {
                 // The slots the interpreter's list has, and whether it holds boxed values: the
@@ -3953,6 +4011,18 @@ impl NativeListArena {
         let Value::List(rows) = value else {
             return None;
         };
+        // As `store_native_list`, for the rows together.
+        let words = rows
+            .iter()
+            .map(|row| match row {
+                Value::List(items) => items.len(),
+                Value::Float64List(items) => items.len(),
+                _ => 0,
+            })
+            .fold(rows.len(), usize::saturating_add);
+        if !self.second_form_fits(words.saturating_mul(size_of::<i64>())) {
+            return None;
+        }
         let mut encoded = Vec::new();
         encoded
             .try_reserve_exact(rows.capacity().max(rows.len()))
@@ -3993,6 +4063,10 @@ impl NativeListArena {
             return None;
         };
         if items.len() > self.max_collection_items {
+            return None;
+        }
+        // As `store_native_list`: the list's handles and a word or more for each record.
+        if !self.second_form_fits(items.len().saturating_mul(2 * size_of::<i64>())) {
             return None;
         }
         let mut encoded = Vec::new();
@@ -4197,6 +4271,9 @@ impl NativeListArena {
         }
         let outer = self.handle_list(handle)?;
         let encoded = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
+        if !self.rows_fit(encoded) {
+            return None;
+        }
         let mut rows = Vec::with_capacity(encoded.len());
         for row_handle in encoded {
             rows.push(match row {
@@ -4297,6 +4374,9 @@ impl NativeListArena {
                     .map_or(encoded.len(), Vec::capacity)
                     .max(encoded.len())
             };
+            if !self.handover_fits(capacity.saturating_mul(size_of::<Value>())) {
+                return None;
+            }
             let mut values = Vec::with_capacity(capacity);
             for value in encoded {
                 values.push(self.materialize_native_value(*value)?);
@@ -4422,7 +4502,16 @@ impl NativeListArena {
                 } else {
                     self.float_storage.get(list.storage_id)?.capacity()
                 };
-                if self.boxed_float_lists.contains(&(handle as usize)) {
+                let boxed = self.boxed_float_lists.contains(&(handle as usize));
+                let each = if boxed {
+                    size_of::<Value>()
+                } else {
+                    size_of::<Float64>()
+                };
+                if !self.handover_fits(capacity.max(words.len()).saturating_mul(each)) {
+                    return None;
+                }
+                if boxed {
                     let mut values = Vec::with_capacity(capacity.max(words.len()));
                     for bits in words {
                         values.push(Value::Float64(Float64::new(f64::from_bits(*bits))?));
@@ -4444,6 +4533,10 @@ impl NativeListArena {
                 } else {
                     self.int_storage.get(list.storage_id)?.capacity()
                 };
+                if !self.handover_fits(capacity.max(words.len()).saturating_mul(size_of::<Value>()))
+                {
+                    return None;
+                }
                 let mut values = Vec::with_capacity(capacity.max(words.len()));
                 for word in words {
                     values.push(if *item == guion_model::Type::Bool {
@@ -4463,6 +4556,15 @@ impl NativeListArena {
                 } else {
                     self.handle_storage.get(list.storage_id)?.capacity()
                 };
+                // The list's own slots, and what each item takes beside its slot.
+                if !self.handover_fits(
+                    capacity
+                        .max(encoded.len())
+                        .saturating_mul(size_of::<Value>())
+                        .saturating_add(encoded.len().saturating_mul(self.item_form_bytes(item))),
+                ) {
+                    return None;
+                }
                 let mut values = Vec::with_capacity(capacity.max(encoded.len()));
                 for value in encoded {
                     values.push(self.materialize_native_value(*value)?);
@@ -4471,6 +4573,165 @@ impl NativeListArena {
             }
             _ => None,
         }
+    }
+
+    /// `list_result_value` for the list a call from the interpreter returned, which the arena
+    /// has no more use for. A large list is not held twice: a list of `Float64` hands over the
+    /// buffer it was built in, and any other is made from the end of its buffer, which is given
+    /// back to the system by halves as the interpreter's list fills (`hand_over_words`). One
+    /// that the memory limit has no room for is refused before anything is made
+    /// (`handover_fits`).
+    pub(crate) fn take_list_result(
+        &mut self,
+        handle: i64,
+        item: &guion_model::Type,
+    ) -> Option<Value> {
+        use guion_model::Type;
+        const CHECKED: usize = guion_vm_core::LIST_GROWTH_CHECK_BYTES;
+        if self.constant_origin(handle).is_some() {
+            return self.list_result_value(handle, item);
+        }
+        match item {
+            Type::Float64 if !self.boxed_float_lists.contains(&(handle as usize)) => {
+                let list = self.float_list(handle)?;
+                let (data, len, storage_id) = (list.data, list.len, list.storage_id);
+                if list.inline_storage
+                    || len.saturating_mul(size_of::<Float64>()) < CHECKED
+                    || !self.float_storage.get(storage_id).is_some_and(|storage| {
+                        storage.as_ptr().cast::<u64>() == data.cast_const()
+                            && len <= storage.capacity()
+                    })
+                {
+                    return self.list_result_value(handle, item);
+                }
+                // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                let words = unsafe { std::slice::from_raw_parts(data, len) };
+                if words.iter().any(|bits| !f64::from_bits(*bits).is_finite()) {
+                    return None;
+                }
+                let mut values = std::mem::take(self.float_storage.get_mut(storage_id)?);
+                // SAFETY: the buffer is the descriptor's, which holds `len` items machine code
+                // wrote, each a finite number's bits.
+                unsafe { values.set_len(len) };
+                // SAFETY: the handle was found to be a descriptor of this arena.
+                let list = unsafe { &mut *(handle as usize as *mut NativeFloatList) };
+                list.len = 0;
+                list.inline_storage = true;
+                list.storage_id = usize::MAX;
+                list.data = list.inline.as_mut_ptr().cast();
+                Some(Value::Float64List(Shared::new(values)))
+            }
+            Type::Int | Type::Bool => {
+                let list = self.int_list(handle)?;
+                let (data, len, storage_id) = (list.data, list.len, list.storage_id);
+                let held = match self.int_storage.get(storage_id) {
+                    Some(storage)
+                        if !list.inline_storage
+                            && len.saturating_mul(size_of::<Value>()) >= CHECKED
+                            && storage.as_ptr() == data.cast_const()
+                            && len <= storage.capacity() =>
+                    {
+                        storage.capacity()
+                    }
+                    _ => return self.list_result_value(handle, item),
+                };
+                let capacity = self.handover_capacity(held, len, 0)?;
+                let mut words = std::mem::take(self.int_storage.get_mut(storage_id)?);
+                // SAFETY: the buffer is the descriptor's, which holds `len` items machine code
+                // wrote.
+                unsafe { words.set_len(len) };
+                // SAFETY: the handle was found to be a descriptor of this arena.
+                let list = unsafe { &mut *(handle as usize as *mut NativeIntList) };
+                list.len = 0;
+                list.inline_storage = true;
+                list.storage_id = usize::MAX;
+                list.data = list.inline.as_mut_ptr();
+                let boolean = *item == Type::Bool;
+                let values = hand_over_words(words, capacity, |word| {
+                    Some(if boolean {
+                        Value::Bool(word != 0)
+                    } else {
+                        Value::Int(BigInt::from_i64(word))
+                    })
+                })?;
+                Some(Value::List(Shared::new(values)))
+            }
+            Type::Text | Type::Record(_) => {
+                let list = self.handle_list(handle)?;
+                let (data, len, storage_id) = (list.data, list.len, list.storage_id);
+                let held = match self.handle_storage.get(storage_id) {
+                    Some(storage)
+                        if !list.inline_storage
+                            && len.saturating_mul(size_of::<Value>()) >= CHECKED
+                            && storage.as_ptr() == data.cast_const()
+                            && len <= storage.capacity() =>
+                    {
+                        storage.capacity()
+                    }
+                    _ => return self.list_result_value(handle, item),
+                };
+                let capacity = self.handover_capacity(held, len, self.item_form_bytes(item))?;
+                let mut words = std::mem::take(self.handle_storage.get_mut(storage_id)?);
+                // SAFETY: as for a list of `Int`.
+                unsafe { words.set_len(len) };
+                // SAFETY: the handle was found to be a descriptor of this arena.
+                let list = unsafe { &mut *(handle as usize as *mut NativeHandleList) };
+                list.len = 0;
+                list.inline_storage = true;
+                list.storage_id = usize::MAX;
+                list.data = list.inline.as_mut_ptr();
+                let values =
+                    hand_over_words(words, capacity, |word| self.materialize_native_value(word))?;
+                Some(Value::List(Shared::new(values)))
+            }
+            _ => self.list_result_value(handle, item),
+        }
+    }
+
+    /// The slots the interpreter's list is given when the buffer of `held` slots that holds
+    /// its `len` items is handed over: as many as the buffer has, or `len` where the memory
+    /// limit has no room for the spare ones, or `None` where it has no room for the list
+    /// (`handover_fits`). `each` is what an item takes beyond its slot.
+    fn handover_capacity(&self, held: usize, len: usize, each: usize) -> Option<usize> {
+        // What the interpreter's list takes beyond what the buffer gives back.
+        let more = |capacity: usize| {
+            capacity
+                .saturating_mul(size_of::<Value>())
+                .saturating_add(len.saturating_mul(each))
+                .saturating_sub(held.saturating_mul(size_of::<i64>()))
+        };
+        if self.second_form_fits(more(held)) {
+            Some(held)
+        } else if self.handover_fits(more(len)) {
+            Some(len)
+        } else {
+            None
+        }
+    }
+
+    /// What an item of a list takes in the interpreter beyond its slot in the list: a record's
+    /// name and fields. An estimate, for `handover_fits`.
+    fn item_form_bytes(&self, item: &guion_model::Type) -> usize {
+        let guion_model::Type::Record(name) = item else {
+            return 0;
+        };
+        self.runtime_context
+            .as_ref()
+            .and_then(|context| {
+                context
+                    .artifact
+                    .records
+                    .iter()
+                    .find(|record| record.name == *name)
+            })
+            .map_or(0, |record| {
+                record
+                    .fields
+                    .len()
+                    .saturating_mul(size_of::<Value>())
+                    .saturating_add(2 * size_of::<String>())
+                    .saturating_add(name.len())
+            })
     }
 
     pub(crate) fn decode_continuation_value(&self, raw: i64, tag: i64) -> Option<Value> {
@@ -4549,6 +4810,9 @@ impl NativeListArena {
         }
         if let Some(list) = self.int_list(handle) {
             let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+            if !self.handover_fits(items.len().saturating_mul(size_of::<Value>())) {
+                return None;
+            }
             let values = items
                 .iter()
                 .map(|item| Value::Int(BigInt::from_i64(*item)))
@@ -4557,6 +4821,9 @@ impl NativeListArena {
         }
         if let Some(list) = self.float_list(handle) {
             let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+            if !self.handover_fits(items.len().saturating_mul(size_of::<Float64>())) {
+                return None;
+            }
             let values = items
                 .iter()
                 .map(|bits| Float64::new(f64::from_bits(*bits)))
@@ -7639,4 +7906,97 @@ fn int_word_digits(value: i64, buffer: &mut [u8; 20]) -> &str {
     }
     // SAFETY: only ASCII digits and a sign were written.
     unsafe { std::str::from_utf8_unchecked(&buffer[start..]) }
+}
+
+/// The interpreter's list of `capacity` slots for the items machine code held as `words`, each
+/// made by `make`, in the buffer the words are in: the buffer is given room for the list's
+/// slots, which the system does without a second copy of a large one, and the items are made
+/// from the last to the first, each over words already read. `None` when an item cannot be
+/// made or the buffer cannot be given the room.
+fn hand_over_words(
+    mut words: Vec<i64>,
+    capacity: usize,
+    mut make: impl FnMut(i64) -> Option<Value>,
+) -> Option<Vec<Value>> {
+    const WORDS: usize = size_of::<Value>() / size_of::<i64>();
+    const {
+        assert!(size_of::<Value>() == WORDS * size_of::<i64>());
+        assert!(align_of::<Value>() == align_of::<i64>());
+    }
+    let len = words.len();
+    let capacity = capacity.max(len);
+    let wanted = capacity.checked_mul(WORDS)?;
+    words.shrink_to(wanted);
+    words.try_reserve_exact(wanted.saturating_sub(len)).ok()?;
+    if words.capacity() != wanted {
+        // Not the buffer of a list of `capacity` values: the list is made beside it.
+        let mut values = Vec::new();
+        values.try_reserve_exact(capacity).ok()?;
+        for word in words {
+            values.push(make(word)?);
+        }
+        return Some(values);
+    }
+    let mut words = std::mem::ManuallyDrop::new(words);
+    let source = words.as_mut_ptr();
+    let target = source.cast::<Value>();
+    for at in (0..len).rev() {
+        // SAFETY: `at` is below the length, and no value has been written over word `at`:
+        // value `v` covers the words from `WORDS * v`, which is above `at` for every `v`
+        // above `at`.
+        let word = unsafe { source.add(at).read() };
+        let Some(value) = make(word) else {
+            // SAFETY: the values above `at` were written and nothing else holds them; the
+            // buffer is the vector's, which is put back together to be freed.
+            unsafe {
+                for made in at + 1..len {
+                    target.add(made).drop_in_place();
+                }
+                drop(Vec::from_raw_parts(source, 0, wanted));
+            }
+            return None;
+        };
+        // SAFETY: the buffer has room for `capacity` values, and word `at` has been read.
+        unsafe { target.add(at).write(value) };
+    }
+    // SAFETY: the buffer holds `len` values, and was allocated with the size and alignment
+    // of `capacity` of them (`wanted` words of the same alignment).
+    Some(unsafe { Vec::from_raw_parts(target, len, capacity) })
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_handed_over_in_the_buffer_it_was_built_in() {
+        for (len, spare, capacity) in [(0, 0, 0), (1, 0, 1), (5, 3, 8), (5, 30, 5), (300, 212, 512)]
+        {
+            let mut words: Vec<i64> = Vec::with_capacity(len + spare);
+            words.extend((0..len as i64).map(|word| word * 3 - 7));
+            let values = hand_over_words(words, capacity, |word| {
+                Some(Value::Text(SharedText::from(format!("item {word}"))))
+            })
+            .expect("every item is made");
+            assert!(values.capacity() >= capacity.max(len));
+            assert_eq!(values.len(), len);
+            for (at, value) in values.iter().enumerate() {
+                assert_eq!(
+                    *value,
+                    Value::Text(SharedText::from(format!("item {}", at as i64 * 3 - 7)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_made_leaves_nothing_behind() {
+        for failing in [0_i64, 4, 9] {
+            let words: Vec<i64> = (0..10).collect();
+            let made = hand_over_words(words, 16, |word| {
+                (word != failing).then(|| Value::Text(SharedText::from(format!("item {word}"))))
+            });
+            assert!(made.is_none());
+        }
+    }
 }

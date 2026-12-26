@@ -6211,6 +6211,30 @@ pub fn release_thread_memory() {
     }
 }
 
+static FREED_PAGE_RETURN: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Registers what makes large blocks give their pages back to the system as they are freed
+/// (on) and stops it (off), for an allocator under which a freed block's pages stay with the
+/// process until a request of its size comes. Only the first registration counts.
+pub fn set_freed_page_return(switch: fn(bool)) {
+    let _ = FREED_PAGE_RETURN.set(switch);
+}
+
+/// Runs `free` with large blocks giving their pages back to the system as they are freed,
+/// where that is registered: for a megabyte or more of one form of a value that the run is
+/// about to make again in another.
+pub fn returning_freed_pages<R>(free: impl FnOnce() -> R) -> R {
+    match FREED_PAGE_RETURN.get() {
+        Some(switch) => {
+            switch(true);
+            let freed = free();
+            switch(false);
+            freed
+        }
+        None => free(),
+    }
+}
+
 /// The memory the process holds, when a probe is registered.
 pub fn live_memory() -> Option<usize> {
     LIVE_MEMORY_PROBE.get().map(|probe| probe())
