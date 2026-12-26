@@ -28,6 +28,9 @@ __pycache__/
 # Local pre-release and historical package archives; keep Git source history lean.
 /artifacts/local/
 
+# Each speed baseline writes a dated report; add one with `git add -f` to keep it as evidence.
+/evaluation/completion/results/source-loop/2*.json
+
 # Whole-host spindumps capture every running process; keep them local.
 /evaluation/completion/results/runtime-efficiency/*-spindump.txt
 

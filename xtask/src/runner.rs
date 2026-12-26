@@ -1265,9 +1265,13 @@ pub fn run(root: &Path, args: &[String]) -> i32 {
             return 2;
         }
     };
-    if let Err(error) = write_report(root, &invocation.report_name, &report) {
-        eprintln!("{error}");
-        return 2;
+    // The schema check only checks: its report names the current commit, so writing it would
+    // leave a tracked file modified after every run.
+    if invocation.report_name != "closeout-schema" {
+        if let Err(error) = write_report(root, &invocation.report_name, &report) {
+            eprintln!("{error}");
+            return 2;
+        }
     }
     if let Err(error) = print_json(&report) {
         eprintln!("{error}");

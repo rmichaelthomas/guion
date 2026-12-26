@@ -25,7 +25,8 @@ source and tool identity, then reuses that binary while running the
 correctness-checked suite, launch measurement, compute source/artifact/Python
 lanes, and the file/SQLite agent examples. Each run writes a new report under
 `evaluation/completion/results/source-loop/`; existing and frozen reports are
-never replaced. Reports include their source and binary identities, exact
+never replaced. Git ignores new dated reports; to keep one as evidence, add it
+with `git add -f`. Reports include their source and binary identities, exact
 commands, tool and target versions, cache state, samples, medians, p95, and
 generated scratch size.
 
