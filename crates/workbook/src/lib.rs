@@ -2,7 +2,7 @@
 //! `.xlsx`, `.xlsm` and `.ods` and written to `.xlsx` and `.ods`.
 //!
 //! A formula is text in and text out: nothing here works one out. The zip formats are read through
-//! [`Parts`](crate::Parts), and written as a list of parts the caller packs.
+//! [`Parts`](guion_office::Parts), and written as a list of parts the caller packs.
 
 pub mod dates;
 mod formula;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use guion_sort::ColdSort as _;
 
-use crate::Parts;
+use guion_office::Parts;
 use table::Names;
 
 pub use formula::shift_formula;
@@ -72,8 +72,8 @@ impl Error {
 }
 
 /// What the zip reader and the XML reader report, under this module's codes.
-impl From<crate::Error> for Error {
-    fn from(error: crate::Error) -> Error {
+impl From<guion_office::Error> for Error {
+    fn from(error: guion_office::Error) -> Error {
         let code = match error.code {
             "E_DOCUMENT_LIMIT" => "E_WORKBOOK_LIMIT",
             "E_DOCUMENT_ENCRYPTED" => "E_WORKBOOK_ENCRYPTED",

@@ -12,8 +12,8 @@ use super::{
     finish_sheet, Border, Budget, Cell, CellValue, Error, Name, Range, Sheet, Style, StyleSet,
     Workbook, MAX_COLUMNS, MAX_ROWS,
 };
-use crate::xml::{parse, Node};
-use crate::Parts;
+use guion_office::xml::{parse, Node};
+use guion_office::Parts;
 use guion_sort::ColdSort as _;
 
 /// A run of styled blank cells longer than this is the padding programs write, and is dropped.

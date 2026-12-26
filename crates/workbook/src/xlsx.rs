@@ -11,8 +11,8 @@ use super::{
     finish_sheet, parse_cell, parse_range, shift_formula, Border, Budget, Cell, CellValue, Error,
     Name, Sheet, Style, StyleSet, Workbook, MAX_COLUMNS, MAX_ROWS,
 };
-use crate::xml::{parse, Node};
-use crate::Parts;
+use guion_office::xml::{parse, Node};
+use guion_office::Parts;
 
 /// The pieces of a part, one at a time.
 pub(super) struct Events {
@@ -153,7 +153,7 @@ fn relationships(
         }
         let kind = rel.attr("Type").unwrap_or("");
         let kind = kind.rsplit('/').next().unwrap_or(kind).to_owned();
-        out.insert(id, (kind, crate::resolve(part, target)));
+        out.insert(id, (kind, guion_office::resolve(part, target)));
     }
     Ok(out)
 }

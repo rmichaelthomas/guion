@@ -8,8 +8,9 @@ use super::{failure, int, list, map, record, success, text, too_large, Operands}
 use crate::zip::{Kind, Method, Writer};
 use crate::{Budget, VmLimits};
 use guion_model::{Float64, RuntimeError, Value};
-use guion_office::workbook::{
-    self, Border, Cell, CellValue, Error, Limits, Name, Range, Sheet, Style, StyleSet, Workbook,
+use guion_workbook::{
+    self as workbook, Border, Cell, CellValue, Error, Limits, Name, Range, Sheet, Style, StyleSet,
+    Workbook,
 };
 
 /// Every entry's time: 1980-01-01, the first a zip file can hold, so a workbook's bytes do not

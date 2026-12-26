@@ -11,8 +11,8 @@ mod odf;
 mod pptx;
 pub mod rtf;
 mod theme;
-pub mod workbook;
-mod xml;
+#[doc(hidden)]
+pub mod xml;
 
 use std::collections::HashSet;
 
@@ -428,8 +428,9 @@ pub(crate) fn symbol(c: char) -> char {
     }
 }
 
-/// The names a part's relationships may not climb out of.
-pub(crate) fn resolve(base: &str, target: &str) -> String {
+/// The part a relationship of the part `base` names; a name may not climb out of the package.
+#[doc(hidden)]
+pub fn resolve(base: &str, target: &str) -> String {
     let mut parts: Vec<&str> = if target.starts_with('/') {
         Vec::new()
     } else {

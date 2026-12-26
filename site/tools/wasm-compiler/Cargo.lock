@@ -735,10 +735,20 @@ dependencies = [
  "guion-toml",
  "guion-tz",
  "guion-unicode",
+ "guion-workbook",
  "guion-xml",
  "guion-zstd",
  "hmac",
  "sha2",
+]
+
+[[package]]
+name = "guion-workbook"
+version = "0.16.0"
+dependencies = [
+ "guion-office",
+ "guion-sort",
+ "guion-xml",
 ]
 
 [[package]]
