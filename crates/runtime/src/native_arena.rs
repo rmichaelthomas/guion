@@ -274,6 +274,41 @@ pub(crate) struct StagedList {
     after: StagedMarks,
 }
 
+/// Whether running an instruction a second time can be told from running it once: it changes
+/// or consumes something outside the program, or reads something that moves on between two
+/// reads (the next line of an open file, the time, random bytes, a task's result). Kinds of
+/// operation that hold handles or reach outside are counted whole.
+fn seen_twice(op: &guion_model::Op) -> bool {
+    use guion_model::Op;
+    guion_model::is_outside_effect(op)
+        || matches!(
+            op,
+            Op::FileOpenLines
+                | Op::FileNextLine
+                | Op::FileClose
+                | Op::CsvOpen
+                | Op::CsvNext
+                | Op::UnixTimeMs
+                | Op::TimeTodayLocal
+                | Op::TimeResolveLocal
+                | Op::Sleep
+                | Op::RandomBytes
+                | Op::RandomSeed
+                | Op::Crypto(_)
+                | Op::Fs(_)
+                | Op::FsWalk
+                | Op::Process(_)
+                | Op::Frames(_)
+                | Op::Parquet(_)
+                | Op::Document(_)
+                | Op::Archive(_)
+                | Op::TogetherExit
+                | Op::FirstReady(_)
+                | Op::FirstValue(_)
+                | Op::LogDefaultLevel
+        )
+}
+
 pub(crate) struct NativeListArena {
     pub(crate) float_lists: AddressedBoxes<NativeFloatList>,
     /// Arrays held by native code; an array's handle is the address of its descriptor.
@@ -331,11 +366,17 @@ pub(crate) struct NativeListArena {
     /// `native_higher_order`), so the instance can keep the function out of machine code.
     pub(crate) decline_persists: bool,
     /// The bytes of the charge that the memory limit refused the machine code that then gave
-    /// up, 0 when it refused none (see `Runtime::refused_growth_error`).
+    /// up, 0 when it refused none (see `Runtime::forget_refusals`).
     pub(crate) refused_growth: usize,
     /// The bytes of the second form of a value that the memory limit left no room for
     /// (`handover_fits`), 0 when every one fitted.
     pub(crate) handover_refused: std::cell::Cell<usize>,
+    /// The function the interpreter entered machine code at, `usize::MAX` where the call is
+    /// not one the interpreter runs again when it is given up (`handover_fits`).
+    pub(crate) rerun_entry: std::cell::Cell<usize>,
+    /// Whether the interpreter may run `rerun_entry` again from its start: 0 not yet asked,
+    /// 1 it may, 2 the function can reach an outside effect.
+    rerun_known: std::cell::Cell<u8>,
     /// Where the rows of the lists of rows this call was handed came from: the argument and the
     /// place in it. Empty unless the function may hand such rows back (see `native_rows`).
     pub(crate) entry_rows: std::collections::HashMap<
@@ -886,6 +927,8 @@ impl NativeListArena {
             decline_persists: false,
             refused_growth: 0,
             handover_refused: std::cell::Cell::new(0),
+            rerun_entry: std::cell::Cell::new(usize::MAX),
+            rerun_known: std::cell::Cell::new(0),
             budget,
             profile,
             max_collection_items,
@@ -957,6 +1000,8 @@ impl NativeListArena {
             decline_persists,
             refused_growth,
             handover_refused,
+            rerun_entry,
+            rerun_known,
             entry_lists_changed,
             entry_rows,
             rows_copied,
@@ -1035,6 +1080,8 @@ impl NativeListArena {
         *decline_persists = false;
         *refused_growth = 0;
         handover_refused.set(0);
+        rerun_entry.set(usize::MAX);
+        rerun_known.set(0);
         *entry_lists_changed = false;
         if !entry_rows.is_empty() {
             entry_rows.clear();
@@ -1252,14 +1299,50 @@ impl NativeListArena {
     }
 
     /// `second_form_fits` for a value machine code hands to the interpreter. One that does
-    /// not fit is noted, and the call that needed it ends with the allocation limit's error
-    /// (`Runtime::refused_growth_error`): the interpreter could not hold the value either.
+    /// not fit is noted and not made: machine code gives the call up, what it held is freed,
+    /// and the interpreter runs the call again from its start, holding the value once. That
+    /// is done only where running the call twice shows nothing (`may_run_again`); anywhere
+    /// else the value is made beside machine code's.
     pub(crate) fn handover_fits(&self, bytes: usize) -> bool {
-        let fits = self.second_form_fits(bytes);
+        let fits = self.second_form_fits(bytes) || !self.may_run_again();
         if !fits {
             self.handover_refused.set(bytes.max(1));
         }
         fits
+    }
+
+    /// Names the function the interpreter enters machine code at, and gives back the one
+    /// named before, which the caller names again when the call is over.
+    pub(crate) fn enter_rerun_entry(&self, function: usize) -> (usize, u8) {
+        (
+            self.rerun_entry.replace(function),
+            self.rerun_known.replace(0),
+        )
+    }
+
+    pub(crate) fn leave_rerun_entry(&self, (function, known): (usize, u8)) {
+        self.rerun_entry.set(function);
+        self.rerun_known.set(known);
+    }
+
+    /// Whether the interpreter may run the call machine code is in again from its start: it
+    /// was entered from the interpreter, and nothing it can reach would be seen to happen
+    /// twice (`seen_twice`; output already written is not written again).
+    #[cold]
+    #[inline(never)]
+    fn may_run_again(&self) -> bool {
+        match self.rerun_known.get() {
+            1 => return true,
+            2 => return false,
+            _ => {}
+        }
+        let entry = self.rerun_entry.get();
+        let may = entry != usize::MAX
+            && self.runtime_context.as_ref().is_some_and(|context| {
+                !guion_model::reaches_instruction(&context.artifact, &[entry], seen_twice)
+            });
+        self.rerun_known.set(if may { 1 } else { 2 });
+        may
     }
 
     /// After the charge for doubling a full list of `capacity` items was refused: where the
