@@ -132,15 +132,15 @@ fn data_style(name: &str, format: &str) -> Result<String, Error> {
                     "number:number"
                 };
                 body.s("<")
-                    .v(&element)
-                    .attr("number:decimal-places", &places)
-                    .attr("number:min-decimal-places", &decimals.matches('0').count())
-                    .attr("number:min-integer-digits", &least);
+                    .v(element)
+                    .attr("number:decimal-places", places)
+                    .attr("number:min-decimal-places", decimals.matches('0').count())
+                    .attr("number:min-integer-digits", least);
                 if whole.contains(',') {
                     body.push_str(" number:grouping=\"true\"");
                 }
                 if let Some(exponent) = exponent {
-                    body.attr("number:min-exponent-digits", &exponent);
+                    body.attr("number:min-exponent-digits", exponent);
                 }
                 body.push_str("/>");
                 numbered = true;
@@ -170,26 +170,20 @@ fn data_style(name: &str, format: &str) -> Result<String, Error> {
             continue;
         }
         let element = match lower {
-            'y' => Some(String::new().s("<number:year").v(&long(3)).s("/>").take()),
+            'y' => Some(String::new().s("<number:year").v(long(3)).s("/>").take()),
             'd' if run >= 3 => Some(
                 String::new()
                     .s("<number:day-of-week")
-                    .v(&long(4))
+                    .v(long(4))
                     .s("/>")
                     .take(),
             ),
-            'd' => Some(String::new().s("<number:day").v(&long(2)).s("/>").take()),
+            'd' => Some(String::new().s("<number:day").v(long(2)).s("/>").take()),
             'h' => {
                 after_hour = true;
-                Some(String::new().s("<number:hours").v(&long(2)).s("/>").take())
+                Some(String::new().s("<number:hours").v(long(2)).s("/>").take())
             }
-            's' => Some(
-                String::new()
-                    .s("<number:seconds")
-                    .v(&long(2))
-                    .s("/>")
-                    .take(),
-            ),
+            's' => Some(String::new().s("<number:seconds").v(long(2)).s("/>").take()),
             'm' => {
                 let before_second = chars[at + run..]
                     .iter()
@@ -197,23 +191,17 @@ fn data_style(name: &str, format: &str) -> Result<String, Error> {
                     .is_some_and(|n| n.eq_ignore_ascii_case(&'s'));
                 if run < 3 && (after_hour || before_second) {
                     after_hour = false;
-                    Some(
-                        String::new()
-                            .s("<number:minutes")
-                            .v(&long(2))
-                            .s("/>")
-                            .take(),
-                    )
+                    Some(String::new().s("<number:minutes").v(long(2)).s("/>").take())
                 } else if run >= 3 {
                     Some(
                         String::new()
                             .s("<number:month number:textual=\"true\"")
-                            .v(&long(4))
+                            .v(long(4))
                             .s("/>")
                             .take(),
                     )
                 } else {
-                    Some(String::new().s("<number:month").v(&long(2)).s("/>").take())
+                    Some(String::new().s("<number:month").v(long(2)).s("/>").take())
                 }
             }
             _ => None,
@@ -229,7 +217,7 @@ fn data_style(name: &str, format: &str) -> Result<String, Error> {
                     if places > 0 {
                         body.pop();
                         body.pop();
-                        body.attr("number:decimal-places", &places).s("/>");
+                        body.attr("number:decimal-places", places).s("/>");
                         at += places + 1;
                     }
                 }
@@ -250,12 +238,12 @@ fn data_style(name: &str, format: &str) -> Result<String, Error> {
     };
     Ok(String::new()
         .s("<")
-        .v(&element)
-        .attr("style:name", &name)
+        .v(element)
+        .attr("style:name", name)
         .s(">")
         .v(&body)
         .s("</")
-        .v(&element)
+        .v(element)
         .s(">")
         .take())
 }
@@ -284,11 +272,11 @@ fn border_value(border: &Border) -> String {
 fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, Error> {
     let mut out = String::new()
         .s("<style:style")
-        .attr("style:name", &name)
+        .attr("style:name", name)
         .s(" style:family=\"table-cell\" style:parent-style-name=\"Default\"")
         .take();
     if let Some(data) = data {
-        out.attr("style:data-style-name", &data);
+        out.attr("style:data-style-name", data);
     }
     out.push('>');
     let mut cell = String::new();
@@ -309,14 +297,14 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
     {
         if !border.line.is_empty() {
             cell.s(" fo:border-")
-                .v(&side)
+                .v(side)
                 .s("=\"")
-                .v(&border_value(border))
+                .v(border_value(border))
                 .s("\"");
             if border.line == "double" {
                 // The inner line, the gap and the outer line, which a double line needs.
                 cell.s(" style:border-line-width-")
-                    .v(&side)
+                    .v(side)
                     .s("=\"0.0071in 0.0102in 0.0071in\"");
             }
         }
@@ -336,7 +324,7 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
     }
     if let Some(align) = align {
         out.s("<style:paragraph-properties")
-            .attr("fo:text-align", &align)
+            .attr("fo:text-align", align)
             .s("/>");
     }
     let mut text = String::new();
@@ -359,11 +347,11 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
     if style.font_size > 0.0 {
         let size = style.font_size;
         text.s(" fo:font-size=\"")
-            .v(&size)
+            .v(size)
             .s("pt\" style:font-size-asian=\"")
-            .v(&size)
+            .v(size)
             .s("pt\" style:font-size-complex=\"")
-            .v(&size)
+            .v(size)
             .s("pt\"");
     }
     if !style.font_color.is_empty() {
@@ -397,7 +385,7 @@ fn paragraphs(out: &mut String, text: &str) -> Result<(), Error> {
                     out.push(' ');
                 }
                 if count > keep {
-                    out.s("<text:s").attr("text:c", &count - keep).s("/>");
+                    out.s("<text:s").attr("text:c", count - keep).s("/>");
                 }
             } else if c == '\t' {
                 out.push_str(&xml(&plain)?);
@@ -462,15 +450,15 @@ impl Writing<'_> {
         } else {
             "table:table-cell"
         };
-        out.s("<").v(&element);
+        out.s("<").v(element);
         if let Some(range) = span {
             out.attr(
                 "table:number-columns-spanned",
-                &range.last_column - range.first_column + 1,
+                range.last_column - range.first_column + 1,
             )
             .attr(
                 "table:number-rows-spanned",
-                &range.last_row - range.first_row + 1,
+                range.last_row - range.first_row + 1,
             );
         }
         let Some(cell) = cell else {
@@ -479,7 +467,7 @@ impl Writing<'_> {
         };
         let style = self.style_of(cell)?;
         if style != 0 {
-            out.s(" table:style-name=\"ce").v(&style).s("\"");
+            out.s(" table:style-name=\"ce").v(style).s("\"");
         }
         if !cell.formula.is_empty() {
             out.attr("table:formula", &xml(&to_open_formula(&cell.formula))?);
@@ -489,12 +477,12 @@ impl Writing<'_> {
             CellValue::Empty => {}
             CellValue::Number(n) => {
                 out.s(" office:value-type=\"float\"")
-                    .attr("office:value", &n);
+                    .attr("office:value", n);
                 shown = Some(n.to_string());
             }
             CellValue::Bool(b) => {
                 out.s(" office:value-type=\"boolean\"")
-                    .attr("office:boolean-value", &b)
+                    .attr("office:boolean-value", b)
                     .s(" calcext:value-type=\"boolean\"");
                 shown = Some(if *b { "TRUE" } else { "FALSE" }.to_owned());
             }
@@ -531,7 +519,7 @@ impl Writing<'_> {
             Some(text) => {
                 out.push('>');
                 paragraphs(out, &text)?;
-                out.s("</").v(&element).s(">");
+                out.s("</").v(element).s(">");
             }
             None => out.push_str("/>"),
         }
@@ -576,7 +564,7 @@ impl Writing<'_> {
         for (column, cell, span, covered) in columns {
             if column > next {
                 out.s("<table:table-cell")
-                    .attr("table:number-columns-repeated", &column - next)
+                    .attr("table:number-columns-repeated", column - next)
                     .s("/>");
             }
             self.cell(out, cell, span, covered)?;
@@ -597,17 +585,17 @@ impl Writing<'_> {
         let hidden = !matches!(sheet.visibility.as_str(), "" | "visible");
         out.s("<table:table")
             .attr("table:name", &xml(&sheet.name)?)
-            .attr("table:style-name", &if hidden { "taH" } else { "ta" })
+            .attr("table:style-name", if hidden { "taH" } else { "ta" })
             .s(">");
         let mut next = 0;
         for (column, width) in by_number(sheet.column_widths.clone()) {
             if column > next {
                 out.s("<table:table-column")
-                    .attr("table:number-columns-repeated", &column - next)
+                    .attr("table:number-columns-repeated", column - next)
                     .s("/>");
             }
             out.s("<table:table-column")
-                .attr("table:style-name", &automatic.column(width))
+                .attr("table:style-name", automatic.column(width))
                 .s("/>");
             next = column + 1;
         }
@@ -644,12 +632,12 @@ impl Writing<'_> {
         for (row, start, end) in rows_to_write(&cells, others) {
             if row > next {
                 out.s("<table:table-row")
-                    .attr("table:number-rows-repeated", &row - next)
+                    .attr("table:number-rows-repeated", row - next)
                     .s("><table:table-cell/></table:table-row>");
             }
             out.push_str("<table:table-row");
             if let Some(height) = numbered(&heights, row) {
-                out.attr("table:style-name", &automatic.row(height));
+                out.attr("table:style-name", automatic.row(height));
             }
             out.push('>');
             while taken < merged.len() && merged[taken].first_row <= row {
@@ -680,12 +668,12 @@ struct Automatic {
 impl Automatic {
     fn column(&mut self, width: f64) -> String {
         let at = self.columns.place(&width.to_bits().to_string(), |at| {
-            let name = String::new().s("co").v(&at).take();
+            let name = String::new().s("co").v(at).take();
             self.text
                 .s("<style:style")
                 .attr("style:name", &name)
                 .s(" style:family=\"table-column\"><style:table-column-properties style:column-width=\"")
-                .v(&characters_to_inches(width))
+                .v(characters_to_inches(width))
                 .s("in\"/></style:style>");
             name
         });
@@ -694,12 +682,12 @@ impl Automatic {
 
     fn row(&mut self, height: f64) -> String {
         let at = self.rows.place(&height.to_bits().to_string(), |at| {
-            let name = String::new().s("ro").v(&at).take();
+            let name = String::new().s("ro").v(at).take();
             self.text
                 .s("<style:style")
                 .attr("style:name", &name)
                 .s(" style:family=\"table-row\"><style:table-row-properties style:row-height=\"")
-                .v(&height)
+                .v(height)
                 .s("pt\" style:use-optimal-row-height=\"false\"/></style:style>");
             name
         });
@@ -732,17 +720,17 @@ fn named(out: &mut String, name: &str, refers_to: &str, base: &str) -> Result<()
 
 fn settings(workbook: &Workbook) -> Result<String, Error> {
     let active = &workbook.sheets[active_sheet(workbook)].name;
-    let mut out = String::new().v(&HEAD).s("<office:document-settings").v(&SPACES).s("><office:settings><config:config-item-set config:name=\"ooo:view-settings\"><config:config-item-map-indexed config:name=\"Views\"><config:config-item-map-entry><config:config-item config:name=\"ViewId\" config:type=\"string\">view1</config:config-item><config:config-item-map-named config:name=\"Tables\">").take();
+    let mut out = String::new().v(HEAD).s("<office:document-settings").v(SPACES).s("><office:settings><config:config-item-set config:name=\"ooo:view-settings\"><config:config-item-map-indexed config:name=\"Views\"><config:config-item-map-entry><config:config-item config:name=\"ViewId\" config:type=\"string\">view1</config:config-item><config:config-item-map-named config:name=\"Tables\">").take();
     for sheet in &workbook.sheets {
         out.s("<config:config-item-map-entry")
             .attr("config:name", &xml(&sheet.name)?)
             .s(">");
         let mut item = |name: &str, kind: &str, value: u32| {
             out.s("<config:config-item")
-                .attr("config:name", &name)
-                .attr("config:type", &kind)
+                .attr("config:name", name)
+                .attr("config:type", kind)
                 .s(">")
-                .v(&value)
+                .v(value)
                 .s("</config:config-item>");
         };
         let (rows, columns) = (sheet.frozen_rows, sheet.frozen_columns);
@@ -775,9 +763,9 @@ fn settings(workbook: &Workbook) -> Result<String, Error> {
 
 fn meta(workbook: &Workbook) -> Result<String, Error> {
     let mut out = String::new()
-        .v(&HEAD)
+        .v(HEAD)
         .s("<office:document-meta")
-        .v(&SPACES)
+        .v(SPACES)
         .s("><office:meta><meta:generator>Guion</meta:generator>")
         .take();
     for (element, value) in properties(workbook)? {
@@ -790,11 +778,11 @@ fn meta(workbook: &Workbook) -> Result<String, Error> {
             other => other,
         };
         out.s("<")
-            .v(&element)
+            .v(element)
             .s(">")
             .v(&value)
             .s("</")
-            .v(&element)
+            .v(element)
             .s(">");
     }
     out.push_str("</office:meta></office:document-meta>");
@@ -829,7 +817,7 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
             debug_assert!(range.last_row < MAX_ROWS && range.last_column < MAX_COLUMNS);
             filters
                 .s("<table:database-range table:name=\"__Anonymous_Sheet_DB__")
-                .v(&at)
+                .v(at)
                 .s("\"")
                 .attr(
                     "table:target-range-address",
@@ -897,9 +885,9 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     declared.push_str("</office:font-face-decls>");
 
     let mut content = String::new()
-        .v(&HEAD)
+        .v(HEAD)
         .s("<office:document-content")
-        .v(&SPACES)
+        .v(SPACES)
         .s(">")
         .v(&declared)
         .s("<office:automatic-styles>")
@@ -937,13 +925,13 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     }
     content.push_str("</office:spreadsheet></office:body></office:document-content>");
 
-    let fonts = String::new().v(&HEAD).s("<office:document-styles").v(&SPACES).s(">").v(&declared).s("<office:styles><style:style style:name=\"Default\" style:family=\"table-cell\"><style:text-properties style:font-name=\"Calibri\" fo:font-size=\"11pt\"/></style:style></office:styles></office:document-styles>").take();
+    let fonts = String::new().v(HEAD).s("<office:document-styles").v(SPACES).s(">").v(&declared).s("<office:styles><style:style style:name=\"Default\" style:family=\"table-cell\"><style:text-properties style:font-name=\"Calibri\" fo:font-size=\"11pt\"/></style:style></office:styles></office:document-styles>").take();
     let mime = "application/vnd.oasis.opendocument.spreadsheet";
-    let mut manifest = String::new().v(&HEAD).s("<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\"").attr("manifest:media-type", &mime).s("/>").take();
+    let mut manifest = String::new().v(HEAD).s("<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\"").attr("manifest:media-type", mime).s("/>").take();
     for part in ["content.xml", "styles.xml", "meta.xml", "settings.xml"] {
         manifest
             .s("<manifest:file-entry")
-            .attr("manifest:full-path", &part)
+            .attr("manifest:full-path", part)
             .s(" manifest:media-type=\"text/xml\"/>");
     }
     manifest.push_str("</manifest:manifest>");

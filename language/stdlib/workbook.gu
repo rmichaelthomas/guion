@@ -10,7 +10,8 @@
 # Rows and columns are counted from 0. A sheet's `cells` hold only the cells that say something,
 # in row order and then column order. A date or time is a `DateCell` holding "YYYY-MM-DD",
 # "YYYY-MM-DDTHH:MM:SS" (or with ".fff") or "HH:MM:SS"; a number is one when its number format
-# shows a date. `number_format` is an Excel format code and "" is General. Colours are "#rrggbb"
+# shows a date, and one that names no date (negative, past 9999-12-31, or below 1 under a date
+# format in the 1900 system) stays a `NumberCell` with that format. `number_format` is an Excel format code and "" is General. Colours are "#rrggbb"
 # or "" for the default; a `font_name` of "" and a `font_size` of 0.0 are the workbook's defaults.
 # `horizontal` is "", "left", "center", "right", "fill", "justify" or "centerContinuous";
 # `vertical` is "" (bottom), "top", "center" or "justify"; a border's `line` is "" (none), "thin",

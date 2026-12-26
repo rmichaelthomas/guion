@@ -10,6 +10,7 @@ mod markup;
 mod ods;
 mod ods_write;
 mod table;
+pub mod value;
 mod xlsx;
 mod xlsx_write;
 

@@ -1074,6 +1074,7 @@ dependencies = [
 name = "guion-workbook"
 version = "0.16.0"
 dependencies = [
+ "guion-model",
  "guion-office",
  "guion-sort",
  "guion-xml",

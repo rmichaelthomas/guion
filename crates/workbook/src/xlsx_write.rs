@@ -89,7 +89,7 @@ fn add(pieces: &mut Pieces, piece: String) -> usize {
 }
 
 fn write_pieces(pieces: &Pieces, out: &mut String, name: &str) {
-    out.s("<").s(name).attr("count", &pieces.len()).s(">");
+    out.s("<").s(name).attr("count", pieces.len()).s(">");
     for piece in pieces.values() {
         out.push_str(piece);
     }
@@ -116,11 +116,9 @@ fn font(style: &Style) -> Result<String, Error> {
     } else {
         11.0
     };
-    out.s("<sz").attr("val", &size).s("/>");
+    out.s("<sz").attr("val", size).s("/>");
     if !style.font_color.is_empty() {
-        out.s("<color")
-            .attr("rgb", &argb(&style.font_color))
-            .s("/>");
+        out.s("<color").attr("rgb", argb(&style.font_color)).s("/>");
     }
     let name = if style.font_name.is_empty() {
         "Calibri"
@@ -135,17 +133,17 @@ fn border(borders: &[Border; 4]) -> String {
     let mut out = String::from("<border>");
     for (side, edge) in ["left", "right", "top", "bottom"].iter().zip(borders) {
         if edge.line.is_empty() {
-            out.s("<").v(&side).s("/>");
+            out.s("<").v(side).s("/>");
         } else if edge.color.is_empty() {
-            out.s("<").v(&side).attr("style", &edge.line).s("/>");
+            out.s("<").v(side).attr("style", &edge.line).s("/>");
         } else {
             out.s("<")
-                .v(&side)
+                .v(side)
                 .attr("style", &edge.line)
                 .s("><color")
-                .attr("rgb", &argb(&edge.color))
+                .attr("rgb", argb(&edge.color))
                 .s("/></")
-                .v(&side)
+                .v(side)
                 .s(">");
         }
     }
@@ -191,17 +189,17 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
                 &mut fills,
                 String::new()
                     .s("<fill><patternFill patternType=\"solid\"><fgColor")
-                    .attr("rgb", &argb(&style.fill_color))
+                    .attr("rgb", argb(&style.fill_color))
                     .s("/><bgColor indexed=\"64\"/></patternFill></fill>")
                     .take(),
             )
         };
         let border_id = add(&mut borders, border(&style.borders));
         xfs.s("<xf")
-            .attr("numFmtId", &format)
-            .attr("fontId", &font_id)
-            .attr("fillId", &fill_id)
-            .attr("borderId", &border_id)
+            .attr("numFmtId", format)
+            .attr("fontId", font_id)
+            .attr("fillId", fill_id)
+            .attr("borderId", border_id)
             .s(" xfId=\"0\"");
         for (applies, name) in [
             (format != 0, "applyNumberFormat"),
@@ -210,7 +208,7 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
             (border_id != 0, "applyBorder"),
         ] {
             if applies {
-                xfs.s(" ").v(&name).s("=\"1\"");
+                xfs.s(" ").v(name).s("=\"1\"");
             }
         }
         if style.horizontal.is_empty() && style.vertical.is_empty() && !style.wrap {
@@ -230,17 +228,17 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
         xfs.push_str("/></xf>");
     }
     let mut out = String::new()
-        .v(&HEAD)
+        .v(HEAD)
         .s("<styleSheet")
-        .attr("xmlns", &MAIN)
+        .attr("xmlns", MAIN)
         .s(">")
         .take();
     if !formats.is_empty() {
-        out.s("<numFmts").attr("count", &formats.len()).s(">");
+        out.s("<numFmts").attr("count", formats.len()).s(">");
         for (id, code) in &formats {
             out.s("<numFmt")
-                .attr("numFmtId", &id)
-                .attr("formatCode", &code)
+                .attr("numFmtId", id)
+                .attr("formatCode", code)
                 .s("/>");
         }
         out.push_str("</numFmts>");
@@ -250,7 +248,7 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
     write_pieces(&borders, &mut out, "borders");
     out.push_str("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
     out.s("<cellXfs")
-        .attr("count", &styles.len())
+        .attr("count", styles.len())
         .s(">")
         .v(&xfs)
         .s("</cellXfs>");
@@ -310,9 +308,9 @@ impl Writing<'_> {
             }
             _ => self.styles.insert(style.clone()),
         };
-        out.s("<c").attr("r", &cell_name(cell.row, cell.column));
+        out.s("<c").attr("r", cell_name(cell.row, cell.column));
         if style != 0 {
-            out.attr("s", &style);
+            out.attr("s", style);
         }
         let formula = if cell.formula.is_empty() {
             None
@@ -335,7 +333,7 @@ impl Writing<'_> {
             }
         };
         if !kind.is_empty() {
-            out.attr("t", &kind);
+            out.attr("t", kind);
         }
         if formula.is_none() && value.is_none() {
             out.push_str("/>");
@@ -356,10 +354,10 @@ impl Writing<'_> {
         let mut cells: Vec<&Cell> = sheet.cells.iter().collect();
         cells.cold_sort_by_key(|c| place(c.row, c.column));
         let mut out = String::new()
-            .v(&HEAD)
+            .v(HEAD)
             .s("<worksheet")
-            .attr("xmlns", &MAIN)
-            .attr("xmlns:r", &RELATIONS)
+            .attr("xmlns", MAIN)
+            .attr("xmlns:r", RELATIONS)
             .s(">")
             .take();
         out.push_str("<sheetViews><sheetView workbookViewId=\"0\"");
@@ -372,20 +370,20 @@ impl Writing<'_> {
         } else {
             out.push_str("><pane");
             if columns > 0 {
-                out.attr("xSplit", &columns);
+                out.attr("xSplit", columns);
             }
             if rows > 0 {
-                out.attr("ySplit", &rows);
+                out.attr("ySplit", rows);
             }
             let pane = match (rows > 0, columns > 0) {
                 (true, true) => "bottomRight",
                 (true, false) => "bottomLeft",
                 _ => "topRight",
             };
-            out.attr("topLeftCell", &cell_name(rows, columns))
-                .attr("activePane", &pane)
+            out.attr("topLeftCell", cell_name(rows, columns))
+                .attr("activePane", pane)
                 .s(" state=\"frozen\"/><selection")
-                .attr("pane", &pane)
+                .attr("pane", pane)
                 .s("/></sheetView></sheetViews>");
         }
         out.push_str("<sheetFormatPr defaultRowHeight=\"15\"/>");
@@ -394,9 +392,9 @@ impl Writing<'_> {
             for (column, width) in by_number(sheet.column_widths.clone()) {
                 let n = column + 1;
                 out.s("<col")
-                    .attr("min", &n)
-                    .attr("max", &n)
-                    .attr("width", &width)
+                    .attr("min", n)
+                    .attr("max", n)
+                    .attr("width", width)
                     .s(" customWidth=\"1\"/>");
             }
             out.push_str("</cols>");
@@ -407,7 +405,7 @@ impl Writing<'_> {
         for (row, start, end) in rows_to_write(&cells, sized) {
             out.s("<row").attr("r", &row + 1);
             if let Some(height) = numbered(&heights, row) {
-                out.attr("ht", &height).s(" customHeight=\"1\"");
+                out.attr("ht", height).s(" customHeight=\"1\"");
             }
             out.push('>');
             for cell in &cells[start..end] {
@@ -417,14 +415,14 @@ impl Writing<'_> {
         }
         out.push_str("</sheetData>");
         if let Some(range) = &sheet.autofilter {
-            out.s("<autoFilter").attr("ref", &range_name(range)).s("/>");
+            out.s("<autoFilter").attr("ref", range_name(range)).s("/>");
         }
         if !sheet.merged.is_empty() {
             out.s("<mergeCells")
-                .attr("count", &sheet.merged.len())
+                .attr("count", sheet.merged.len())
                 .s(">");
             for range in &sheet.merged {
-                out.s("<mergeCell").attr("ref", &range_name(range)).s("/>");
+                out.s("<mergeCell").attr("ref", range_name(range)).s("/>");
             }
             out.push_str("</mergeCells>");
         }
@@ -440,10 +438,10 @@ fn quoted_sheet(name: &str) -> String {
 
 fn workbook_part(workbook: &Workbook) -> Result<String, Error> {
     let mut out = String::new()
-        .v(&HEAD)
+        .v(HEAD)
         .s("<workbook")
-        .attr("xmlns", &MAIN)
-        .attr("xmlns:r", &RELATIONS)
+        .attr("xmlns", MAIN)
+        .attr("xmlns:r", RELATIONS)
         .s("><workbookPr")
         .take();
     if workbook.date_1904 {
@@ -451,19 +449,19 @@ fn workbook_part(workbook: &Workbook) -> Result<String, Error> {
     }
     let active = active_sheet(workbook);
     out.s("/><bookViews><workbookView")
-        .attr("activeTab", &active)
+        .attr("activeTab", active)
         .s("/></bookViews><sheets>");
     for (at, sheet) in workbook.sheets.iter().enumerate() {
         let n = at + 1;
         out.s("<sheet")
             .attr("name", &xml(&sheet.name)?)
-            .attr("sheetId", &n);
+            .attr("sheetId", n);
         match sheet.visibility.as_str() {
             "hidden" => out.push_str(" state=\"hidden\""),
             "very-hidden" => out.push_str(" state=\"veryHidden\""),
             _ => {}
         }
-        out.s(" r:id=\"rId").v(&n).s("\"/>");
+        out.s(" r:id=\"rId").v(n).s("\"/>");
     }
     out.push_str("</sheets>");
     let mut names = String::new();
@@ -477,15 +475,15 @@ fn workbook_part(workbook: &Workbook) -> Result<String, Error> {
         if let Some(range) = &sheet.autofilter {
             names
                 .s("<definedName name=\"_xlnm._FilterDatabase\"")
-                .attr("localSheetId", &at)
+                .attr("localSheetId", at)
                 .s(" hidden=\"1\">")
                 .v(&xml(&quoted_sheet(&sheet.name))?)
                 .s("!$")
-                .v(&column_name(range.first_column))
+                .v(column_name(range.first_column))
                 .s("$")
                 .v(&range.first_row + 1)
                 .s(":$")
-                .v(&column_name(range.last_column))
+                .v(column_name(range.last_column))
                 .s("$")
                 .v(&range.last_row + 1)
                 .s("</definedName>");
@@ -494,7 +492,7 @@ fn workbook_part(workbook: &Workbook) -> Result<String, Error> {
     for name in &workbook.names {
         names.s("<definedName").attr("name", &xml(&name.name)?);
         if let Some(at) = index(&name.sheet) {
-            names.attr("localSheetId", &at);
+            names.attr("localSheetId", at);
         }
         names.s(">").v(&xml(&name.refers_to)?).s("</definedName>");
     }
@@ -560,23 +558,23 @@ pub(super) fn properties(workbook: &Workbook) -> Result<Vec<(&'static str, Strin
 }
 
 fn core_part(workbook: &Workbook) -> Result<String, Error> {
-    let mut out = String::new().v(&HEAD).s("<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">").take();
+    let mut out = String::new().v(HEAD).s("<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">").take();
     for (element, value) in properties(workbook)? {
         if element.starts_with("dcterms:") {
             out.s("<")
-                .v(&element)
+                .v(element)
                 .s(" xsi:type=\"dcterms:W3CDTF\">")
                 .v(&value)
                 .s("</")
-                .v(&element)
+                .v(element)
                 .s(">");
         } else {
             out.s("<")
-                .v(&element)
+                .v(element)
                 .s(">")
                 .v(&value)
                 .s("</")
-                .v(&element)
+                .v(element)
                 .s(">");
         }
     }
@@ -599,50 +597,50 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     let count = workbook.sheets.len();
     let shared = writing.strings.len() > 0;
     let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-    let mut types = String::new().v(&HEAD).s("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"").v(&kind).s(".sheet.main+xml\"/>").take();
-    let mut relations = String::new().v(&HEAD).s("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">").take();
+    let mut types = String::new().v(HEAD).s("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"").v(kind).s(".sheet.main+xml\"/>").take();
+    let mut relations = String::new().v(HEAD).s("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">").take();
     for n in 1..=count {
         types
             .s("<Override PartName=\"/xl/worksheets/sheet")
-            .v(&n)
+            .v(n)
             .s(".xml\" ContentType=\"")
-            .v(&kind)
+            .v(kind)
             .s(".worksheet+xml\"/>");
         relations
             .s("<Relationship Id=\"rId")
-            .v(&n)
+            .v(n)
             .s("\" Type=\"")
-            .v(&RELATIONS)
+            .v(RELATIONS)
             .s("/worksheet\" Target=\"worksheets/sheet")
-            .v(&n)
+            .v(n)
             .s(".xml\"/>");
     }
     types
         .s("<Override PartName=\"/xl/styles.xml\" ContentType=\"")
-        .v(&kind)
+        .v(kind)
         .s(".styles+xml\"/>");
     relations
         .s("<Relationship Id=\"rId")
         .v(&count + 1)
         .s("\" Type=\"")
-        .v(&RELATIONS)
+        .v(RELATIONS)
         .s("/styles\" Target=\"styles.xml\"/>");
     if shared {
         types
             .s("<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"")
-            .v(&kind)
+            .v(kind)
             .s(".sharedStrings+xml\"/>");
         relations
             .s("<Relationship Id=\"rId")
             .v(&count + 2)
             .s("\" Type=\"")
-            .v(&RELATIONS)
+            .v(RELATIONS)
             .s("/sharedStrings\" Target=\"sharedStrings.xml\"/>");
     }
     types.push_str("<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/><Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/></Types>");
     relations.push_str("</Relationships>");
-    let root = String::new().v(&HEAD).s("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"").v(&RELATIONS).s("/officeDocument\" Target=\"xl/workbook.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"").v(&RELATIONS).s("/extended-properties\" Target=\"docProps/app.xml\"/></Relationships>").take();
-    let app = String::new().v(&HEAD).s("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Guion</Application></Properties>").take();
+    let root = String::new().v(HEAD).s("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"").v(RELATIONS).s("/officeDocument\" Target=\"xl/workbook.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"").v(RELATIONS).s("/extended-properties\" Target=\"docProps/app.xml\"/></Relationships>").take();
+    let app = String::new().v(HEAD).s("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Guion</Application></Properties>").take();
     let mut out: Vec<(String, Vec<u8>)> = vec![
         ("[Content_Types].xml".to_owned(), types.into_bytes()),
         ("_rels/.rels".to_owned(), root.into_bytes()),
@@ -672,11 +670,11 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     }
     if shared {
         let mut table = String::new()
-            .v(&HEAD)
+            .v(HEAD)
             .s("<sst")
-            .attr("xmlns", &MAIN)
-            .attr("count", &writing.used)
-            .attr("uniqueCount", &writing.strings.len())
+            .attr("xmlns", MAIN)
+            .attr("count", writing.used)
+            .attr("uniqueCount", writing.strings.len())
             .s(">")
             .take();
         for item in writing.strings.values() {
