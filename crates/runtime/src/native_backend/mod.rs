@@ -7776,7 +7776,7 @@ fn native_host_op_pops(op: &Op) -> usize {
 }
 
 /// The functions that have no effect beyond their result, and call only such functions: made
-/// of arithmetic, comparisons, local variables, records, lists and options, with no output, no
+/// of arithmetic, comparisons, local variables, records, lists, arrays and options, with no output, no
 /// input, no time, no function values to call and no higher-order operation. A higher-order
 /// helper that has run some elements of such a function and then gives up can have the
 /// interpreter run the whole operation again, with nothing to undo but the steps and the
@@ -7843,6 +7843,9 @@ fn effect_free_functions(artifact: &Artifact) -> Vec<bool> {
                     | Op::Float64Bits
                     | Op::MakeFn(_)
                     | Op::MakeClosure(_, _) => true,
+                    // An array function works out a new array or a number from its operands:
+                    // the random ones continue a stream from a seed they are given.
+                    Op::Array(_, _) => true,
                     Op::Codec(function) => function.is_integer_bit_operation(),
                     _ => false,
                 });
