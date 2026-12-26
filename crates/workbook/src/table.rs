@@ -61,6 +61,15 @@ impl<T> Table<T> {
         &self.values
     }
 
+    /// The place of the name's value, made from that place if the name is new.
+    pub fn place(&mut self, name: &str, make: impl FnOnce(usize) -> T) -> usize {
+        let (at, added) = self.names.add(name);
+        if added {
+            self.values.push(make(at));
+        }
+        at
+    }
+
     pub fn len(&self) -> usize {
         self.values.len()
     }

@@ -6,6 +6,7 @@
 
 pub mod dates;
 mod formula;
+mod markup;
 mod ods;
 mod ods_write;
 mod table;
