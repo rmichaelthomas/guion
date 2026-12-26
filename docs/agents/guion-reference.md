@@ -750,6 +750,8 @@ native_unicode_segments(Text, Text) -> Result[List[Text], Record[StdError]]
 native_unicode_sort_key(Text, Text) -> Result[Bytes, Record[StdError]]
 native_unicode_version() -> Text
 native_unicode_width(Text) -> Int
+native_workbook_read(Bytes, List[Int]) -> Result[Record[Workbook], Record[StdError]]
+native_workbook_write(Record[Workbook], Text) -> Result[Bytes, Record[StdError]]
 native_xlsx_shared_strings(Bytes, List[Int]) -> Result[List[Text], Record[StdError]]
 native_xlsx_sheet(Bytes, List[Int], List[Int], List[Text], Int) -> Result[Record[XlsxCells], Record[StdError]]
 native_xml_append_element(XmlDocument, Int, Text, Text, Text) -> Result[Int, Record[StdError]]
@@ -1787,6 +1789,33 @@ std:websocket — pub fn ws_send_ping(ws: WsConn, data: Bytes) -> Result[Int, St
 std:websocket — pub fn ws_send_close(ws: WsConn, code: Int) -> Result[Int, StdError]
 std:websocket — pub fn ws_close(ws: WsConn) -> Result[Unit, StdError]
 std:websocket — pub fn ws_receive(ws: WsConn, timeout_ms: Int, max_message_bytes: Int) -> Result[WsMessage, StdError]
+std:workbook — pub fn workbook_limits_default() -> WorkbookLimits
+std:workbook — pub fn workbook_read_limited(data: Bytes, limits: WorkbookLimits) -> Result[Workbook, StdError]
+std:workbook — pub fn workbook_read(data: Bytes) -> Result[Workbook, StdError]
+std:workbook — pub fn workbook_write(workbook: Workbook) -> Result[Bytes, StdError]
+std:workbook — pub fn workbook_write_ods(workbook: Workbook) -> Result[Bytes, StdError]
+std:workbook — pub fn cell_border(line: Text = "", color: Text = "") -> CellBorder
+std:workbook — pub fn cell_style() -> CellStyle
+std:workbook — pub fn cell_new(row: Int, column: Int, value: CellValue) -> Cell
+std:workbook — pub fn cell_formula(row: Int, column: Int, formula: Text) -> Cell
+std:workbook — pub fn sheet_new(name: Text, cells: List[Cell] = []) -> Sheet
+std:workbook — pub fn workbook_new(sheets: List[Sheet]) -> Workbook
+std:workbook — pub fn column_letters(column: Int) -> Text
+std:workbook — pub fn cell_address(row: Int, column: Int) -> Text
+std:workbook — pub fn cell_position(address: Text) -> Result[CellPosition, StdError]
+std:workbook — pub fn range_address(range: CellRange) -> Text
+std:workbook — pub fn range_parse(address: Text) -> Result[CellRange, StdError]
+std:workbook — pub fn range_cells(range: CellRange) -> List[CellPosition]
+std:workbook — pub fn sheet_cell(sheet: Sheet, row: Int, column: Int) -> Option[Cell]
+std:workbook — pub fn sheet_value(sheet: Sheet, row: Int, column: Int) -> CellValue
+std:workbook — pub fn sheet_set_cell(sheet: Sheet, cell: Cell) -> Sheet
+std:workbook — pub fn sheet_used_range(sheet: Sheet) -> Option[CellRange]
+std:workbook — pub fn sheet_to_rows(sheet: Sheet, max_values: Int = 4000000) -> Result[List[List[CellValue]], StdError]
+std:workbook — pub fn cell_is_empty(value: CellValue) -> Bool
+std:workbook — pub fn rows_to_sheet(name: Text, rows: List[List[CellValue]]) -> Sheet
+std:workbook — pub fn cell_value_text(value: CellValue) -> Text
+std:workbook — pub fn serial_to_date(serial: Float64, date_1904: Bool = false) -> Result[Text, StdError]
+std:workbook — pub fn date_to_serial(date: Text, date_1904: Bool = false) -> Result[Float64, StdError]
 std:xml — pub fn xml_limits_default() -> XmlLimits
 std:xml — pub fn xml_parse(source: Bytes) -> Result[XmlDocument, StdError]
 std:xml — pub fn xml_parse_limits(source: Bytes, limits: XmlLimits) -> Result[XmlDocument, StdError]
@@ -2521,6 +2550,11 @@ E_VCARD_PARSE
 E_VCARD_VALUE
 E_VERSION_EXISTS
 E_VERSION_INVALID
+E_WORKBOOK_ENCRYPTED
+E_WORKBOOK_FORMAT
+E_WORKBOOK_INVALID
+E_WORKBOOK_LIMIT
+E_WORKBOOK_UNSUPPORTED
 E_WS_CLOSED
 E_WS_HANDSHAKE
 E_WS_PROTOCOL
@@ -2916,4 +2950,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:bb858ab5ce7760b63c3099f299b2a9d94b55270384aed530aa8d6d29f274c3c6. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:c7cbaf9669803b51e24cc3fc3ba0ea654114ad2fc6b6ba26421a73c2180fa85a. Validated by `cargo xtask agent-reference --check`. -->
