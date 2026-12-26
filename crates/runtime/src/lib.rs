@@ -7155,6 +7155,7 @@ impl Instance {
             let fuel_before = budget.remaining.load(Ordering::Relaxed);
             let outer = !budget.charges_measured();
             if let Some(outcome) = native_code.as_ref().and_then(|native| {
+                let entered_before = native_arena.enter_rerun_entry(index);
                 let raw = native.invoke_raw(
                     outer,
                     index,
@@ -7168,7 +7169,9 @@ impl Instance {
                         handed: 0,
                         keep_unused: false,
                     },
-                )?;
+                );
+                native_arena.leave_rerun_entry(entered_before);
+                let raw = raw?;
                 Self::note_refused_growth(&raw, native_arena, budget, outer);
                 native.outcome(raw, depth, native_arena, scratch)
             }) {
@@ -7188,7 +7191,7 @@ impl Instance {
                         *count = count.saturating_add(1);
                     }
                 }
-                self.refused_growth_error(&outcome, native_arena, budget);
+                Self::forget_refusals(native_arena);
                 // A native failure ends the program, so what it printed first must still reach
                 // the output, as it does in the VM. A plain deoptimization replays instead.
                 if outcome.status >= 2 || native_arena.host_error.is_some() {
@@ -7196,74 +7199,91 @@ impl Instance {
                 }
                 match outcome.status {
                     0 => {
-                        let value = match &f.result {
-                            Type::Int => Value::Int(BigInt::from_i64(outcome.value)),
-                            Type::Float64 => Value::Float64(
-                                Float64::new(f64::from_bits(outcome.value as u64)).unwrap(),
-                            ),
-                            Type::Bool => Value::Bool(outcome.value != 0),
-                            Type::Unit => Value::Unit,
-                            // A record of scalars and records of scalars is decoded straight
-                            // from the words native code left: nothing is charged here (the
-                            // constructor charged it) and no field goes through text.
-                            Type::Record(_) if plan.scalar_record_result.is_some() => {
-                                let records = &self.artifact.records;
-                                let definition = &records[plan.scalar_record_result.unwrap_or(0)];
-                                native_code
-                                    .as_ref()
-                                    .and_then(|native| native.result_words(index, scratch))
-                                    .and_then(|words| {
-                                        decode_inline_native_record(words, definition, records)
-                                    })
-                                    .ok_or_else(|| {
-                                        RuntimeError::new(
-                                            "R_NATIVE_RESULT",
-                                            "native record returned an invalid result",
-                                            f.code
-                                                .last()
-                                                .map(|instruction| instruction.span)
-                                                .unwrap_or_default(),
-                                        )
-                                    })?
-                            }
-                            Type::Record(name)
-                                if self
-                                    .artifact
-                                    .records
-                                    .iter()
-                                    .find(|record| record.name == *name)
-                                    .is_some_and(|record| {
-                                        native_record_has_native_layout(
-                                            record,
-                                            &self.artifact.records,
-                                        )
-                                    }) =>
-                            {
-                                let result_values = native_code
-                                    .as_ref()
-                                    .and_then(|native| native.result_words(index, scratch))
-                                    .unwrap_or(&[]);
-                                let definition = self
-                                    .artifact
-                                    .records
-                                    .iter()
-                                    .find(|record| record.name == *name)
-                                    .expect("native record result has a verified definition");
-                                let mut fields = Vec::with_capacity(definition.fields.len());
-                                let mut decoded_float_lists =
-                                    std::collections::HashMap::<usize, Shared<Vec<Float64>>>::new();
-                                let mut decoded_int_lists =
-                                    std::collections::HashMap::<usize, Shared<Vec<Value>>>::new();
-                                let mut decoded_bool_lists =
-                                    std::collections::HashMap::<usize, Shared<Vec<Value>>>::new();
-                                let records = &self.artifact.records;
-                                let mut word = 0_usize;
-                                for field_type in definition.fields.iter().map(|field| &field.ty) {
-                                    if let Some(nested) = native_inline_record(field_type, records)
+                        // The value is made the interpreter's while the call is still the one
+                        // the interpreter may run again (`handover_fits`).
+                        let entered_before = native_arena.enter_rerun_entry(index);
+                        let made = (|| -> Result<Value, RuntimeError> {
+                            Ok(match &f.result {
+                                Type::Int => Value::Int(BigInt::from_i64(outcome.value)),
+                                Type::Float64 => Value::Float64(
+                                    Float64::new(f64::from_bits(outcome.value as u64)).unwrap(),
+                                ),
+                                Type::Bool => Value::Bool(outcome.value != 0),
+                                Type::Unit => Value::Unit,
+                                // A record of scalars and records of scalars is decoded straight
+                                // from the words native code left: nothing is charged here (the
+                                // constructor charged it) and no field goes through text.
+                                Type::Record(_) if plan.scalar_record_result.is_some() => {
+                                    let records = &self.artifact.records;
+                                    let definition =
+                                        &records[plan.scalar_record_result.unwrap_or(0)];
+                                    native_code
+                                        .as_ref()
+                                        .and_then(|native| native.result_words(index, scratch))
+                                        .and_then(|words| {
+                                            decode_inline_native_record(words, definition, records)
+                                        })
+                                        .ok_or_else(|| {
+                                            RuntimeError::new(
+                                                "R_NATIVE_RESULT",
+                                                "native record returned an invalid result",
+                                                f.code
+                                                    .last()
+                                                    .map(|instruction| instruction.span)
+                                                    .unwrap_or_default(),
+                                            )
+                                        })?
+                                }
+                                Type::Record(name)
+                                    if self
+                                        .artifact
+                                        .records
+                                        .iter()
+                                        .find(|record| record.name == *name)
+                                        .is_some_and(|record| {
+                                            native_record_has_native_layout(
+                                                record,
+                                                &self.artifact.records,
+                                            )
+                                        }) =>
+                                {
+                                    let result_values = native_code
+                                        .as_ref()
+                                        .and_then(|native| native.result_words(index, scratch))
+                                        .unwrap_or(&[]);
+                                    let definition = self
+                                        .artifact
+                                        .records
+                                        .iter()
+                                        .find(|record| record.name == *name)
+                                        .expect("native record result has a verified definition");
+                                    let mut fields = Vec::with_capacity(definition.fields.len());
+                                    let mut decoded_float_lists = std::collections::HashMap::<
+                                        usize,
+                                        Shared<Vec<Float64>>,
+                                    >::new(
+                                    );
+                                    let mut decoded_int_lists = std::collections::HashMap::<
+                                        usize,
+                                        Shared<Vec<Value>>,
+                                    >::new(
+                                    );
+                                    let mut decoded_bool_lists = std::collections::HashMap::<
+                                        usize,
+                                        Shared<Vec<Value>>,
+                                    >::new(
+                                    );
+                                    let records = &self.artifact.records;
+                                    let mut word = 0_usize;
+                                    for field_type in
+                                        definition.fields.iter().map(|field| &field.ty)
                                     {
-                                        let words = native_record_words(nested, records)
-                                            .unwrap_or(usize::MAX);
-                                        let value = result_values
+                                        if let Some(nested) =
+                                            native_inline_record(field_type, records)
+                                        {
+                                            let words = native_record_words(nested, records)
+                                                .unwrap_or(usize::MAX);
+                                            let value = result_values
                                             .get(word..word.saturating_add(words))
                                             .and_then(|encoded| {
                                                 decode_inline_native_record(encoded, nested, records)
@@ -7278,35 +7298,38 @@ impl Instance {
                                                         .unwrap_or_default(),
                                                 )
                                             })?;
-                                        word = word.saturating_add(words);
-                                        fields.push(value);
-                                        continue;
-                                    }
-                                    let Some(encoded) = result_values.get(word) else {
-                                        unreachable!(
-                                            "native result words are sized at compile time"
-                                        )
-                                    };
-                                    word += 1;
-                                    let field = match field_type {
-                                        Type::List(_)
-                                            if native_arena.constant_origin(*encoded).is_some() =>
-                                        {
-                                            native_arena
-                                                .constant_origin(*encoded)
-                                                .cloned()
-                                                .unwrap_or(Value::Unit)
+                                            word = word.saturating_add(words);
+                                            fields.push(value);
+                                            continue;
                                         }
-                                        Type::Int => Value::Int(BigInt::from_i64(*encoded)),
-                                        Type::Float64 => Value::Float64(
-                                            Float64::new(f64::from_bits(*encoded as u64)).unwrap(),
-                                        ),
-                                        Type::Bool => Value::Bool(*encoded != 0),
-                                        Type::List(item) if **item == Type::Float64 => {
-                                            let descriptor =
-                                                *encoded as usize as *const NativeFloatList;
-                                            if descriptor.is_null() {
-                                                return Err(RuntimeError::new(
+                                        let Some(encoded) = result_values.get(word) else {
+                                            unreachable!(
+                                                "native result words are sized at compile time"
+                                            )
+                                        };
+                                        word += 1;
+                                        let field = match field_type {
+                                            Type::List(_)
+                                                if native_arena
+                                                    .constant_origin(*encoded)
+                                                    .is_some() =>
+                                            {
+                                                native_arena
+                                                    .constant_origin(*encoded)
+                                                    .cloned()
+                                                    .unwrap_or(Value::Unit)
+                                            }
+                                            Type::Int => Value::Int(BigInt::from_i64(*encoded)),
+                                            Type::Float64 => Value::Float64(
+                                                Float64::new(f64::from_bits(*encoded as u64))
+                                                    .unwrap(),
+                                            ),
+                                            Type::Bool => Value::Bool(*encoded != 0),
+                                            Type::List(item) if **item == Type::Float64 => {
+                                                let descriptor =
+                                                    *encoded as usize as *const NativeFloatList;
+                                                if descriptor.is_null() {
+                                                    return Err(RuntimeError::new(
                                                     "R_NATIVE_RESULT",
                                                     "native record returned a null list descriptor",
                                                     f.code
@@ -7314,38 +7337,42 @@ impl Instance {
                                                         .map(|instruction| instruction.span)
                                                         .unwrap_or_default(),
                                                 ));
-                                            }
-                                            let list_key = descriptor as usize;
-                                            let values: Shared<Vec<Float64>> = if let Some(values) =
-                                                decoded_float_lists.get(&list_key)
-                                            {
-                                                values.clone()
-                                            } else {
-                                                let descriptor = unsafe { &*descriptor };
-                                                let values: Shared<Vec<Float64>> = if descriptor
-                                                    .inline_storage
+                                                }
+                                                let list_key = descriptor as usize;
+                                                let values: Shared<Vec<Float64>> = if let Some(
+                                                    values,
+                                                ) =
+                                                    decoded_float_lists.get(&list_key)
                                                 {
-                                                    let encoded = unsafe {
-                                                        std::slice::from_raw_parts(
-                                                            descriptor.data,
-                                                            descriptor.len,
-                                                        )
-                                                    };
-                                                    Shared::new(
-                                                        encoded
-                                                            .iter()
-                                                            .map(|bits| {
-                                                                Float64::new(f64::from_bits(*bits))
-                                                                    .unwrap()
-                                                            })
-                                                            .collect(),
-                                                    )
+                                                    values.clone()
                                                 } else {
-                                                    let Some(storage) = native_arena
-                                                        .float_storage
-                                                        .get_mut(descriptor.storage_id)
-                                                    else {
-                                                        return Err(RuntimeError::new(
+                                                    let descriptor = unsafe { &*descriptor };
+                                                    let values: Shared<Vec<Float64>> = if descriptor
+                                                        .inline_storage
+                                                    {
+                                                        let encoded = unsafe {
+                                                            std::slice::from_raw_parts(
+                                                                descriptor.data,
+                                                                descriptor.len,
+                                                            )
+                                                        };
+                                                        Shared::new(
+                                                            encoded
+                                                                .iter()
+                                                                .map(|bits| {
+                                                                    Float64::new(f64::from_bits(
+                                                                        *bits,
+                                                                    ))
+                                                                    .unwrap()
+                                                                })
+                                                                .collect(),
+                                                        )
+                                                    } else {
+                                                        let Some(storage) = native_arena
+                                                            .float_storage
+                                                            .get_mut(descriptor.storage_id)
+                                                        else {
+                                                            return Err(RuntimeError::new(
                                                             "R_NATIVE_RESULT",
                                                             "native record returned an invalid list storage handle",
                                                             f.code
@@ -7353,20 +7380,20 @@ impl Instance {
                                                                 .map(|instruction| instruction.span)
                                                                 .unwrap_or_default(),
                                                         ));
+                                                        };
+                                                        Shared::new(std::mem::take(storage))
                                                     };
-                                                    Shared::new(std::mem::take(storage))
+                                                    decoded_float_lists
+                                                        .insert(list_key, values.clone());
+                                                    values
                                                 };
-                                                decoded_float_lists
-                                                    .insert(list_key, values.clone());
-                                                values
-                                            };
-                                            Value::Float64List(values)
-                                        }
-                                        Type::List(item) if **item == Type::Int => {
-                                            let descriptor =
-                                                *encoded as usize as *const NativeIntList;
-                                            if descriptor.is_null() {
-                                                return Err(RuntimeError::new(
+                                                Value::Float64List(values)
+                                            }
+                                            Type::List(item) if **item == Type::Int => {
+                                                let descriptor =
+                                                    *encoded as usize as *const NativeIntList;
+                                                if descriptor.is_null() {
+                                                    return Err(RuntimeError::new(
                                                     "R_NATIVE_RESULT",
                                                     "native record returned a null integer-list descriptor",
                                                     f.code
@@ -7374,37 +7401,41 @@ impl Instance {
                                                         .map(|instruction| instruction.span)
                                                         .unwrap_or_default(),
                                                 ));
-                                            }
-                                            let list_key = descriptor as usize;
-                                            let values: Shared<Vec<Value>> = if let Some(values) =
-                                                decoded_int_lists.get(&list_key)
-                                            {
-                                                values.clone()
-                                            } else {
-                                                let descriptor = unsafe { &*descriptor };
-                                                let values: Shared<Vec<Value>> = if descriptor
-                                                    .inline_storage
+                                                }
+                                                let list_key = descriptor as usize;
+                                                let values: Shared<Vec<Value>> = if let Some(
+                                                    values,
+                                                ) =
+                                                    decoded_int_lists.get(&list_key)
                                                 {
-                                                    let encoded = unsafe {
-                                                        std::slice::from_raw_parts(
-                                                            descriptor.data,
-                                                            descriptor.len,
-                                                        )
-                                                    };
-                                                    Shared::new(
-                                                        encoded
-                                                            .iter()
-                                                            .map(|value| {
-                                                                Value::Int(BigInt::from_i64(*value))
-                                                            })
-                                                            .collect(),
-                                                    )
+                                                    values.clone()
                                                 } else {
-                                                    let Some(storage) = native_arena
-                                                        .int_storage
-                                                        .get_mut(descriptor.storage_id)
-                                                    else {
-                                                        return Err(RuntimeError::new(
+                                                    let descriptor = unsafe { &*descriptor };
+                                                    let values: Shared<Vec<Value>> = if descriptor
+                                                        .inline_storage
+                                                    {
+                                                        let encoded = unsafe {
+                                                            std::slice::from_raw_parts(
+                                                                descriptor.data,
+                                                                descriptor.len,
+                                                            )
+                                                        };
+                                                        Shared::new(
+                                                            encoded
+                                                                .iter()
+                                                                .map(|value| {
+                                                                    Value::Int(BigInt::from_i64(
+                                                                        *value,
+                                                                    ))
+                                                                })
+                                                                .collect(),
+                                                        )
+                                                    } else {
+                                                        let Some(storage) = native_arena
+                                                            .int_storage
+                                                            .get_mut(descriptor.storage_id)
+                                                        else {
+                                                            return Err(RuntimeError::new(
                                                             "R_NATIVE_RESULT",
                                                             "native record returned an invalid integer-list storage handle",
                                                             f.code
@@ -7412,26 +7443,29 @@ impl Instance {
                                                                 .map(|instruction| instruction.span)
                                                                 .unwrap_or_default(),
                                                         ));
+                                                        };
+                                                        Shared::new(
+                                                            std::mem::take(storage)
+                                                                .into_iter()
+                                                                .map(|value| {
+                                                                    Value::Int(BigInt::from_i64(
+                                                                        value,
+                                                                    ))
+                                                                })
+                                                                .collect(),
+                                                        )
                                                     };
-                                                    Shared::new(
-                                                        std::mem::take(storage)
-                                                            .into_iter()
-                                                            .map(|value| {
-                                                                Value::Int(BigInt::from_i64(value))
-                                                            })
-                                                            .collect(),
-                                                    )
+                                                    decoded_int_lists
+                                                        .insert(list_key, values.clone());
+                                                    values
                                                 };
-                                                decoded_int_lists.insert(list_key, values.clone());
-                                                values
-                                            };
-                                            Value::List(values)
-                                        }
-                                        Type::List(item) if **item == Type::Bool => {
-                                            let descriptor =
-                                                *encoded as usize as *const NativeIntList;
-                                            if descriptor.is_null() {
-                                                return Err(RuntimeError::new(
+                                                Value::List(values)
+                                            }
+                                            Type::List(item) if **item == Type::Bool => {
+                                                let descriptor =
+                                                    *encoded as usize as *const NativeIntList;
+                                                if descriptor.is_null() {
+                                                    return Err(RuntimeError::new(
                                                     "R_NATIVE_RESULT",
                                                     "native record returned a null boolean-list descriptor",
                                                     f.code
@@ -7439,35 +7473,39 @@ impl Instance {
                                                         .map(|instruction| instruction.span)
                                                         .unwrap_or_default(),
                                                 ));
-                                            }
-                                            let list_key = descriptor as usize;
-                                            let values: Shared<Vec<Value>> = if let Some(values) =
-                                                decoded_bool_lists.get(&list_key)
-                                            {
-                                                values.clone()
-                                            } else {
-                                                let descriptor = unsafe { &*descriptor };
-                                                let values: Shared<Vec<Value>> = if descriptor
-                                                    .inline_storage
+                                                }
+                                                let list_key = descriptor as usize;
+                                                let values: Shared<Vec<Value>> = if let Some(
+                                                    values,
+                                                ) =
+                                                    decoded_bool_lists.get(&list_key)
                                                 {
-                                                    let encoded = unsafe {
-                                                        std::slice::from_raw_parts(
-                                                            descriptor.data,
-                                                            descriptor.len,
-                                                        )
-                                                    };
-                                                    Shared::new(
-                                                        encoded
-                                                            .iter()
-                                                            .map(|value| Value::Bool(*value != 0))
-                                                            .collect(),
-                                                    )
+                                                    values.clone()
                                                 } else {
-                                                    let Some(storage) = native_arena
-                                                        .int_storage
-                                                        .get_mut(descriptor.storage_id)
-                                                    else {
-                                                        return Err(RuntimeError::new(
+                                                    let descriptor = unsafe { &*descriptor };
+                                                    let values: Shared<Vec<Value>> = if descriptor
+                                                        .inline_storage
+                                                    {
+                                                        let encoded = unsafe {
+                                                            std::slice::from_raw_parts(
+                                                                descriptor.data,
+                                                                descriptor.len,
+                                                            )
+                                                        };
+                                                        Shared::new(
+                                                            encoded
+                                                                .iter()
+                                                                .map(|value| {
+                                                                    Value::Bool(*value != 0)
+                                                                })
+                                                                .collect(),
+                                                        )
+                                                    } else {
+                                                        let Some(storage) = native_arena
+                                                            .int_storage
+                                                            .get_mut(descriptor.storage_id)
+                                                        else {
+                                                            return Err(RuntimeError::new(
                                                             "R_NATIVE_RESULT",
                                                             "native record returned an invalid boolean-list storage handle",
                                                             f.code
@@ -7475,109 +7513,129 @@ impl Instance {
                                                                 .map(|instruction| instruction.span)
                                                                 .unwrap_or_default(),
                                                         ));
+                                                        };
+                                                        Shared::new(
+                                                            std::mem::take(storage)
+                                                                .into_iter()
+                                                                .map(|value| {
+                                                                    Value::Bool(value != 0)
+                                                                })
+                                                                .collect(),
+                                                        )
                                                     };
-                                                    Shared::new(
-                                                        std::mem::take(storage)
-                                                            .into_iter()
-                                                            .map(|value| Value::Bool(value != 0))
-                                                            .collect(),
-                                                    )
+                                                    decoded_bool_lists
+                                                        .insert(list_key, values.clone());
+                                                    values
                                                 };
-                                                decoded_bool_lists.insert(list_key, values.clone());
-                                                values
-                                            };
-                                            Value::List(values)
-                                        }
-                                        _ => unreachable!(
-                                            "native result fields are checked at compile time"
-                                        ),
-                                    };
-                                    fields.push(field);
+                                                Value::List(values)
+                                            }
+                                            _ => unreachable!(
+                                                "native result fields are checked at compile time"
+                                            ),
+                                        };
+                                        fields.push(field);
+                                    }
+                                    Value::Record(name.as_str().into(), Shared::new(fields))
                                 }
-                                Value::Record(name.as_str().into(), Shared::new(fields))
-                            }
-                            // A list the function was handed and returned as it was: the
-                            // caller's own value, so its holders are counted as the
-                            // interpreter's are.
-                            Type::List(_)
-                                if native_args.len() == f.parameters.len()
-                                    && !plan.has_record_parameter
-                                    && !native_arena.entry_lists_changed
-                                    && f.parameters.iter().zip(native_args).any(
-                                        |(parameter, word)| {
+                                // A list the function was handed and returned as it was: the
+                                // caller's own value, so its holders are counted as the
+                                // interpreter's are.
+                                Type::List(_)
+                                    if native_args.len() == f.parameters.len()
+                                        && !plan.has_record_parameter
+                                        && !native_arena.entry_lists_changed
+                                        && f.parameters.iter().zip(native_args).any(
+                                            |(parameter, word)| {
+                                                *parameter == f.result && *word == outcome.value
+                                            },
+                                        ) =>
+                                {
+                                    let position = f
+                                        .parameters
+                                        .iter()
+                                        .zip(native_args)
+                                        .position(|(parameter, word)| {
                                             *parameter == f.result && *word == outcome.value
-                                        },
+                                        })
+                                        .unwrap_or(0);
+                                    args[position].clone()
+                                }
+                                Type::List(item)
+                                    if matches!(
+                                        **item,
+                                        Type::Int
+                                            | Type::Float64
+                                            | Type::Bool
+                                            | Type::Text
+                                            | Type::Record(_)
                                     ) =>
-                            {
-                                let position = f
-                                    .parameters
-                                    .iter()
-                                    .zip(native_args)
-                                    .position(|(parameter, word)| {
-                                        *parameter == f.result && *word == outcome.value
-                                    })
-                                    .unwrap_or(0);
-                                args[position].clone()
-                            }
-                            Type::List(item)
-                                if matches!(
-                                    **item,
-                                    Type::Int
-                                        | Type::Float64
-                                        | Type::Bool
-                                        | Type::Text
-                                        | Type::Record(_)
-                                ) =>
-                            {
-                                native_arena
-                                    .take_list_result(outcome.value, item)
-                                    .ok_or_else(|| {
-                                        Self::native_result_error(
-                                            native_arena,
-                                            budget,
-                                            "native function returned an invalid list handle",
-                                            f.code
-                                                .last()
-                                                .map(|instruction| instruction.span)
-                                                .unwrap_or_default(),
-                                        )
-                                    })?
-                            }
-                            Type::List(item)
-                                if matches!(&**item, Type::List(row)
+                                {
+                                    native_arena
+                                        .take_list_result(outcome.value, item)
+                                        .ok_or_else(|| {
+                                            Self::native_result_error(
+                                                "native function returned an invalid list handle",
+                                                f.code
+                                                    .last()
+                                                    .map(|instruction| instruction.span)
+                                                    .unwrap_or_default(),
+                                            )
+                                        })?
+                                }
+                                Type::List(item)
+                                    if matches!(&**item, Type::List(row)
                                     if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text))
-                                    && native_arena.handle_list(outcome.value).is_some() =>
-                            {
-                                let Type::List(row) = &**item else {
-                                    unreachable!("the guard found a list of rows")
-                                };
-                                native_arena
-                                    .rows_result(outcome.value, row, args)
+                                        && native_arena.handle_list(outcome.value).is_some() =>
+                                {
+                                    let Type::List(row) = &**item else {
+                                        unreachable!("the guard found a list of rows")
+                                    };
+                                    native_arena
+                                        .rows_result(outcome.value, row, args)
+                                        .ok_or_else(|| {
+                                            Self::native_result_error(
+                                                "native function returned an invalid list handle",
+                                                f.code
+                                                    .last()
+                                                    .map(|instruction| instruction.span)
+                                                    .unwrap_or_default(),
+                                            )
+                                        })?
+                                }
+                                _ => native_arena
+                                    .materialize_native_typed(outcome.value, &f.result)
                                     .ok_or_else(|| {
                                         Self::native_result_error(
-                                            native_arena,
-                                            budget,
-                                            "native function returned an invalid list handle",
+                                            "native function returned an invalid value handle",
                                             f.code
                                                 .last()
                                                 .map(|instruction| instruction.span)
                                                 .unwrap_or_default(),
                                         )
-                                    })?
+                                    })?,
+                            })
+                        })();
+                        native_arena.leave_rerun_entry(entered_before);
+                        let value = match made {
+                            Ok(value) => value,
+                            // The limit has no room for the result beside machine code's
+                            // form of it: the call is given up, and the interpreter runs it
+                            // again from its start.
+                            Err(_) if native_arena.handover_refused.take() != 0 => {
+                                let mut outcome = outcome;
+                                outcome.status = 1;
+                                outcome.continuations.clear();
+                                outcome.fault_function = index;
+                                outcome.fault_ip = f.code.len().saturating_sub(1);
+                                return self.native_failure(
+                                    index,
+                                    outcome,
+                                    native_arena,
+                                    call_site,
+                                    budget,
+                                );
                             }
-                            _ => native_arena
-                                .materialize_native_typed(outcome.value, &f.result)
-                                .ok_or_else(|| {
-                                    Self::native_result_error(
-                                        native_arena,
-                                        budget,
-                                        "native function returned an invalid value handle",
-                                        f.code
-                                            .last()
-                                            .map(|instruction| instruction.span)
-                                            .unwrap_or_default(),
-                                    )
-                                })?,
+                            Err(error) => return Err(error),
                         };
                         self.commit_native_output(native_arena)?;
                         return Ok(Some(FrameStart::Returned(value)));
@@ -9225,7 +9283,7 @@ impl Instance {
         let Some(outcome) = batch.native.outcome(raw, batch.call_depth, arena, scratch) else {
             return general(self).map(Stepped::Value);
         };
-        self.refused_growth_error(&outcome, arena, budget);
+        Self::forget_refusals(arena);
         if outcome.status >= 2 || arena.host_error.is_some() {
             if let Err(error) = self.commit_native_output(arena) {
                 return Err(push_span(error));
@@ -9269,7 +9327,7 @@ impl Instance {
     }
 
     /// After a raw call that gave up: a charge the limit refused is why (see
-    /// `refused_growth_error`), and its bytes are kept for that. One refused inside a call
+    /// `forget_refusals`), and its bytes are kept for that. One refused inside a call
     /// made from machine code is forgotten: the interpreter runs that call again and meets
     /// the limit. Nothing is charged between the call's return and this.
     fn note_refused_growth(
@@ -9284,54 +9342,21 @@ impl Instance {
         }
     }
 
-    /// The error for a result of machine code that could not be made the interpreter's value:
-    /// the allocation limit's where the limit had no room for it (`handover_fits`).
-    fn native_result_error(
-        native_arena: &NativeListArena,
-        budget: &Budget,
-        message: &str,
-        span: Span,
-    ) -> RuntimeError {
-        match native_arena.handover_refused.take() {
-            0 => RuntimeError::new("R_NATIVE_RESULT", message, span),
-            refused => guion_vm_core::allocation_limit_error(budget, refused, span),
-        }
+    /// The error for a result of machine code that could not be made the interpreter's value.
+    /// Where the limit had no room for it (`handover_fits`) the caller gives the call up
+    /// instead.
+    fn native_result_error(message: &str, span: Span) -> RuntimeError {
+        RuntimeError::new("R_NATIVE_RESULT", message, span)
     }
 
-    /// A charge that the memory limit refused machine code becomes the limit's error here, where
-    /// the memory the process holds is measured: the interpreter would be refused the same charge
-    /// at the same instruction, and handing it the function's values first would hold every one
-    /// twice, in the arena's form and in the interpreter's, past the limit.
-    fn refused_growth_error(
-        &self,
-        outcome: &NativeOutcome,
-        native_arena: &mut NativeListArena,
-        budget: &Arc<Budget>,
-    ) {
-        let refused = std::mem::take(&mut native_arena.refused_growth);
-        // A value the interpreter was to be handed, which the limit has no room for.
-        let handover = native_arena.handover_refused.take();
-        let refused = if refused == 0 { handover } else { refused };
-        if refused == 0
-            || outcome.status != 1
-            || native_arena.host_error.is_some()
-            || guion_vm_core::run_live_memory().is_none()
-        {
-            return;
-        }
-        let Some(instruction) = self
-            .artifact
-            .functions
-            .get(outcome.fault_function)
-            .and_then(|function| function.code.get(outcome.fault_ip))
-        else {
-            return;
-        };
-        native_arena.host_error = Some(guion_vm_core::allocation_limit_error(
-            budget,
-            refused,
-            instruction.span,
-        ));
+    /// A charge or a handover that the memory limit refused machine code is no error of the
+    /// program's: machine code gave the call up, what it held is freed, and the interpreter
+    /// runs the call (again from its start, or on from the frames machine code handed it) and
+    /// meets the limit itself where the program does not fit. Machine code holds values in
+    /// its own form too, so what it is refused the interpreter may still finish.
+    fn forget_refusals(native_arena: &mut NativeListArena) {
+        native_arena.refused_growth = 0;
+        native_arena.handover_refused.set(0);
     }
 
     /// What follows a native call that did not return a value: a deoptimization (the VM resumes
