@@ -5022,20 +5022,15 @@ impl NativeListArena {
             if !self.charge_or_error(piece.len(), span) {
                 return None;
             }
-            // Near the limit the text grows by less than doubling.
             let budget = self.budget;
-            let spare = || {
-                if budget.is_null() {
-                    usize::MAX
-                } else {
-                    // SAFETY: a non-null budget outlives the native invocation using this arena.
-                    unsafe { (*budget).growth_spare() }
-                }
-            };
             let Some(Value::Text(text)) = self.values.get_mut(own) else {
                 return None;
             };
-            if !SharedText::try_append_sparing(text, &piece, &spare) {
+            // Where the text has the room, nothing grows; near the limit it grows by less
+            // than doubling.
+            if !SharedText::try_append_fitting(text, &piece)
+                && !Self::append_text_sparing(text, &piece, budget)
+            {
                 return None;
             }
             drop(piece);
@@ -5066,6 +5061,20 @@ impl NativeListArena {
             }
             None => self.store_value(Value::Text(text)),
         }
+    }
+
+    /// Appends to a text that must grow for it, by what the memory held leaves to spare.
+    #[inline(never)]
+    fn append_text_sparing(text: &mut SharedText, piece: &str, budget: *const Budget) -> bool {
+        let spare = || {
+            if budget.is_null() {
+                usize::MAX
+            } else {
+                // SAFETY: a non-null budget outlives the native invocation using this arena.
+                unsafe { (*budget).growth_spare() }
+            }
+        };
+        SharedText::try_append_sparing(text, piece, &spare)
     }
 
     /// Drops the value `handle` names when it is the arena's last entry: a temporary that the

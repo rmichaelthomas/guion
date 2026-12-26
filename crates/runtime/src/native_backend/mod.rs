@@ -1470,12 +1470,56 @@ impl NativeCode {
             .unwrap_or(false)
     }
 
+    /// `invoke_raw_from`, for a call that enters machine code from outside it (`OUTER`:
+    /// nothing that runs machine code under the same budget made it) or from machine code.
+    /// The charges of the first are measured from here until it returns
+    /// (`Budget::measure_charges`); the second leaves that to the call it was made from, and
+    /// is compiled without it.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(crate) fn invoke_raw(
+        &self,
+        outer: bool,
+        index: usize,
+        args: &[i64],
+        budget: *const std::ffi::c_void,
+        depth: usize,
+        depth_limit: usize,
+        arena: &mut NativeListArena,
+        scratch: &mut NativeScratch,
+        fuel: RawFuel,
+    ) -> Option<RawOutcome> {
+        if outer {
+            self.invoke_raw_from::<true>(
+                index,
+                args,
+                budget,
+                depth,
+                depth_limit,
+                arena,
+                scratch,
+                fuel,
+            )
+        } else {
+            self.invoke_raw_from::<false>(
+                index,
+                args,
+                budget,
+                depth,
+                depth_limit,
+                arena,
+                scratch,
+                fuel,
+            )
+        }
+    }
+
     /// Calls the compiled function through `scratch`'s reused trace and output buffers and
     /// refunds the fuel it did not use. The trace buffer is filled with -1 once, when it is
     /// sized: native code writes a frame before it descends into it and puts the depth back when a
     /// call succeeds, so a frame the decoder reads was written by this call.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn invoke_raw(
+    fn invoke_raw_from<const OUTER: bool>(
         &self,
         index: usize,
         args: &[i64],
@@ -1528,16 +1572,13 @@ impl NativeCode {
         // these locals would make the common call keep them in memory.
         // What machine code charges is compared with the memory held as it adds up: its arena
         // takes room the charges do not count. A call made from machine code (an element of a
-        // batch) finds that already so and leaves it to the call it was made from.
-        // SAFETY: a non-null `budget` points to the live Budget for the whole call.
-        let whole_budget =
-            (!budget.is_null()).then(|| unsafe { &*(budget as *const guion_vm_core::Budget) });
-        let entered = whole_budget.filter(|budget| !budget.charges_measured());
-        if let Some(budget) = entered {
-            budget.measure_charges(true);
+        // batch) leaves that to the call it was made from.
+        let outer = OUTER && !budget.is_null();
+        if outer {
+            Self::measure_charges(budget, true);
         }
         let status = if depth_limit > self.own_stack_above_limit || machine_stack::on_own_stack() {
-            self.call_on_own_stack(
+            let status = self.call_on_own_stack(
                 function,
                 NativeCallWords {
                     args: args.as_ptr(),
@@ -1550,10 +1591,19 @@ impl NativeCode {
                 },
                 depth,
                 depth_limit,
-            )
+            );
+            match status {
+                Some(status) => status,
+                None => {
+                    if outer {
+                        Self::measure_charges(budget, false);
+                    }
+                    return None;
+                }
+            }
         } else {
             // SAFETY: `args` and `output` are live, properly aligned arrays for this call.
-            Some(unsafe {
+            unsafe {
                 function(
                     args.as_ptr(),
                     output_pointer,
@@ -1563,21 +1613,11 @@ impl NativeCode {
                     trace_pointer,
                     arena_pointer,
                 )
-            })
+            }
         };
-        if let Some(budget) = whole_budget {
-            // A charge the limit refused is why the function gave up (see
-            // `Runtime::refused_growth_error`). One refused inside a call made from machine
-            // code is forgotten: the interpreter runs that call again and meets the limit.
-            let refused = budget.take_refused_bytes();
-            if entered.is_some() {
-                budget.measure_charges(false);
-            }
-            if status == Some(1) {
-                arena.refused_growth = if entered.is_some() { refused } else { 0 };
-            }
+        if outer {
+            Self::measure_charges(budget, false);
         }
-        let status = status?;
         let output = &scratch.output;
         let unused_fuel = output[metadata_start + 4].max(0) as u64;
         if unused_fuel > 0 && !budget.is_null() && !fuel.keep_unused {
@@ -1593,6 +1633,14 @@ impl NativeCode {
             fault_function: output[metadata_start + 2].max(0) as usize,
             calls: output[metadata_start + 3].max(0) as usize,
         })
+    }
+
+    /// Says that machine code runs under `budget` from here (`on`), or no longer does.
+    #[cold]
+    #[inline(never)]
+    fn measure_charges(budget: *const std::ffi::c_void, on: bool) {
+        // SAFETY: the caller passes a non-null pointer to the live Budget for the whole call.
+        unsafe { (*(budget as *const guion_vm_core::Budget)).measure_charges(on) };
     }
 
     /// The words a record-returning call left in the scratch output, as its result.
@@ -1700,13 +1748,6 @@ pub(crate) struct RawFuel {
     /// The unused fuel stays with the caller (it is in `RawOutcome::unused_fuel`) instead of
     /// going back to the budget.
     pub keep_unused: bool,
-}
-
-impl RawFuel {
-    pub(crate) const NONE: Self = Self {
-        handed: 0,
-        keep_unused: false,
-    };
 }
 
 /// What a call returned, before any decoding.

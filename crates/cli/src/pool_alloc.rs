@@ -557,6 +557,9 @@ unsafe fn pop_region(shared: &mut SharedState, size: usize) -> Option<(*mut u8, 
 /// Hands the thread's free lists to `shared`, waiting at most `spins` attempts for its lock. The
 /// thread keeps its bump region and goes on as before. If the lock cannot be taken the lists
 /// stay where they are.
+// Out of line: its lists take a frame the path of every free would otherwise set up.
+#[cold]
+#[inline(never)]
 unsafe fn hand_over(local: &mut Local, shared: &Shared, spins: usize) {
     if local.retired {
         return;

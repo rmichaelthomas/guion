@@ -1276,6 +1276,9 @@ impl Drop for CarriedFuel {
 /// What a batch holds fixed across its elements.
 struct BatchTarget {
     fuel: CarriedFuel,
+    /// The batch was opened by the interpreter: each element enters machine code from outside
+    /// it (`NativeCode::invoke_raw`).
+    outer: bool,
     /// Native calls made and not yet added to the instance's count.
     calls: std::cell::Cell<usize>,
     /// The target and everything it calls print and read nothing, so the output base the arena
@@ -7135,8 +7138,10 @@ impl Instance {
             let native_code = self.native_code.clone();
             let call_depth_limit = self.policy.call_depth_limit;
             let fuel_before = budget.remaining.load(Ordering::Relaxed);
+            let outer = !budget.charges_measured();
             if let Some(outcome) = native_code.as_ref().and_then(|native| {
                 let raw = native.invoke_raw(
+                    outer,
                     index,
                     native_args,
                     Arc::as_ptr(budget) as *const std::ffi::c_void,
@@ -7144,8 +7149,12 @@ impl Instance {
                     call_depth_limit,
                     native_arena,
                     scratch,
-                    native_backend::RawFuel::NONE,
+                    native_backend::RawFuel {
+                        handed: 0,
+                        keep_unused: false,
+                    },
                 )?;
+                Self::note_refused_growth(&raw, native_arena, budget, outer);
                 native.outcome(raw, depth, native_arena, scratch)
             }) {
                 self.native_calls
@@ -8480,6 +8489,7 @@ impl Instance {
         }
         let batch = BatchTarget {
             fuel: CarriedFuel::new(budget),
+            outer: !budget.charges_measured(),
             calls: std::cell::Cell::new(0),
             effect_free: native.effect_free(target),
             native,
@@ -8924,6 +8934,7 @@ impl Instance {
             ..
         } = &mut *entry;
         let raw = batch.native.invoke_raw(
+            batch.outer,
             batch.index,
             words,
             Arc::as_ptr(budget) as *const std::ffi::c_void,
@@ -9089,6 +9100,7 @@ impl Instance {
         let depth_limit = self.policy.call_depth_limit;
         let handed = batch.fuel.take();
         let Some(raw) = batch.native.invoke_raw(
+            batch.outer,
             batch.index,
             words,
             Arc::as_ptr(budget) as *const std::ffi::c_void,
@@ -9191,6 +9203,7 @@ impl Instance {
         if carry_fuel && raw.unused_fuel > 0 {
             budget.refund(raw.unused_fuel);
         }
+        Self::note_refused_growth(&raw, arena, budget, batch.outer);
         let Some(outcome) = batch.native.outcome(raw, batch.call_depth, arena, scratch) else {
             return general(self).map(Stepped::Value);
         };
@@ -9234,6 +9247,22 @@ impl Instance {
                 .run_guest_frame_stack(frames, budget.clone())
                 .map(Stepped::Value)
                 .map_err(push_span),
+        }
+    }
+
+    /// After a raw call that gave up: a charge the limit refused is why (see
+    /// `refused_growth_error`), and its bytes are kept for that. One refused inside a call
+    /// made from machine code is forgotten: the interpreter runs that call again and meets
+    /// the limit. Nothing is charged between the call's return and this.
+    fn note_refused_growth(
+        raw: &native_backend::RawOutcome,
+        native_arena: &mut NativeListArena,
+        budget: &Budget,
+        outer: bool,
+    ) {
+        if raw.status == 1 {
+            let refused = budget.take_refused_bytes();
+            native_arena.refused_growth = if outer { refused } else { 0 };
         }
     }
 
