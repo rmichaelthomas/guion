@@ -18,7 +18,7 @@ For the conclusions, precise product identities, benchmark ratios and intervals,
 - `release.json`, `target-runs/release-*.json`: release checks and per-target attempt reports.
 - `performance.json`, `performance-host.json`: installed performance command record and complete raw host measurements, samples, intervals, correctness checks, memory, and package sizes.
 - `builders.json`: fresh matched builder cohort summary; individual reports and source/delivery evidence are under [`../builder/`](../builder/).
-- `closeout-schema.json`: schema-only check; it does not claim product closeout.
+- `closeout-schema.json`: historical schema-only check, last recorded for 0.17.0; it does not claim product closeout. `cargo xtask closeout --check-schema` prints its report and no longer writes this file.
 - `closeout.json`: final historical Veritas completion audit.
 
 Reports under `target-runs/` record individual attempts. Some are explicitly incomplete; do not use them alone to claim a full target gate passed. Consult the aggregate report and the evidence index for the correct cohort interpretation.

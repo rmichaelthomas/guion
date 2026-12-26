@@ -93,6 +93,40 @@ fn completion_schema_accepts_numeric_task_ids() {
 }
 
 #[test]
+fn checking_the_schema_leaves_the_tree_unchanged() {
+    let tree = TempTree::new();
+    let results = tree.path().join("evaluation/completion/results");
+    fs::create_dir_all(&results).expect("create result directory");
+    fs::write(
+        tree.path().join("evaluation/completion/status.json"),
+        r#"{
+          "schema_version": 1,
+          "current_task": 2,
+          "next_command": "cargo xtask conformance",
+          "source_state": {},
+          "evidence_paths": [],
+          "required_evidence": [],
+          "required_targets": [],
+          "target_evidence_paths": [],
+          "required_check_ids": [],
+          "unsatisfied_goal_ids": ["G1"],
+          "completed_tasks": [1]
+        }"#,
+    )
+    .expect("write status fixture");
+    let report = results.join("closeout-schema.json");
+    fs::write(&report, "committed").expect("write the committed report");
+
+    let exit = xtask::runner::run(tree.path(), &["closeout".into(), "--check-schema".into()]);
+
+    assert_eq!(exit, 0);
+    assert_eq!(
+        fs::read_to_string(&report).expect("read the committed report"),
+        "committed"
+    );
+}
+
+#[test]
 fn closeout_requires_release_and_performance_from_the_same_final_snapshot() {
     let tree = TempTree::new();
     let results = tree.path().join("evaluation/completion/results");
