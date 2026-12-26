@@ -3088,9 +3088,19 @@ impl NativeListArena {
                     }
                 }
             }),
-            Type::Int | Type::Bool | Type::Float64 | Type::Text => {
-                self.store_native_list(&value, &item, false)
-            }
+            Type::Int | Type::Bool | Type::Float64 => self.store_native_list(&value, &item, false),
+            // A list of texts is stored as one the arena made: this one is held by what it
+            // was read out of.
+            Type::Text => self
+                .store_native_list(&value, &item, false)
+                .inspect(|list| {
+                    if self.handle_list(*list).is_some() {
+                        // SAFETY: the list was just stored, and is one of handles.
+                        unsafe {
+                            (*(*list as usize as *mut NativeHandleList)).owned = false;
+                        }
+                    }
+                }),
             _ => None,
         }?;
         self.adopted_lists.try_reserve(1).ok()?;
@@ -4576,11 +4586,10 @@ impl NativeListArena {
     }
 
     /// `list_result_value` for the list a call from the interpreter returned, which the arena
-    /// has no more use for. A large list is not held twice: a list of `Float64` hands over the
-    /// buffer it was built in, and any other is made from the end of its buffer, which is given
-    /// back to the system by halves as the interpreter's list fills (`hand_over_words`). One
-    /// that the memory limit has no room for is refused before anything is made
-    /// (`handover_fits`).
+    /// has no more use for. A large list of `Float64` hands over the buffer it was built in.
+    /// Any other large list that the memory limit has no room to hold twice is made in the
+    /// buffer it was built in (`hand_over_words`), and one the limit has no room for at all is
+    /// refused before anything is made (`handover_fits`).
     pub(crate) fn take_list_result(
         &mut self,
         handle: i64,
@@ -4635,6 +4644,11 @@ impl NativeListArena {
                     }
                     _ => return self.list_result_value(handle, item),
                 };
+                // With room for both forms the list is made beside the buffer, which costs
+                // less than moving the buffer's pages.
+                if self.second_form_fits(held.saturating_mul(size_of::<Value>())) {
+                    return self.list_result_value(handle, item);
+                }
                 let capacity = self.handover_capacity(held, len, 0)?;
                 let mut words = std::mem::take(self.int_storage.get_mut(storage_id)?);
                 // SAFETY: the buffer is the descriptor's, which holds `len` items machine code
@@ -4670,7 +4684,15 @@ impl NativeListArena {
                     }
                     _ => return self.list_result_value(handle, item),
                 };
-                let capacity = self.handover_capacity(held, len, self.item_form_bytes(item))?;
+                let each = self.item_form_bytes(item);
+                // As for a list of `Int`.
+                if self.second_form_fits(
+                    held.saturating_mul(size_of::<Value>())
+                        .saturating_add(len.saturating_mul(each)),
+                ) {
+                    return self.list_result_value(handle, item);
+                }
+                let capacity = self.handover_capacity(held, len, each)?;
                 let mut words = std::mem::take(self.handle_storage.get_mut(storage_id)?);
                 // SAFETY: as for a list of `Int`.
                 unsafe { words.set_len(len) };

@@ -103,6 +103,20 @@ pub fn return_freed_pages(on: bool) {
     RETURN_FREED.store(on, Ordering::Relaxed);
 }
 
+/// What freeing a block of `RETURNED_BLOCK_BYTES` or more does before the block goes back to
+/// the system allocator. Out of line, so that a free of any other block sets up nothing for it.
+///
+/// # Safety
+/// As `return_pages`.
+#[cold]
+#[inline(never)]
+unsafe fn free_large(block: *mut u8, size: usize) {
+    if RETURN_FREED.load(Ordering::Relaxed) {
+        // SAFETY: the caller's.
+        unsafe { return_pages(block, size) };
+    }
+}
+
 /// Replaces the whole pages inside a block that is about to be freed with pages that hold
 /// nothing, so the old ones leave the process.
 ///
@@ -1077,9 +1091,9 @@ unsafe impl GlobalAlloc for PoolAllocator {
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if !is_small(&layout) {
             HELD_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
-            if layout.size() >= RETURNED_BLOCK_BYTES && RETURN_FREED.load(Ordering::Relaxed) {
+            if layout.size() >= RETURNED_BLOCK_BYTES {
                 // SAFETY: the block is the caller's to free, `layout.size()` bytes long.
-                unsafe { return_pages(block, layout.size()) };
+                unsafe { free_large(block, layout.size()) };
             }
             return unsafe { System.dealloc(block, layout) };
         }

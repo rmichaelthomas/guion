@@ -12301,7 +12301,8 @@ unsafe extern "C" fn native_list_push_value(
     native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
 }
 
-/// `set xs = list_push(xs, v)` on a list local of `Int` or `Bool` (`Op::ListPushLocal`) whose
+/// `set xs = list_push(xs, v)` on a list local of `Int`, `Bool`, `Float64` or `Text`
+/// (`Op::ListPushLocal`) whose
 /// holders machine code counts at run time (`native_backend::counted_list_push_local`): the
 /// interpreter's push on its local, decided as the interpreter decides it. A list nothing else
 /// holds (`held` is 0 and the list is marked owned) is appended to in place, charged as
@@ -12317,12 +12318,24 @@ unsafe extern "C" fn native_list_push_local_counted(
     kind: i64,
     held: i64,
 ) -> i64 {
-    if arena.is_null() || list == 0 || !matches!(kind, NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND)
+    if arena.is_null()
+        || list == 0
+        || !matches!(
+            kind,
+            NATIVE_LIST_INT_KIND
+                | NATIVE_LIST_BOOL_KIND
+                | NATIVE_LIST_FLOAT_KIND
+                | NATIVE_LIST_HANDLE_KIND
+        )
     {
         return 0;
     }
-    // SAFETY: a list local of `Int` or `Bool` holds a live `NativeIntList` descriptor.
-    let owned = unsafe { (*(list as usize as *const NativeIntList)).owned };
+    // SAFETY: a list local holds a live descriptor of its kind.
+    let owned = match kind {
+        NATIVE_LIST_FLOAT_KIND => unsafe { (*(list as usize as *const NativeFloatList)).owned },
+        NATIVE_LIST_HANDLE_KIND => unsafe { (*(list as usize as *const NativeHandleList)).owned },
+        _ => unsafe { (*(list as usize as *const NativeIntList)).owned },
+    };
     if held == 0 && owned {
         // SAFETY: as above; `native_list_push` handles a list a closure also holds.
         return unsafe {
@@ -12344,7 +12357,16 @@ unsafe extern "C" fn native_list_push_local_counted(
         .saturating_mul(2)
         .max(header.len.saturating_add(1))
         .max(4);
-    let bytes = size_of::<Vec<Value>>().saturating_add(grown.saturating_mul(size_of::<Value>()));
+    // A list of `Float64` the interpreter holds as boxed values stays boxed when it is copied
+    // for a push, which no list of the arena's is: the interpreter makes that copy.
+    if kind == NATIVE_LIST_FLOAT_KIND && header.value_list {
+        return 0;
+    }
+    let bytes = if header.value_list {
+        size_of::<Vec<Value>>().saturating_add(grown.saturating_mul(size_of::<Value>()))
+    } else {
+        size_of::<Vec<Float64>>().saturating_add(grown.saturating_mul(size_of::<Float64>()))
+    };
     // The copy holds exactly the items, and the push grows it as the interpreter's copy grows.
     // SAFETY: nothing has changed the list since its header was read.
     let mut words = unsafe { header.words() };
@@ -12352,7 +12374,7 @@ unsafe extern "C" fn native_list_push_local_counted(
         return 0;
     }
     words.push(value);
-    native_store_updated_list(arena, kind, true, words).unwrap_or(0)
+    native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
 }
 
 /// `list_set(xs, index, value)` that hands back a list (`Op::ListSet`), decided as the

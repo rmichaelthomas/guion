@@ -246,8 +246,7 @@ fn loop_that_prints_a_map(n: Int) -> Int:
         set i = i + 1
     return len(m)
 
-# What the row still leaves to the interpreter among the updates of a list something else holds:
-# a list of Float64 or Text, an update in a loop, and a literal whose name is set twice.
+# A list of Float64 or Text that something else holds is updated as one of Int is.
 fn updates_a_float_list_parameter_through_a_second_name(xs: List[Float64], k: Float64) -> Int:
     var ys = xs
     set ys = list_push(ys, k)
@@ -260,6 +259,8 @@ fn updates_a_text_list_parameter_through_a_second_name(xs: List[Text], k: Text) 
     set ys[0] = k
     return len(ys) + len(xs)
 
+# What the row still leaves to the interpreter among the updates of a list something else holds:
+# an update in a loop, and a literal whose name is set twice.
 fn updates_a_list_parameter_through_a_second_name_in_a_loop(xs: List[Int], k: Int) -> Int:
     var ys = xs
     var i = 0

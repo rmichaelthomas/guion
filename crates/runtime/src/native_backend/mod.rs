@@ -3117,6 +3117,13 @@ pub(crate) fn list_local_is_exclusive_in(
     .is_ok()
 }
 
+/// The items of a list whose push and whose `set xs[i] = v` machine code decides at run time
+/// from the list's `owned` mark (`counted_list_push_local`, `counted_list_set_local`): the
+/// mark is kept for these lists wherever something else comes to hold one.
+pub(crate) fn counted_list_item(item: &Type) -> bool {
+    matches!(item, Type::Int | Type::Bool | Type::Float64 | Type::Text)
+}
+
 /// Whether `set xs[i] = v` on the list local `slot` (`Op::ListSetLocal`) is decided at run time
 /// as a counted push is (`counted_list_push_local`): the local is not proven to hold its list
 /// alone, and no other way of telling who holds it applies. Only where the update could not be
@@ -6226,8 +6233,16 @@ fn find_native_types(
             .is_some_and(is_kept_item);
         // Who holds a row taken out of a list was found when it was taken.
         let taken = taken_rows.get(slot) == Some(&true);
+        // A list of texts is looked at where its holders are counted at run time.
+        let counted = stack_at_ip
+            .get(ip)
+            .and_then(Option::as_ref)
+            .and_then(|stack| stack.last())
+            .is_some_and(|ty| *ty == Type::Text)
+            && counted_list_set_local(function, functions, slot);
         if kept
             && !taken
+            && !counted
             && !is_followed(slot)
             && !list_local_is_exclusive_in(function, functions, slot)
         {
@@ -6236,8 +6251,8 @@ fn find_native_types(
         }
     }
     // A push to a list local whose holders are counted at run time (`counted_list_push_local`)
-    // is made in machine code for lists of `Int` and `Bool`, whose copies the arena makes as the
-    // interpreter makes them.
+    // or a set of an item of one is made in machine code for lists of `Int`, `Bool`, `Float64`
+    // and `Text`: the arena makes their copies as the interpreter makes them.
     if !followed_lists.is_empty() {
         for (ip, instruction) in function.code.iter().enumerate() {
             let Some(slot) = collections::list_update_slot(&instruction.op) else {
@@ -6273,7 +6288,7 @@ fn find_native_types(
                 .get(ip)
                 .and_then(Option::as_ref)
                 .and_then(|stack| stack.last())
-                .is_some_and(|ty| matches!(ty, Type::Int | Type::Bool));
+                .is_some_and(counted_list_item);
             if counted && !item_ok {
                 *blocking_ip = Some(ip);
                 return None;
