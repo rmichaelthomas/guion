@@ -245,6 +245,44 @@ fn a_program_the_interpreter_is_refused_is_refused_in_machine_code() {
     stays_inside("parallel-results", &results);
 }
 
+/// Results waiting to be counted are not held past the limit, however many items follow.
+#[test]
+fn many_results_of_a_parallel_map_stay_inside_the_limit() {
+    let items = ["450000"; 40].join(", ");
+    let results = format!(
+        "{BUILD_INTS}fn main() -> Unit:\n    let made = parallel_map([{items}], build, 4)\n    print(len(unwrap(made)))\n"
+    );
+    stays_inside("many-parallel-results", &results);
+}
+
+/// The item the limit refuses is the one a single worker is refused at: what the other items
+/// hold in the process does not count against it.
+#[test]
+fn a_parallel_map_is_refused_at_the_same_item_with_any_number_of_workers() {
+    let dir = scratch("parallel-same-item");
+    let refused_at = |workers: usize| {
+        let source = format!(
+            "{BUILD_INTS}fn main() -> Unit:\n    let made = parallel_map([450000, 450000, 450000, 450000, 450000, 450000, 450000, 450000], build, {workers})\n    print(len(unwrap(made)))\n"
+        );
+        std::fs::write(dir.join("main.gu"), source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(["run", "--no-cache", "main.gu"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stderr).into_owned();
+        let start = report
+            .find("TaskError(")
+            .unwrap_or_else(|| panic!("{workers} workers: {report}"));
+        report[start..].split(',').next().unwrap().to_string()
+    };
+    let alone = refused_at(1);
+    for _ in 0..8 {
+        assert_eq!(refused_at(4), alone);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A call machine code gives up while it holds a list of texts is run again by the
 /// interpreter.
 #[test]

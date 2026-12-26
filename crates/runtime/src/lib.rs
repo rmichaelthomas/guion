@@ -9936,8 +9936,14 @@ impl Instance {
         };
         let len = items.values.len();
         let (sender, receiver) = mpsc::channel();
+        // What the results waiting to be counted have been charged. They are held beside what the
+        // items still running hold, so past half of what the call may use a result is dropped
+        // and no further item is started: those run again in order, if the call gets that far.
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let usable = started_alloc.saturating_sub(floor) / 2;
         let mut handles = Vec::new();
         for worker_id in 0..worker_count {
+            let waiting = waiting.clone();
             let items = items.duplicate();
             let next = next.clone();
             let failed_at = failed_at.clone();
@@ -9952,6 +9958,9 @@ impl Instance {
                 let mut used_alloc = 0usize;
                 let mut used_steps = 0u64;
                 loop {
+                    if !exact && !items.effectful && waiting.load(Ordering::SeqCst) > usable {
+                        break;
+                    }
                     let index = assigned_index
                         .take()
                         .unwrap_or_else(|| next.fetch_add(1, Ordering::Relaxed));
@@ -10004,6 +10013,15 @@ impl Instance {
                             if running_now != usize::MAX && running_now > index {
                                 flags[other].store(true, Ordering::SeqCst);
                             }
+                        }
+                    }
+                    if !exact && !items.effectful {
+                        let before = waiting.fetch_add(run.net(), Ordering::SeqCst);
+                        if before.saturating_add(run.net()) > usable {
+                            run.result = Ok(Value::Unit);
+                            run.output.clear();
+                            run.errors.clear();
+                            run.capped_out = true;
                         }
                     }
                     let _ = sender.send((index, run));
@@ -10593,6 +10611,7 @@ impl ParallelItems {
                     self.allocation_limit,
                     alloc.min(cap),
                 );
+                pool.hold_apart();
                 if cap < alloc {
                     pool.limit_to_share();
                 }
