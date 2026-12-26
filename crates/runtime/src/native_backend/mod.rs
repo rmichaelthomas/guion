@@ -1527,11 +1527,15 @@ impl NativeCode {
         // argument passed by value: batches make this call once per element, and a closure over
         // these locals would make the common call keep them in memory.
         // What machine code charges is compared with the memory held as it adds up: its arena
-        // takes room the charges do not count.
+        // takes room the charges do not count. A call made from machine code (an element of a
+        // batch) finds that already so and leaves it to the call it was made from.
         // SAFETY: a non-null `budget` points to the live Budget for the whole call.
-        let measured_budget =
+        let whole_budget =
             (!budget.is_null()).then(|| unsafe { &*(budget as *const guion_vm_core::Budget) });
-        let was_measured = measured_budget.is_some_and(|budget| budget.measure_charges(true));
+        let entered = whole_budget.filter(|budget| !budget.charges_measured());
+        if let Some(budget) = entered {
+            budget.measure_charges(true);
+        }
         let status = if depth_limit > self.own_stack_above_limit || machine_stack::on_own_stack() {
             self.call_on_own_stack(
                 function,
@@ -1561,13 +1565,16 @@ impl NativeCode {
                 )
             })
         };
-        if let Some(budget) = measured_budget {
-            budget.measure_charges(was_measured);
+        if let Some(budget) = whole_budget {
             // A charge the limit refused is why the function gave up (see
-            // `Runtime::refused_growth_error`).
+            // `Runtime::refused_growth_error`). One refused inside a call made from machine
+            // code is forgotten: the interpreter runs that call again and meets the limit.
             let refused = budget.take_refused_bytes();
+            if entered.is_some() {
+                budget.measure_charges(false);
+            }
             if status == Some(1) {
-                arena.refused_growth = refused;
+                arena.refused_growth = if entered.is_some() { refused } else { 0 };
             }
         }
         let status = status?;
@@ -2189,6 +2196,7 @@ enum Query {
     KeepsNothing(usize),
     OwnerTrackedCallee,
     FreshArrays,
+    FreshArrayLists,
     ArrayReturnsOrParameters,
     ArrayExclusive(usize),
     ArrayParameterReadOrReturned(usize),
@@ -2238,6 +2246,8 @@ type Shape = (Rc<Vec<Option<usize>>>, Option<Rc<Vec<bool>>>);
 enum LocalFact {
     Followed,
     RowLists,
+    CountedSet,
+    CountedPush,
 }
 
 /// Keeps the answers of these analyses, and the facts about each function they start from, while
@@ -3066,6 +3076,72 @@ pub(crate) fn list_local_is_exclusive_in(
     .is_ok()
 }
 
+/// Whether `set xs[i] = v` on the list local `slot` (`Op::ListSetLocal`) is decided at run time
+/// as a counted push is (`counted_list_push_local`): the local is not proven to hold its list
+/// alone, and no other way of telling who holds it applies. Only where the update could not be
+/// made in place without a look: the local is also pushed to, or it is a copy of another name
+/// (`var ys = xs`) that is not proven to stay the same list.
+pub(crate) fn counted_list_set_local(
+    function: &Function,
+    functions: &[Function],
+    slot: usize,
+) -> bool {
+    // Asked for every `set xs[i] = v` of a function: answered once for each local that has one.
+    local_fact(LocalFact::CountedSet, function, || {
+        let mut updated = vec![false; function.local_count];
+        for instruction in &function.code {
+            if let Op::ListSetLocal(slot) = instruction.op {
+                if let Some(entry) = updated.get_mut(slot) {
+                    *entry = true;
+                }
+            }
+        }
+        updated
+            .into_iter()
+            .enumerate()
+            .map(|(slot, updated)| {
+                updated && find_counted_list_set_local(function, functions, slot)
+            })
+            .collect()
+    })
+    .get(slot)
+    .copied()
+    .unwrap_or(false)
+}
+
+fn find_counted_list_set_local(function: &Function, functions: &[Function], slot: usize) -> bool {
+    let needs_a_look = || {
+        let Some(flow) = ListFlow::new(function, functions) else {
+            return false;
+        };
+        function.code.iter().enumerate().any(|(ip, instruction)| {
+            collections::list_growth_slot(&instruction.op) == Some(slot)
+                || (matches!(instruction.op, Op::Store(stored) if stored == slot)
+                    && ip > 0
+                    && matches!(function.code[ip - 1].op, Op::Load(_))
+                    && !flow.alias_stores.get(ip).copied().unwrap_or(false))
+                // A record or map literal took the list.
+                || (matches!(instruction.op, Op::Load(loaded) if loaded == slot)
+                    && result_consumer(&flow, ip).is_some_and(|(consumer, _)| {
+                        matches!(function.code[consumer].op, Op::MakeRecord(_, _) | Op::MakeMap(_))
+                    }))
+        })
+    };
+    slot >= function.parameters.len()
+        && needs_a_look()
+        && !list_local_is_exclusive_in(function, functions, slot)
+        && followed_list_locals(function, functions).get(slot) != Some(&true)
+        && !collections::taken_row_locals(function)
+            .get(slot)
+            .copied()
+            .unwrap_or(false)
+        && !collections::row_list_locals(function, functions)
+            .get(slot)
+            .copied()
+            .unwrap_or(false)
+        && counted_list_push_local(function, functions, slot)
+}
+
 /// Whether a push to the list local `slot` (`set xs = list_push(xs, v)`, `Op::ListPushLocal`)
 /// that is not proven to hold its list alone can be decided at run time as the interpreter
 /// decides it: every list the local holds is one the function follows (`OwnerTracking`, with
@@ -3081,6 +3157,44 @@ pub(crate) fn counted_list_push_local(
     functions: &[Function],
     slot: usize,
 ) -> bool {
+    // Asked for every update of a function: answered once for each local that has one.
+    local_fact(LocalFact::CountedPush, function, || {
+        // Only a local that is updated, or is a copy of another name, in a function that
+        // updates some list.
+        let mut updated = vec![false; function.local_count];
+        let mut updates = false;
+        for (ip, instruction) in function.code.iter().enumerate() {
+            let slot = match instruction.op {
+                Op::Store(slot) if ip > 0 && matches!(function.code[ip - 1].op, Op::Load(_)) => {
+                    Some(slot)
+                }
+                ref op => {
+                    let slot = collections::list_update_slot(op);
+                    updates |= slot.is_some();
+                    slot
+                }
+            };
+            if let Some(entry) = slot.and_then(|slot| updated.get_mut(slot)) {
+                *entry = true;
+            }
+        }
+        if !updates {
+            updated.fill(false);
+        }
+        updated
+            .into_iter()
+            .enumerate()
+            .map(|(slot, updated)| {
+                updated && find_counted_list_push_local(function, functions, slot)
+            })
+            .collect()
+    })
+    .get(slot)
+    .copied()
+    .unwrap_or(false)
+}
+
+fn find_counted_list_push_local(function: &Function, functions: &[Function], slot: usize) -> bool {
     let Some(flow) = ListFlow::new(function, functions) else {
         return false;
     };
@@ -3091,7 +3205,7 @@ pub(crate) fn counted_list_push_local(
             if target <= at
                 && function.code[target..=at]
                     .iter()
-                    .any(|inner| collections::list_growth_slot(&inner.op) == Some(slot)))
+                    .any(|inner| collections::list_update_slot(&inner.op) == Some(slot)))
     });
     let tracking = OwnerTracking {
         flow,
@@ -3422,6 +3536,11 @@ impl<'a> OwnerTracking<'a> {
             Op::GetField(_, _) if self.counted_pushes && !self.own_lists => {
                 field_of_a_kept_parameter(&self.flow, producer)
             }
+            // A list read out of a map that a local holds unchanged for the whole call: the
+            // map keeps holding it, as the record above does.
+            Op::Index if self.counted_pushes && !self.own_lists => {
+                item_of_a_kept_map(&self.flow, producer)
+            }
             Op::ListPush => self.update_site(producer, assumed),
             Op::ListSet => self.update_site(producer, assumed),
             Op::Call(target, argc) => {
@@ -3477,6 +3596,12 @@ impl<'a> OwnerTracking<'a> {
             Op::Return | Op::Pop => true,
             Op::Print if self.own_lists => true,
             Op::Store(slot) => self.local(*slot, assumed),
+            // A record or map literal that a local then holds unchanged for the whole call:
+            // machine code marks the list as held where the literal is made, and every later
+            // update copies it first, as the interpreter does.
+            Op::MakeRecord(_, _) | Op::MakeMap(_) if self.counted_pushes && !self.own_lists => {
+                held_by_a_kept_literal(&self.flow, consumer)
+            }
             Op::ListPush | Op::ListSet => operand == 0,
             // A list of rows holds it from then on, as one a row was read out of does.
             op if self.own_lists && collections::joins_rows(op, operand) => {
@@ -3510,7 +3635,7 @@ impl<'a> OwnerTracking<'a> {
                     .is_some_and(|producer| self.source(producer, assumed)),
                 op if collections::list_growth_slot(op) == Some(slot) => self.counted_pushes,
                 op if collections::list_update_slot(op) == Some(slot) => {
-                    self.own_lists && matches!(op, Op::ListSetLocal(_))
+                    (self.own_lists || self.counted_pushes) && matches!(op, Op::ListSetLocal(_))
                 }
                 Op::Load(loaded) if *loaded == slot => self.use_keeps_nothing(ip, assumed),
                 _ => true,
@@ -3664,8 +3789,29 @@ pub(crate) fn owner_sensitive_functions(functions: &[Function]) -> Vec<bool> {
                         || (matches!(instruction.op, Op::ListSet)
                             && owner_tracked_update(function, functions, ip))
                 })
+                // An update of a local decided at run time is charged by the room the
+                // interpreter's list has, and marks made on a list here are undone by the caller.
+                || counts_local_updates(function, functions)
         })
         .collect()
+}
+
+/// Whether some update of a list local of `function` is decided at run time from the list's
+/// `owned` mark and the function's other names of it (`counted_list_push_local`,
+/// `counted_list_set_local`).
+pub(crate) fn counts_local_updates(function: &Function, functions: &[Function]) -> bool {
+    function
+        .code
+        .iter()
+        .any(|instruction| match instruction.op {
+            Op::ListSetLocal(slot) => counted_list_set_local(function, functions, slot),
+            // A push, an insertion or a removal.
+            ref op => collections::list_growth_slot(op).is_some_and(|slot| {
+                !list_local_is_exclusive_in(function, functions, slot)
+                    && followed_list_locals(function, functions).get(slot) != Some(&true)
+                    && counted_list_push_local(function, functions, slot)
+            }),
+        })
 }
 
 /// The stores that copy a list local into another that the analysis proved harmless.
@@ -3826,6 +3972,8 @@ pub(crate) fn array_reuse_plan(
             Op::GetField(_, _) | Op::Index | Op::Unwrap | Op::TryResult if inside_a_local => {
                 ArrayHeld::Held
             }
+            // The list was a temporary that held the array alone, and it is gone.
+            Op::Index if item_of_a_fresh_array_list(&flow, ip) => ArrayHeld::Fresh,
             Op::Call(target, _) if function_returns_fresh_arrays(functions, *target) => {
                 ArrayHeld::Fresh
             }
@@ -3913,6 +4061,110 @@ fn field_of_a_kept_parameter(flow: &ListFlow<'_>, producer: usize) -> bool {
             _ => return false,
         }
     }
+}
+
+/// The first `set xs[i] = v` on a list local that follows a record literal whose record can hold
+/// a list of the local's type.
+fn record_holds_updated_list(
+    function: &Function,
+    records: &[guion_model::RecordDefinition],
+    locals_at_ip: &[Option<Rc<Vec<Option<Type>>>>],
+) -> Option<usize> {
+    let first_update = function
+        .code
+        .iter()
+        .position(|instruction| matches!(instruction.op, Op::ListSetLocal(_)))?;
+    let made: Vec<Type> = function.code[..first_update]
+        .iter()
+        .filter_map(|instruction| match instruction.op {
+            Op::MakeRecord(record, _) if collections::record_may_hold_a_list(record, records) => {
+                Some(match records.get(record) {
+                    Some(record) => Type::Record(record.name.to_string()),
+                    None => Type::Unit,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    if made.is_empty() {
+        return None;
+    }
+    function
+        .code
+        .iter()
+        .enumerate()
+        .find_map(|(ip, instruction)| {
+            let Op::ListSetLocal(slot) = instruction.op else {
+                return None;
+            };
+            let list = locals_at_ip
+                .get(ip)
+                .and_then(Option::as_ref)
+                .and_then(|locals| locals.get(slot))
+                .and_then(Option::as_ref);
+            let held = match list {
+                Some(list) => made.iter().any(|record| {
+                    *record == Type::Unit || may_contain_value(record, list, records)
+                }),
+                // Never reached, so never run.
+                None => locals_at_ip.get(ip).is_some_and(Option::is_some),
+            };
+            held.then_some(first_update)
+        })
+}
+
+/// Whether an instruction updates the local `slot` in place.
+fn updates_local_in_place(op: &Op, slot: usize) -> bool {
+    matches!(op, Op::ListPushLocal(updated)
+        | Op::ListSetLocal(updated)
+        | Op::JsonPushLocal(updated)
+        | Op::JsonSetLocal(updated)
+        | Op::ArraySetLocal(updated)
+        | Op::CollectionLocal(_, updated) if *updated == slot)
+}
+
+/// Whether the local `slot` is set once, outside every loop, and never updated in place.
+fn local_kept_unchanged(flow: &ListFlow<'_>, slot: usize) -> bool {
+    local_kept_for_the_call(flow, slot)
+        && !flow
+            .function
+            .code
+            .iter()
+            .any(|instruction| updates_local_in_place(&instruction.op, slot))
+}
+
+/// Whether the record or map literal at `literal` is stored right there in a local that holds
+/// it unchanged for the whole call (`let b = Bag(1, xs)`, `let m = {"a": xs}`): what the
+/// literal holds is then held at every later point of the call.
+fn held_by_a_kept_literal(flow: &ListFlow<'_>, literal: usize) -> bool {
+    let function = flow.function;
+    if flow.jump_targets.get(literal + 1).copied().unwrap_or(true) {
+        return false;
+    }
+    matches!(function.code.get(literal + 1).map(|next| &next.op),
+        Some(Op::Store(holder))
+            if *holder >= function.parameters.len() && local_kept_unchanged(flow, *holder))
+}
+
+/// Whether the item read at `producer` reads a map that a local holds unchanged for the whole
+/// call: a map parameter the function never stores to, or a local set once to a map literal.
+fn item_of_a_kept_map(flow: &ListFlow<'_>, producer: usize) -> bool {
+    let function = flow.function;
+    let Some(container) = operand_producer(flow, producer, 1) else {
+        return false;
+    };
+    let Op::Load(slot) = function.code[container].op else {
+        return false;
+    };
+    let is_map = if slot < function.parameters.len() {
+        matches!(function.parameters[slot], Type::Map(_))
+    } else {
+        function.code.windows(2).any(|pair| {
+            matches!(pair[0].op, Op::MakeMap(_) | Op::MakeTypedMap(_))
+                && matches!(pair[1].op, Op::Store(stored) if stored == slot)
+        })
+    };
+    is_map && local_kept_unchanged(flow, slot)
 }
 
 /// Whether the local `slot` holds one value from where it is first set until the call returns:
@@ -4160,6 +4412,7 @@ fn array_local_is_exclusive_unchecked(flow: &ListFlow<'_>, local: usize) -> Resu
                         Op::Call(target, _) => {
                             function_returns_fresh_arrays(flow.functions, *target)
                         }
+                        Op::Index => item_of_a_fresh_array_list(flow, ip - 1),
                         _ => false,
                     };
                 if !made_here {
@@ -4206,6 +4459,74 @@ fn array_load_consumer<'a>(flow: &'a ListFlow<'_>, ip: usize) -> Option<&'a Op> 
         }
         return Some(&instruction.op);
     }
+}
+
+/// Whether the item read at `ip` reads an array out of a temporary list that held it alone
+/// (`make_rows()[0]`): the list is the result of a call to a function that returns list literals
+/// of arrays it made (`function_returns_fresh_array_lists`), and the read is its only use, so
+/// the interpreter lets go of the list there and finds the array held once.
+fn item_of_a_fresh_array_list(flow: &ListFlow<'_>, ip: usize) -> bool {
+    matches!(flow.function.code[ip].op, Op::Index)
+        && operand_producer(flow, ip, 1).is_some_and(|container| {
+            matches!(flow.function.code[container].op, Op::Call(target, _)
+                if function_returns_fresh_array_lists(flow.functions, target))
+        })
+}
+
+/// For each instruction, whether it reads an array out of a temporary list that held it alone
+/// (`item_of_a_fresh_array_list`).
+pub(crate) fn fresh_array_list_reads(function: &Function, functions: &[Function]) -> Vec<bool> {
+    let reads = function
+        .code
+        .iter()
+        .any(|instruction| matches!(instruction.op, Op::Index));
+    match ListFlow::new(function, functions).filter(|_| reads) {
+        Some(flow) => (0..function.code.len())
+            .map(|ip| item_of_a_fresh_array_list(&flow, ip))
+            .collect(),
+        None => vec![false; function.code.len()],
+    }
+}
+
+/// Whether every list `functions[index]` returns is a list literal of arrays the function made,
+/// each the result of an array kernel or of a call to a function that returns arrays it made:
+/// the list holds each array alone, and nothing else holds the list.
+fn function_returns_fresh_array_lists(functions: &[Function], index: usize) -> bool {
+    let Some(function) = functions.get(index) else {
+        return false;
+    };
+    if !matches!(&function.result, Type::List(item) if matches!(**item, Type::Array(_))) {
+        return false;
+    }
+    analysed_flag(Query::FreshArrayLists, function, || {
+        let Some(flow) = ListFlow::new(function, functions) else {
+            return false;
+        };
+        function.code.iter().enumerate().all(|(ip, instruction)| {
+            if !matches!(instruction.op, Op::Return) {
+                return true;
+            }
+            let Some(Op::MakeList(count)) = ip
+                .checked_sub(1)
+                .filter(|_| !flow.jump_targets[ip])
+                .map(|made| &function.code[made].op)
+            else {
+                return false;
+            };
+            *count > 0
+                && (0..*count).all(|from_top| {
+                    operand_producer(&flow, ip - 1, from_top).is_some_and(|item| {
+                        match &function.code[item].op {
+                            Op::Array(_, _) => true,
+                            Op::Call(target, _) => {
+                                function_returns_fresh_arrays(functions, *target)
+                            }
+                            _ => false,
+                        }
+                    })
+                })
+        })
+    })
 }
 
 /// Whether every array `functions[index]` returns was made by the function and is held by
@@ -4413,6 +4734,7 @@ fn find_native_types(
         *blocking_ip = Some(blocker);
         return None;
     }
+    let mut records_before_update = false;
     if let Some(first_update) = function
         .code
         .iter()
@@ -4422,12 +4744,18 @@ fn find_native_types(
         // A list handle can be shared by a record created earlier in the function.
         // Until the verifier can prove uniqueness, don't compile local in-place
         // updates across that potential alias.
-        if function.code[..first_update].iter().any(|instruction| {
-            matches!(instruction.op, Op::MakeRecord(record, _)
-                    if collections::record_may_hold_a_list(record, records))
-        }) {
-            return None;
-        }
+        // An update decided at run time (`counted_list_set_local`) copies a list a record
+        // holds.
+        let all_counted = function
+            .code
+            .iter()
+            .all(|instruction| match instruction.op {
+                Op::ListSetLocal(slot) => counted_list_set_local(function, functions, slot),
+                _ => true,
+            });
+        // Whether the record can hold the list that is updated is asked once the types are
+        // known (`record_holds_updated_list`).
+        records_before_update = !all_counted;
         if function.code.iter().any(|instruction| {
             matches!(instruction.op, Op::ListSetLocal(slot) if slot < function.parameters.len())
         }) {
@@ -4653,6 +4981,7 @@ fn find_native_types(
                             | Op::Codec(_)
                     )
                     && !owner_tracked_local(function, functions, *slot)
+                    && !counted_list_push_local(function, functions, *slot)
                 {
                     return None;
                 }
@@ -5836,6 +6165,14 @@ fn find_native_types(
             }
         }
     }
+    // A list handle can be shared by a record made earlier in the function: an update in place
+    // of a list local is not made across a record literal that can hold a list of its type.
+    if records_before_update {
+        if let Some(blocker) = record_holds_updated_list(function, records, &locals_at_ip) {
+            *blocking_ip = Some(blocker);
+            return None;
+        }
+    }
     // An update of a list of texts or records looks at who holds the list as a push does.
     for (ip, instruction) in function.code.iter().enumerate() {
         let Op::ListSetLocal(slot) = instruction.op else {
@@ -5882,11 +6219,15 @@ fn find_native_types(
         }
     }
     for (ip, instruction) in function.code.iter().enumerate() {
-        if let Op::ListPushLocal(slot) = instruction.op {
-            let counted = !taken_rows[slot]
-                && !takes_from[slot]
-                && !is_followed(slot)
-                && !list_local_is_exclusive_in(function, functions, slot);
+        if let Op::ListPushLocal(slot) | Op::ListSetLocal(slot) = instruction.op {
+            let counted = if matches!(instruction.op, Op::ListSetLocal(_)) {
+                counted_list_set_local(function, functions, slot)
+            } else {
+                !taken_rows[slot]
+                    && !takes_from[slot]
+                    && !is_followed(slot)
+                    && !list_local_is_exclusive_in(function, functions, slot)
+            };
             let item_ok = stack_at_ip
                 .get(ip)
                 .and_then(Option::as_ref)
@@ -6813,11 +7154,20 @@ fn native_eligibility_report(
         .functions
         .iter()
         .map(|function| {
-            function.code.iter().any(|instruction| {
-                // A callee that appends to a list local of its own (`ListPushLocal`) is proven
-                // to own it (see `list_local_is_exclusive`), so calling it is safe.
-                matches!(instruction.op, Op::ListSetLocal(_) | Op::JsonPushLocal(_))
-            })
+            function
+                .code
+                .iter()
+                .any(|instruction| match instruction.op {
+                    // A callee that appends to a list local of its own (`ListPushLocal`) is proven
+                    // to own it (see `list_local_is_exclusive`), so calling it is safe. So is one
+                    // whose `set xs[i] = v` is decided at run time from the mark its caller sets
+                    // on a list it still holds (`counted_list_set_local`).
+                    Op::ListSetLocal(slot) => {
+                        !counted_list_set_local(function, &artifact.functions, slot)
+                    }
+                    Op::JsonPushLocal(_) => true,
+                    _ => false,
+                })
         })
         .collect();
     let (value_users, value_bound) = value_bound_functions(&artifact.functions);
@@ -7778,6 +8128,9 @@ pub(crate) fn native_print_list_type(kind: i64) -> Option<Type> {
     }
 }
 
+/// What `print` is told for a map of numbers or text.
+pub(crate) const NATIVE_PRINT_MAP: i64 = 5;
+
 fn native_print_kind(value_type: &Type, records: &[guion_model::RecordDefinition]) -> Option<i64> {
     let record_kind = |ty: &Type, base: i64| match ty {
         Type::Record(name) => {
@@ -7800,6 +8153,8 @@ fn native_print_kind(value_type: &Type, records: &[guion_model::RecordDefinition
         Type::Float64 => Some(2),
         Type::Bool => Some(3),
         Type::Text => Some(4),
+        // A map of numbers or text is the interpreter's own value, printed as it prints it.
+        Type::Map(item) if scalar(item).is_some() => Some(NATIVE_PRINT_MAP),
         Type::Record(_) => record_kind(value_type, NATIVE_PRINT_RECORD_BASE),
         Type::List(item) => match &**item {
             Type::List(row) => scalar(row).map(|offset| NATIVE_PRINT_LIST_BASE + 4 + offset),

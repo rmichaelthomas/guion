@@ -1,0 +1,24 @@
+# Known issue 50: list_insert and list_remove on a list of records.
+record Pt:
+    x: Int
+    y: Int
+
+fn work(n: Int) -> Int:
+    var ps: List[Pt] = []
+    var i = 0
+    while i < n:
+        set ps = list_insert(ps, 0, Pt(i, i + 1))
+        set i = i + 1
+    var total = 0
+    while len(ps) > 0:
+        set total = total + ps[len(ps) - 1].x + ps[0].y
+        set ps = list_remove(ps, len(ps) - 1)
+    return total
+
+fn main() -> Unit:
+    var total = 0
+    var i = 0
+    while i < 3000:
+        set total = total + work(60)
+        set i = i + 1
+    print(total)

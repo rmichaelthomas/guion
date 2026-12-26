@@ -1214,6 +1214,8 @@ impl NativeListArena {
     /// interpreter counts them), and that number of items when it was taken. `None` where the
     /// list is small, no probe is registered, not a sixty-fourth more fits, or the charge is
     /// refused too. It is the interpreter's `limit_list_growth`.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn charge_reduced_growth(
         &mut self,
         capacity: usize,
@@ -4705,6 +4707,9 @@ impl NativeListArena {
                         span,
                     );
                 }
+                // Room for the value first, so a store that cannot happen is never charged.
+                self.values.try_reserve(1).ok()?;
+                let budget = self.budget;
                 let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
                     return None;
                 };
@@ -4729,25 +4734,21 @@ impl NativeListArena {
                 if returned && left.appends_in_place() {
                     return None;
                 }
-                // Room for the value first, so a store that cannot happen is never charged, and
-                // the charge before the text is made, so a text that does not fit is refused
-                // while only its operands exist.
-                self.values.try_reserve(1).ok()?;
-                if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
+                // The charge before the text is made, so a text that does not fit is refused
+                // while only its operands exist. It is `charge`, taken while the operands are
+                // still read.
+                let charged = size_of::<String>().saturating_add(text_bytes);
+                // SAFETY: a non-null budget outlives the native invocation using this arena.
+                if budget.is_null() || !unsafe { (*budget).allocate(charged) } {
                     return None;
                 }
-                let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
-                    return None;
-                };
-                let Value::Text(right) = self.bridge_handle_argument(arguments, tags, 1)? else {
-                    return None;
-                };
                 // The interpreter's concatenation: one allocation of exactly the two lengths.
                 let text = if returned {
                     SharedText::concat(left, right, guion_vm_core::TEXT_APPEND_MIN_CAPACITY, true)
                 } else {
                     SharedText::concat(left, right, 0, false)
                 };
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
                 // An operand made just before for this concatenation alone (the digits of an
                 // f-text hole, an earlier piece of the same chain) is dead now. The interpreter
                 // frees it here; so does machine code, when it is the arena's last entry, so a
@@ -7504,6 +7505,12 @@ impl NativeListArena {
                 Some(Value::Text(text)) => text.to_string(),
                 _ => return false,
             },
+            native_backend::NATIVE_PRINT_MAP => {
+                match self.constant_value(value).or_else(|| self.value(value)) {
+                    Some(map @ Value::Map(_)) => map.to_string(),
+                    _ => return false,
+                }
+            }
             // A list of scalars or text, or a list of such lists, rendered the same way.
             kind if native_backend::native_print_list_type(kind).is_some() => {
                 let Some(printed) = native_backend::native_print_list_type(kind)

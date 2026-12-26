@@ -6824,6 +6824,9 @@ impl Instance {
                         let storage_id = native_arena.int_storage.len();
                         let mut values = values;
                         if owner_sensitive {
+                            // The room the interpreter's list has, no more and no less: an
+                            // update that copies the list is charged by it.
+                            values.shrink_to(items.capacity());
                             values.reserve_exact(items.capacity().saturating_sub(values.len()));
                         }
                         native_arena.int_storage.push(values);
@@ -6850,6 +6853,9 @@ impl Instance {
                         let storage_id = native_arena.int_storage.len();
                         let mut values = values;
                         if owner_sensitive {
+                            // The room the interpreter's list has, no more and no less: an
+                            // update that copies the list is charged by it.
+                            values.shrink_to(items.capacity());
                             values.reserve_exact(items.capacity().saturating_sub(values.len()));
                         }
                         native_arena.int_storage.push(values);
@@ -11378,6 +11384,14 @@ native_list_set_entry!(native_list_set_bool_local, NATIVE_LIST_BOOL_KIND, false)
 /// Returns the list the local holds after the push. Returns 0 when nothing was changed, and the
 /// function runs again in the interpreter, which raises whatever error applies: a full list, a
 /// value outside the limits, or an allocation the budget refuses.
+/// Room for `spare` more items in a list that grows by less than doubling near the memory
+/// limit. A failure leaves the list to grow as it does.
+#[cold]
+#[inline(never)]
+fn reserve_spare<T>(storage: &mut Vec<T>, spare: usize) {
+    let _ = storage.try_reserve_exact(spare);
+}
+
 unsafe extern "C" fn native_list_push(
     arena: *mut NativeListArena,
     list: *mut std::ffi::c_void,
@@ -11452,16 +11466,22 @@ unsafe extern "C" fn native_list_push(
                 size_of::<Value>(),
                 descriptor.copy_on_write,
             );
-            let mut spare = 0;
             if bytes != 0 && !arena.charge(bytes) {
-                // Near the limit a large list grows by less than doubling.
-                let reduced = (!descriptor.copy_on_write)
-                    .then(|| arena.charge_reduced_growth(capacity, size_of::<Value>()))
-                    .flatten();
-                match reduced {
-                    Some(more) => spare = more,
-                    None => return 0,
+                // Near the limit a large list grows by less than doubling. Such a list has
+                // storage of its own, which takes the smaller step and the item here, so the
+                // push that needs no charge goes straight on below.
+                if descriptor.copy_on_write || descriptor.inline_storage {
+                    return 0;
                 }
+                let Some(more) = arena.charge_reduced_growth(capacity, size_of::<Value>()) else {
+                    return 0;
+                };
+                let storage = &mut arena.int_storage[descriptor.storage_id];
+                reserve_spare(storage, more);
+                storage.push(value);
+                descriptor.data = storage.as_mut_ptr();
+                descriptor.len = storage.len();
+                return handle;
             }
             if descriptor.copy_on_write {
                 // The copy the interpreter makes holds exactly the items, and the push grows it.
@@ -11482,10 +11502,6 @@ unsafe extern "C" fn native_list_push(
                 arena.int_storage.push(moved);
             }
             let storage = &mut arena.int_storage[descriptor.storage_id];
-            if spare != 0 {
-                // A failure leaves the list to grow as it does.
-                let _ = storage.try_reserve_exact(spare);
-            }
             storage.push(value);
             descriptor.data = storage.as_mut_ptr();
             descriptor.len = storage.len();
@@ -11534,16 +11550,22 @@ unsafe extern "C" fn native_list_push(
                     descriptor.copy_on_write,
                 )
             };
-            let mut spare = 0;
             if bytes != 0 && !arena.charge(bytes) {
-                // Near the limit a large list grows by less than doubling.
-                let reduced = (!descriptor.copy_on_write)
-                    .then(|| arena.charge_reduced_growth(capacity, float_item))
-                    .flatten();
-                match reduced {
-                    Some(more) => spare = more,
-                    None => return 0,
+                // Near the limit a large list grows by less than doubling. Such a list has
+                // storage of its own, which takes the smaller step and the item here, so the
+                // push that needs no charge goes straight on below.
+                if descriptor.copy_on_write || descriptor.inline_storage {
+                    return 0;
                 }
+                let Some(more) = arena.charge_reduced_growth(capacity, float_item) else {
+                    return 0;
+                };
+                let storage = &mut arena.float_storage[descriptor.storage_id];
+                reserve_spare(storage, more);
+                storage.push(item);
+                descriptor.data = storage.as_mut_ptr().cast::<u64>();
+                descriptor.len = storage.len();
+                return handle;
             }
             if descriptor.copy_on_write {
                 // The copy the interpreter makes holds exactly the items, and the push grows it.
@@ -11566,10 +11588,6 @@ unsafe extern "C" fn native_list_push(
                 arena.float_storage.push(moved);
             }
             let storage = &mut arena.float_storage[descriptor.storage_id];
-            if spare != 0 {
-                // A failure leaves the list to grow as it does.
-                let _ = storage.try_reserve_exact(spare);
-            }
             storage.push(item);
             descriptor.data = storage.as_mut_ptr().cast::<u64>();
             descriptor.len = storage.len();
@@ -11614,16 +11632,34 @@ unsafe extern "C" fn native_list_push(
                 size_of::<Value>(),
                 descriptor.copy_on_write,
             );
-            let mut spare = 0;
             if bytes != 0 && !arena.charge(bytes) {
-                // Near the limit a large list grows by less than doubling.
-                let reduced = (!descriptor.copy_on_write)
-                    .then(|| arena.charge_reduced_growth(capacity, size_of::<Value>()))
-                    .flatten();
-                match reduced {
-                    Some(more) => spare = more,
-                    None => return 0,
+                // Near the limit a large list grows by less than doubling. Such a list has
+                // storage of its own, which takes the smaller step and the item here, so the
+                // push that needs no charge goes straight on below.
+                if descriptor.copy_on_write || descriptor.inline_storage {
+                    return 0;
                 }
+                let Some(more) = arena.charge_reduced_growth(capacity, size_of::<Value>()) else {
+                    return 0;
+                };
+                reserve_spare(&mut arena.handle_storage[descriptor.storage_id], more);
+                let value = match record_index {
+                    Some(record_index) => {
+                        match arena.store_native_record_copy(value, record_index) {
+                            Some(handle) => handle,
+                            None => return 0,
+                        }
+                    }
+                    None => value,
+                };
+                let storage = &mut arena.handle_storage[descriptor.storage_id];
+                storage.push(value);
+                descriptor.data = storage.as_mut_ptr();
+                descriptor.len = storage.len();
+                if pushed_row {
+                    arena.row_enters(value);
+                }
+                return handle;
             }
             let value = match record_index {
                 Some(record_index) => match arena.store_native_record_copy(value, record_index) {
@@ -11651,10 +11687,6 @@ unsafe extern "C" fn native_list_push(
                 arena.handle_storage.push(moved);
             }
             let storage = &mut arena.handle_storage[descriptor.storage_id];
-            if spare != 0 {
-                // A failure leaves the list to grow as it does.
-                let _ = storage.try_reserve_exact(spare);
-            }
             storage.push(value);
             descriptor.data = storage.as_mut_ptr();
             descriptor.len = storage.len();

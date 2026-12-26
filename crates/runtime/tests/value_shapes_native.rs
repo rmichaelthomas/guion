@@ -25,8 +25,15 @@ fn check(label: &str, source: &str, names: &[&str], reclaims: bool) -> String {
         .load(build_artifact(source), policy())
         .expect("loads");
     let before = guion_runtime::native_safepoint_reclamations();
-    let _ = instance.invoke("main", vec![]);
+    let ran = instance.invoke("main", vec![]);
     let reclaimed = guion_runtime::native_safepoint_reclamations() - before;
+    // A shape that has machine code and leaves it at run time is not running there. (The
+    // instruction that raises an error is the interpreter's to run.)
+    assert!(
+        ran.is_err() || instance.native_deoptimizations() == 0,
+        "{label}: machine code gave up: {:?}",
+        instance.native_deoptimization_sites()
+    );
     let compiled = instance.native_function_names();
     for name in names {
         assert!(
@@ -170,6 +177,20 @@ fn some(n: Int) -> Option[Ints]:
         set xs = list_push(xs, i * i)
     return Some(Ints(xs, false))
 
+fn okay(n: Int) -> Result[Ints, Text]:
+    var xs: List[Int] = []
+    for i in range(n):
+        set xs = list_push(xs, i * i)
+    if n > 100:
+        return Err(\"big\")
+    return Ok(Ints(xs, false))
+
+fn some_texts(n: Int) -> Option[Texts]:
+    var xs: List[Text] = []
+    for i in range(n):
+        set xs = list_push(xs, int_to_text(i))
+    return Some(Texts(xs, false))
+
 fn show(found: Result[Texts, Text]) -> Text:
     match found:
         Ok(texts):
@@ -189,16 +210,26 @@ fn main() -> Int:
     print(show(texts(5)))
     print(show(texts(9)))
     print(len(unwrap(some(4)).items))
+    print(len(unwrap(okay(5)).items))
+    print(len(unwrap(some_texts(6)).items))
     return 0
 ";
     assert_eq!(
         check(
             "returned",
             source,
-            &["once", "tokens", "ints", "texts", "some"],
+            &[
+                "once",
+                "tokens",
+                "ints",
+                "texts",
+                "some",
+                "okay",
+                "some_texts"
+            ],
             false
         ),
-        "1\n4atom\ntrue\n9\n01234\ntoo many: 7\n4\n"
+        "1\n4atom\ntrue\n9\n01234\ntoo many: 7\n4\n5\n6\n"
     );
 }
 
@@ -491,13 +522,30 @@ fn cleaned(pieces: List[Text]) -> Int:
 
 fn main() -> Int:
     print(sanitize(\"a\\\\b\\tc\"))
+    print(sanitize(\"\"))
     print(cleaned([\"a-b\", \"c d!\", \"??\"]))
     print(out_of_range(2))
-    print(out_of_range(4))
+    PAST
     return 0
 ";
+    // The run that ends well stays in machine code (`check` asserts it); the one that ends in
+    // the error fails as the interpreter does at every limit.
     assert_eq!(
-        check("ints-regex", source, &["sanitize", "cleaned"], false),
+        check(
+            "ints-regex",
+            &source.replace("    PAST\n", ""),
+            &["sanitize", "cleaned", "out_of_range"],
+            false
+        ),
+        "4/5\n0/0\n4\n2\n"
+    );
+    assert_eq!(
+        check(
+            "ints-regex, out of range",
+            &source.replace("PAST", "print(out_of_range(4))"),
+            &["sanitize", "cleaned"],
+            false
+        ),
         "R_BYTE_RANGE: bytes_from_ints items must be between 0 and 255"
     );
 }

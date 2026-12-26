@@ -151,6 +151,132 @@ fn pushes_to_a_list_read_from_a_record_field(h: Holder) -> Int:
     set ps = list_push(ps, h.n)
     return len(ps) * 10 + len(h.points)
 
+# The cases known issue 50 listed as left to the interpreter on 2026-12-25, one function each:
+# the first six kinds and the map printed in a loop have machine code, the rest have not.
+record Bag:
+    id: Int
+    items: List[Int]
+
+record Pt:
+    x: Int
+    y: Int
+
+record Named:
+    name: Text
+    n: Int
+
+fn list_read_out_of_a_map_named_then_updated(k: Int) -> Int:
+    var m: Map[Text, List[Int]] = {"a": [1, 2, 3]}
+    var xs = m["a"]
+    set xs = list_push(xs, k)
+    set xs[0] = 7
+    return len(xs) * 100 + len(m["a"]) * 10 + xs[0] + m["a"][0]
+
+fn update_of_a_list_a_record_literal_also_holds(k: Int) -> Int:
+    var xs: List[Int] = [1, 2, 3]
+    let b = Bag(1, xs)
+    set xs = list_push(xs, k)
+    set xs[0] = 9
+    return len(xs) * 100 + len(b.items) * 10 + xs[0] + b.items[0]
+
+fn update_of_a_list_a_map_literal_also_holds(k: Int) -> Int:
+    var xs: List[Int] = [1, 2, 3]
+    let m = {"a": xs}
+    set xs = list_push(xs, k)
+    set xs[0] = 9
+    return len(xs) * 100 + len(m["a"]) * 10 + xs[0] + m["a"][0]
+
+fn sets_a_field_of_a_record_that_holds_a_list(k: Int) -> Int:
+    var bags: List[Bag] = [Bag(1, [1, 2]), Bag(2, [3])]
+    let first = bags[0]
+    set bags[0].id = k
+    return bags[0].id * 100 + first.id * 10 + len(bags[0].items)
+
+fn sets_an_item_of_a_list_inside_a_record_in_a_list(k: Int) -> Int:
+    var bags: List[Bag] = [Bag(1, [1, 2]), Bag(2, [3])]
+    let first = bags[0]
+    set bags[0].items[1] = k
+    return bags[0].items[1] * 100 + first.items[1] * 10 + len(bags)
+
+fn inserts_into_and_removes_from_a_list_of_records(k: Int) -> Int:
+    var ps: List[Pt] = [Pt(1, 2), Pt(3, 4)]
+    let qs = ps
+    set ps = list_insert(ps, 1, Pt(k, k))
+    set ps = list_remove(ps, 0)
+    return len(ps) * 100 + len(qs) * 10 + ps[0].x
+
+fn inserts_into_and_removes_from_a_list_of_text_records(k: Int) -> Int:
+    var ps: List[Named] = [Named("a", 2), Named("b", 4)]
+    let qs = ps
+    set ps = list_insert(ps, 1, Named("c", k))
+    set ps = list_remove(ps, 0)
+    return len(ps) * 100 + len(qs) * 10 + ps[0].n
+
+fn updates_inside_a_list_of_maps(k: Int) -> Int:
+    var ms: List[Map[Text, Int]] = [{"a": 1}, {"b": 2}]
+    let first = ms[0]
+    set ms[0]["a"] = k
+    return ms[0]["a"] * 10 + first["a"]
+
+fn updates_inside_rows_of_records(k: Int) -> Int:
+    var grid: List[List[Pt]] = [[Pt(1, 2)], [Pt(3, 4)]]
+    let row = grid[0]
+    set grid[0][0] = Pt(k, k)
+    set grid[1][0].x = k
+    return grid[0][0].x * 100 + row[0].x * 10 + grid[1][0].x
+
+fn updates_a_list_four_deep(k: Int) -> Int:
+    var deep: List[List[List[List[Int]]]] = [[[[1, 2]]]]
+    let inner = deep[0][0]
+    set deep[0][0][0][1] = k
+    return deep[0][0][0][1] * 10 + inner[0][1]
+
+fn updates_a_list_parameter_through_a_second_name(xs: List[Int], k: Int) -> Int:
+    var ys = xs
+    set ys = list_push(ys, k)
+    set ys[0] = 5
+    return len(ys) * 100 + len(xs) * 10 + ys[0] + xs[0]
+
+fn loop_that_prints_a_map(n: Int) -> Int:
+    var m: Map[Text, Int] = {"a": 1}
+    var i = 0
+    while i < n:
+        set m = map_set(m, "k" + int_to_text(i), i)
+        print(m)
+        set i = i + 1
+    return len(m)
+
+# What the row still leaves to the interpreter among the updates of a list something else holds:
+# a list of Float64 or Text, an update in a loop, and a literal whose name is set twice.
+fn updates_a_float_list_parameter_through_a_second_name(xs: List[Float64], k: Float64) -> Int:
+    var ys = xs
+    set ys = list_push(ys, k)
+    set ys[0] = k
+    return len(ys) + len(xs)
+
+fn updates_a_text_list_parameter_through_a_second_name(xs: List[Text], k: Text) -> Int:
+    var ys = xs
+    set ys = list_push(ys, k)
+    set ys[0] = k
+    return len(ys) + len(xs)
+
+fn updates_a_list_parameter_through_a_second_name_in_a_loop(xs: List[Int], k: Int) -> Int:
+    var ys = xs
+    var i = 0
+    while i < k:
+        set ys = list_push(ys, i)
+        set ys[0] = i
+        set i = i + 1
+    return len(ys) + len(xs)
+
+fn update_of_a_list_a_literal_named_twice_also_holds(k: Int) -> Int:
+    var xs = [1, 2, 3]
+    var b = Bag(1, xs)
+    set b = Bag(2, xs)
+    set xs = list_push(xs, k)
+    set xs[0] = k
+    return len(xs) + len(b.items) + xs[0]
+
 fn main() -> Unit:
     let rows = [[1, 2], [3]]
     print(returns_a_parameter_list([1, 2]))
@@ -177,3 +303,19 @@ fn main() -> Unit:
     print(control_all_list_over_list_of_lists(rows))
     print(pushes_after_handing_to_a_call_that_returns_it(4))
     print(pushes_to_a_list_read_from_a_record_field(Holder([1, 2], 3)))
+    print(list_read_out_of_a_map_named_then_updated(4))
+    print(update_of_a_list_a_record_literal_also_holds(4))
+    print(update_of_a_list_a_map_literal_also_holds(4))
+    print(sets_a_field_of_a_record_that_holds_a_list(4))
+    print(sets_an_item_of_a_list_inside_a_record_in_a_list(4))
+    print(inserts_into_and_removes_from_a_list_of_records(4))
+    print(inserts_into_and_removes_from_a_list_of_text_records(4))
+    print(updates_inside_a_list_of_maps(4))
+    print(updates_inside_rows_of_records(4))
+    print(updates_a_list_four_deep(4))
+    print(updates_a_list_parameter_through_a_second_name([1, 2, 3], 4))
+    print(loop_that_prints_a_map(2))
+    print(updates_a_float_list_parameter_through_a_second_name([1.0, 2.0], 3.0))
+    print(updates_a_text_list_parameter_through_a_second_name(["a", "b"], "c"))
+    print(updates_a_list_parameter_through_a_second_name_in_a_loop([1, 2], 3))
+    print(update_of_a_list_a_literal_named_twice_also_holds(4))

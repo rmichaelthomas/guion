@@ -1,0 +1,16 @@
+# Known issue 50: a list parameter updated through a second name. The push copies the list, as
+# the parameter still holds it, and the set after it is made in the copy.
+fn work(xs: List[Int], k: Int) -> Int:
+    var ys = xs
+    set ys = list_push(ys, k)
+    set ys[0] = k
+    return ys[0] + len(ys) + len(xs)
+
+fn main() -> Unit:
+    let base = [1, 2, 3, 4, 5, 6, 7, 8]
+    var total = 0
+    var i = 0
+    while i < 300000:
+        set total = total + work(base, i)
+        set i = i + 1
+    print(total)
