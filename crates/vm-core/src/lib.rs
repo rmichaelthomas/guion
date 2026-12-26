@@ -6119,6 +6119,9 @@ pub struct AllocationPool {
     /// what the process holds, as every worker would be given the whole limit that way: a worker
     /// that needs more than its share is refused and its item runs again after the others.
     share_only: AtomicBool,
+    /// Whether this allowance is one item's of a parallel call, so that the memory the process
+    /// holds is no measure of it: it holds what the other items have made too.
+    held_apart: AtomicBool,
     /// Numberings of packed text columns kept for this run, oldest first. Their bytes are charged
     /// to this pool, and they are dropped before a charge is refused.
     kept: std::sync::Mutex<Vec<frames_packed::Kept>>,
@@ -6277,6 +6280,7 @@ impl AllocationPool {
             refused: AtomicBool::new(false),
             nested: AtomicBool::new(false),
             share_only: AtomicBool::new(false),
+            held_apart: AtomicBool::new(false),
             kept: std::sync::Mutex::new(Vec::new()),
             kept_bytes: AtomicUsize::new(0),
             measured: AtomicBool::new(false),
@@ -6292,6 +6296,19 @@ impl AllocationPool {
     }
 
     /// Makes this allowance a worker's share: see `share_only`.
+    pub fn hold_apart(&self) {
+        self.held_apart.store(true, Ordering::Relaxed);
+    }
+
+    /// `run_live_memory`, where it measures this allowance.
+    fn own_live_memory(&self) -> Option<usize> {
+        if self.held_apart.load(Ordering::Relaxed) {
+            None
+        } else {
+            run_live_memory()
+        }
+    }
+
     pub fn limit_to_share(&self) {
         self.share_only.store(true, Ordering::Relaxed);
         self.unchecked.store(usize::MAX, Ordering::Relaxed);
@@ -6477,7 +6494,7 @@ impl AllocationPool {
             .remaining
             .load(Ordering::Relaxed)
             .saturating_add(parked);
-        let Some(held) = run_live_memory() else {
+        let Some(held) = self.own_live_memory() else {
             self.repark(whole, 0);
             self.unchecked.store(usize::MAX, Ordering::Relaxed);
             return self.try_take(bytes, floor);
@@ -6836,7 +6853,7 @@ impl Budget {
     /// The bytes this run may still hold by the memory the process holds now, when a probe is
     /// registered: what a growth step is measured against before it is taken.
     pub fn live_room(&self) -> Option<usize> {
-        run_live_memory().map(|held| {
+        self.allocation.own_live_memory().map(|held| {
             self.allocation
                 .limit()
                 .saturating_sub(held)

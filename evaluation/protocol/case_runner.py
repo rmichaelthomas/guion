@@ -244,6 +244,17 @@ def _http_fixtures(fixtures: Any):
                             fixture_state["requests"].append({"method": self.command, "path": self.path})
                             request_index = fixture_state["route_counts"].get(route_key, 0)
                             fixture_state["route_counts"][route_key] = request_index + 1
+                        counted = True
+
+                        # A client may send its next request as soon as it has the last byte, so a
+                        # request stops counting before that byte is written.
+                        def finished():
+                            nonlocal counted
+                            if counted:
+                                counted = False
+                                with fixture_state["lock"]:
+                                    fixture_state["in_flight"] -= 1
+
                         try:
                             if route is None:
                                 response = {"status": 404, "body": "not found"}
@@ -280,19 +291,21 @@ def _http_fixtures(fixtures: Any):
                             self.send_header("Connection", "close")
                             self.end_headers()
                             if encoded_chunks is None:
+                                finished()
                                 self.wfile.write(encoded)
                             else:
                                 chunk_delay_ms = response.get("chunk_delay_ms", 0)
-                                for chunk in encoded_chunks:
+                                for index, chunk in enumerate(encoded_chunks):
                                     if isinstance(chunk_delay_ms, (int, float)) and chunk_delay_ms > 0:
                                         time.sleep(min(chunk_delay_ms / 1000, 10))
+                                    if index == len(encoded_chunks) - 1:
+                                        finished()
                                     self.wfile.write(chunk)
                                     self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError):
                             pass
                         finally:
-                            with fixture_state["lock"]:
-                                fixture_state["in_flight"] -= 1
+                            finished()
 
                     def log_message(self, _format, *_args):
                         return

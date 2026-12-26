@@ -43,7 +43,9 @@ class RichardsTests(unittest.TestCase):
                 self.assertEqual(report["program_stdout"], "9297\n23246\n")
                 native = report["native_backend"]
                 self.assertGreater(native["calls"], 0, native)
-                self.assertIn("next_worker_count", native["compiled_functions"])
+                # The loop that does the work is machine code; a short function without a loop
+                # that only interpreted functions call is left to the interpreter.
+                self.assertIn("xor_d008", native["compiled_functions"])
                 self.assertEqual(native["deoptimizations"], 0, native)
 
     def run_json(self, program: Path) -> dict[str, object]:

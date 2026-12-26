@@ -211,7 +211,10 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
                 .unwrap_or_else(|error| panic!("missing {name} report: {error}")),
         )
         .unwrap_or_else(|error| panic!("invalid {name} report: {error}"));
-        assert_eq!(report["passed"], true, "{name} application cases failed");
+        assert_eq!(
+            report["passed"], true,
+            "{name} application cases failed: {report}"
+        );
         assert_eq!(report["mode"], "source-free relocated package");
         let generated_path = reports_root.join(format!("{name}-generated.json"));
         let generated: Value = guion_json::from_slice(
@@ -219,7 +222,10 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
                 .unwrap_or_else(|error| panic!("missing {name} generated report: {error}")),
         )
         .unwrap_or_else(|error| panic!("invalid {name} generated report: {error}"));
-        assert_eq!(generated["passed"], true, "{name} generated cases failed");
+        assert_eq!(
+            generated["passed"], true,
+            "{name} generated cases failed: {generated}"
+        );
         assert_eq!(generated["seed"], 20261024);
         assert_eq!(generated["sizes"], guion_json::json!([24, 128]));
         assert_eq!(

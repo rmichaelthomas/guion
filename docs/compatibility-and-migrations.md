@@ -26,7 +26,9 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
-## Moving from 0.16.0 to the next release
+## Moving from 0.16.0 to 0.17.0
+
+Nothing is removed. `frames` 0.7.0 needs 0.17.0; `frames` 0.6.1 works on 0.15.0 and later.
 
 A program that builds a `VCard`, `CalendarFull` or `CalendarFullEvent` with its constructor needs the new fields (`VCard.other`, `CalendarFull.zones`, `CalendarFullEvent.other`, each a list, `[]` for none); these readers' records are otherwise unchanged. New names in `std:time`, `std:calendar` and `std:vcard` can be shadowed by a program's own functions.
 
