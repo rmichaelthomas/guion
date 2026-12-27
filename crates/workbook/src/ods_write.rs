@@ -8,10 +8,12 @@
 use guion_sort::ColdSort as _;
 
 use super::dates::{self, Shows};
+use super::extras::{columns_of, joined, look_at, tidied, within, Note};
 use super::formula::to_open_formula;
 use super::markup::Markup;
+use super::ods_rules::write_rules;
 use super::table::{by_number, numbered, rows_to_write, Table};
-use super::xlsx_write::{active_sheet, properties, with_date_format, xml};
+use super::xlsx_write::{active_sheet, properties, usual_font, with_date_format, xml};
 use super::{
     array_at, array_starts, column_name, place, Border, Cell, CellValue, Error, Range, Sheet,
     Style, StyleSet, Workbook, MAX_COLUMNS, MAX_ROWS,
@@ -322,10 +324,15 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
     if !cell.is_empty() {
         out.s("<style:table-cell-properties").v(&cell).s("/>");
     }
-    if let Some(align) = align {
-        out.s("<style:paragraph-properties")
-            .attr("fo:text-align", align)
-            .s("/>");
+    if align.is_some() || style.indent > 0 {
+        out.push_str("<style:paragraph-properties");
+        if let Some(align) = align {
+            out.attr("fo:text-align", align);
+        }
+        if style.indent > 0 {
+            out.s(" fo:margin-left=\"").v(style.indent * 10).s("pt\"");
+        }
+        out.push_str("/>");
     }
     let mut text = String::new();
     if style.bold {
@@ -334,6 +341,9 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
     }
     if style.italic {
         text.push_str(" fo:font-style=\"italic\" style:font-style-asian=\"italic\" style:font-style-complex=\"italic\"");
+    }
+    if style.strike {
+        text.push_str(" style:text-line-through-style=\"solid\" style:text-line-through-type=\"single\"");
     }
     if style.underline {
         text.push_str(" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"");
@@ -412,9 +422,26 @@ const FLAG: &str = "\u{1}";
 struct Writing<'a> {
     workbook: &'a Workbook,
     styles: StyleSet,
+    /// The styles of the rules, in the order first used.
+    rules: Vec<Style>,
+    rule_places: Table<()>,
+}
+
+/// What a row says of itself, and the style of its cells that say nothing.
+#[derive(Clone, Default, PartialEq)]
+struct Line {
+    height: Option<f64>,
+    hidden: bool,
+    style: u32,
 }
 
 impl Writing<'_> {
+    /// The place among the styles written of one of the workbook's.
+    fn style(&mut self, style: u32) -> u32 {
+        let found = self.workbook.styles.get(style as usize);
+        self.styles.insert(found.cloned().unwrap_or_default())
+    }
+
     fn style_of(&mut self, cell: &Cell) -> Result<u32, Error> {
         let plain = Style::default();
         let style = self
@@ -445,6 +472,8 @@ impl Writing<'_> {
         span: Option<&Range>,
         covered: bool,
         array: Option<Range>,
+        note: Option<&Note>,
+        look: u32,
     ) -> Result<(), Error> {
         let element = if covered {
             "table:covered-table-cell"
@@ -463,7 +492,16 @@ impl Writing<'_> {
             );
         }
         let Some(cell) = cell else {
-            out.push_str("/>");
+            if look != 0 {
+                out.s(" table:style-name=\"ce").v(look).s("\"");
+            }
+            if note.is_none() {
+                out.push_str("/>");
+                return Ok(());
+            }
+            out.push('>');
+            annotation(out, note)?;
+            out.s("</").v(element).s(">");
             return Ok(());
         };
         let style = self.style_of(cell)?;
@@ -527,8 +565,14 @@ impl Writing<'_> {
             }
         }
         match shown {
+            None if note.is_some() => {
+                out.push('>');
+                annotation(out, note)?;
+                out.s("</").v(element).s(">");
+            }
             Some(text) => {
                 out.push('>');
+                annotation(out, note)?;
                 paragraphs(out, &text)?;
                 out.s("</").v(element).s(">");
             }
@@ -545,6 +589,8 @@ impl Writing<'_> {
         cells: &[&Cell],
         merged: &[&Range],
         arrays: &[(u64, Range)],
+        notes: &[&Note],
+        look: u32,
     ) -> Result<(), Error> {
         // Columns that must be written out one by one: cells, and everything a range covers. A
         // column is held with the order it was named in, so that a later word on it wins.
@@ -558,6 +604,7 @@ impl Writing<'_> {
                 columns.push((column, None, first.then_some(*range), !first));
             }
         }
+        columns.extend(notes.iter().map(|n| (n.column, None, None, false)));
         columns.cold_sort_by_key(|c| c.0);
         let mut kept = 0;
         for at in 0..columns.len() {
@@ -572,16 +619,26 @@ impl Writing<'_> {
             }
         }
         columns.truncate(kept);
+        let gap = |out: &mut String, count: u32| {
+            out.push_str("<table:table-cell");
+            if look != 0 {
+                out.s(" table:style-name=\"ce").v(look).s("\"");
+            }
+            out.attr("table:number-columns-repeated", count).s("/>");
+        };
         let mut next = 0;
         for (column, cell, span, covered) in columns {
             if column > next {
-                out.s("<table:table-cell")
-                    .attr("table:number-columns-repeated", column - next)
-                    .s("/>");
+                gap(out, column - next);
             }
             let array = cell.and_then(|c| array_at(arrays, c));
-            self.cell(out, cell, span, covered, array)?;
+            let note = notes.iter().find(|n| n.column == column).copied();
+            self.cell(out, cell, span, covered, array, note, look)?;
             next = column + 1;
+        }
+        if look != 0 && next < MAX_COLUMNS {
+            gap(out, MAX_COLUMNS - next);
+            next = MAX_COLUMNS;
         }
         if next == 0 {
             out.push_str("<table:table-cell/>");
@@ -598,21 +655,45 @@ impl Writing<'_> {
         let hidden = !matches!(sheet.visibility.as_str(), "" | "visible");
         out.s("<table:table")
             .attr("table:name", &xml(&sheet.name)?)
-            .attr("table:style-name", if hidden { "taH" } else { "ta" })
+            .attr("table:style-name", &automatic.table(hidden, &sheet.tab_color))
             .s(">");
         let mut next = 0;
-        for (column, width) in by_number(sheet.column_widths.clone()) {
-            if column > next {
-                out.s("<table:table-column")
-                    .attr("table:number-columns-repeated", column - next)
-                    .s("/>");
+        let usual = (sheet.usual_width > 0.0).then_some(sheet.usual_width);
+        let gap = |out: &mut String, automatic: &mut Automatic, count: u32| {
+            out.push_str("<table:table-column");
+            if let Some(width) = usual {
+                out.attr("table:style-name", automatic.column(width));
             }
-            out.s("<table:table-column")
-                .attr("table:style-name", automatic.column(width))
-                .s("/>");
-            next = column + 1;
+            out.attr("table:number-columns-repeated", count).s("/>");
+        };
+        for found in columns_of(sheet) {
+            if found.first > next {
+                gap(out, automatic, found.first - next);
+            }
+            out.push_str("<table:table-column");
+            if let Some(width) = found.width.or(usual) {
+                out.attr("table:style-name", automatic.column(width));
+            }
+            if found.last > found.first {
+                out.attr(
+                    "table:number-columns-repeated",
+                    found.last - found.first + 1,
+                );
+            }
+            if found.hidden {
+                out.push_str(" table:visibility=\"collapse\"");
+            }
+            if let Some(style) = found.style {
+                out.s(" table:default-cell-style-name=\"ce")
+                    .v(self.style(style))
+                    .s("\"");
+            }
+            out.push_str("/>");
+            next = found.last + 1;
         }
-        if next == 0 {
+        if usual.is_some() && next < MAX_COLUMNS {
+            gap(out, automatic, MAX_COLUMNS - next);
+        } else if next == 0 {
             out.push_str("<table:table-column/>");
         }
 
@@ -640,46 +721,153 @@ impl Writing<'_> {
             others.extend(range.first_row..=range.last_row);
         }
         let arrays = array_starts(sheet);
+        let mut notes: Vec<&Note> = sheet.notes.iter().collect();
+        notes.cold_sort_by_key(|n| place(n.row, n.column));
+        others.extend(notes.iter().map(|n| n.row));
+        let hidden = joined(sheet.hidden_rows.clone());
+        let looks = tidied(sheet.row_looks.clone());
+        // Where what a row says of itself changes.
+        let mut turns: Vec<u32> = vec![0, MAX_ROWS];
+        turns.extend(hidden.iter().flat_map(|s| [s.first, s.last + 1]));
+        turns.extend(looks.iter().flat_map(|l| [l.first, l.last + 1]));
+        turns.cold_sort_unstable();
+        turns.dedup();
+        let mut lines: Vec<Line> = Vec::with_capacity(turns.len());
+        for &row in &turns {
+            let look = look_at(&looks, row).map_or(0, |style| self.style(style));
+            lines.push(Line {
+                height: (sheet.usual_height > 0.0).then_some(sheet.usual_height),
+                hidden: within(&hidden, row),
+                style: look,
+            });
+        }
+        let line = |row: u32| &lines[turns.partition_point(|t| *t <= row) - 1];
+        // The rows from one to another that hold nothing, as many together as are alike.
+        let blank = |out: &mut String, automatic: &mut Automatic, from: u32, to: u32| {
+            let mut from = from;
+            while from < to {
+                let at = turns.partition_point(|t| *t <= from);
+                let end = turns.get(at).copied().unwrap_or(to).min(to);
+                out.push_str("<table:table-row");
+                line(from).attributes(out, automatic);
+                out.attr("table:number-rows-repeated", end - from)
+                    .s("><table:table-cell");
+                if line(from).style != 0 {
+                    out.s(" table:style-name=\"ce")
+                        .v(line(from).style)
+                        .s("\"")
+                        .attr("table:number-columns-repeated", MAX_COLUMNS);
+                }
+                out.push_str("/></table:table-row>");
+                from = end;
+            }
+        };
         let mut next = 0;
         let mut open: Vec<&Range> = Vec::new();
         let mut taken = 0;
+        let mut noted = 0;
         for (row, start, end) in rows_to_write(&cells, others) {
-            if row > next {
-                out.s("<table:table-row")
-                    .attr("table:number-rows-repeated", row - next)
-                    .s("><table:table-cell/></table:table-row>");
-            }
+            blank(out, automatic, next, row);
             out.push_str("<table:table-row");
-            if let Some(height) = numbered(&heights, row) {
-                out.attr("table:style-name", automatic.row(height));
-            }
+            let mut said = line(row).clone();
+            said.height = numbered(&heights, row).or(said.height);
+            said.attributes(out, automatic);
             out.push('>');
             while taken < merged.len() && merged[taken].first_row <= row {
                 open.push(merged[taken]);
                 taken += 1;
             }
             open.retain(|r| r.last_row >= row);
-            self.row(out, row, &cells[start..end], &open, &arrays)?;
+            let first = noted;
+            while noted < notes.len() && notes[noted].row == row {
+                noted += 1;
+            }
+            let own = &notes[first..noted];
+            self.row(out, row, &cells[start..end], &open, &arrays, own, said.style)?;
             out.push_str("</table:table-row>");
             next = row + 1;
+        }
+        let last = if sheet.usual_height > 0.0 {
+            MAX_ROWS
+        } else {
+            let ends = hidden.iter().map(|s| s.last + 1);
+            ends.chain(looks.iter().map(|l| l.last + 1)).max().unwrap_or(0)
+        };
+        if last > next {
+            blank(out, automatic, next, last);
+            next = last;
         }
         if next == 0 {
             out.push_str("<table:table-row><table:table-cell/></table:table-row>");
         }
+        let (workbook, rules, places) = (self.workbook, &mut self.rules, &mut self.rule_places);
+        let mut named = |style: u32| {
+            let found = workbook.styles.get(style as usize);
+            let found = found.cloned().unwrap_or_default();
+            let at = places.place(&found.key(), |_| rules.push(found.clone()));
+            format!("Rule{}", at + 1)
+        };
+        write_rules(sheet, &mut named, out)?;
         out.push_str("</table:table>");
         Ok(())
     }
 }
 
-/// The column and row styles sizes need.
+impl Line {
+    fn attributes(&self, out: &mut String, automatic: &mut Automatic) {
+        if let Some(height) = self.height {
+            out.attr("table:style-name", automatic.row(height));
+        }
+        if self.hidden {
+            out.push_str(" table:visibility=\"collapse\"");
+        }
+    }
+}
+
+fn annotation(out: &mut String, note: Option<&Note>) -> Result<(), Error> {
+    let Some(note) = note else {
+        return Ok(());
+    };
+    out.push_str("<office:annotation>");
+    if !note.author.is_empty() {
+        out.s("<dc:creator>")
+            .v(&xml(&note.author)?)
+            .s("</dc:creator>");
+    }
+    paragraphs(out, &note.text)?;
+    out.push_str("</office:annotation>");
+    Ok(())
+}
+
+/// The table, column and row styles a sheet needs.
 #[derive(Default)]
 struct Automatic {
     text: String,
     columns: Table<String>,
     rows: Table<String>,
+    tables: Table<String>,
 }
 
 impl Automatic {
+    fn table(&mut self, hidden: bool, color: &str) -> String {
+        let usual = if hidden { "taH" } else { "ta" };
+        if color.is_empty() {
+            return usual.to_owned();
+        }
+        let at = self.tables.place(&format!("{usual}{color}"), |at| {
+            let name = format!("{usual}{at}");
+            self.text
+                .s("<style:style")
+                .attr("style:name", &name)
+                .s(" style:family=\"table\"><style:table-properties")
+                .attr("table:display", !hidden)
+                .attr("table:tab-color", color)
+                .s("/></style:style>");
+            name
+        });
+        self.tables.values()[at].clone()
+    }
+
     fn column(&mut self, width: f64) -> String {
         let at = self.columns.place(&width.to_bits().to_string(), |at| {
             let name = String::new().s("co").v(at).take();
@@ -769,6 +957,9 @@ fn settings(workbook: &Workbook) -> Result<String, Error> {
             };
             item("ActiveSplitRange", "short", pane);
         }
+        if sheet.no_grid_lines {
+            out.push_str("<config:config-item config:name=\"ShowGrid\" config:type=\"boolean\">false</config:config-item>");
+        }
         out.push_str("</config:config-item-map-entry>");
     }
     out.s("</config:config-item-map-named><config:config-item config:name=\"ActiveTable\" config:type=\"string\">").v(&xml(active)?).s("</config:config-item></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>");
@@ -807,11 +998,14 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     let mut writing = Writing {
         workbook,
         styles: StyleSet::new(),
+        rules: Vec::new(),
+        rule_places: Table::default(),
     };
     let mut automatic = Automatic::default();
     let mut tables = String::new();
     let mut filters = String::new();
     for (at, sheet) in workbook.sheets.iter().enumerate() {
+        let started = tables.len();
         writing.sheet(&mut tables, sheet, &mut automatic)?;
         // A sheet's own names go inside its table.
         let mut own = String::new();
@@ -821,11 +1015,16 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
             }
         }
         if !own.is_empty() {
-            tables.truncate(tables.len() - "</table:table>".len());
+            // They come before the sheet's rules.
+            let end = tables[started..]
+                .find("<calcext:conditional-formats>")
+                .map_or(tables.len() - "</table:table>".len(), |at| started + at);
+            let rest = tables.split_off(end);
             tables
                 .s("<table:named-expressions>")
                 .v(&own)
-                .s("</table:named-expressions></table:table>");
+                .s("</table:named-expressions>")
+                .s(&rest);
         }
         if let Some(range) = &sheet.autofilter {
             debug_assert!(range.last_row < MAX_ROWS && range.last_column < MAX_COLUMNS);
@@ -848,6 +1047,19 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
                 .s(" table:display-filter-buttons=\"true\"/>");
         }
     }
+
+    // The rules' styles have names of their own, which only `styles.xml` can hold.
+    let mut rules = String::new();
+    for (at, style) in writing.rules.iter().enumerate() {
+        let format = format!("rf{at}");
+        let data = !style.number_format.is_empty();
+        if data {
+            rules.push_str(&data_style(&format, &style.number_format)?);
+        }
+        let name = format!("Rule{}", at + 1);
+        rules.push_str(&cell_style(&name, style, data.then_some(format.as_str()))?);
+    }
+    let usual = usual_font(workbook);
 
     let mut styles = String::new();
     let mut formats: Table<String> = Table::default();
@@ -879,9 +1091,10 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     }
 
     // The default is what a spreadsheet file without a word about fonts is shown in.
-    let mut faces = vec!["Calibri"];
+    let mut faces = vec![usual.0];
     faces.extend(
         used.iter()
+            .chain(&writing.rules)
             .map(|s| s.font_name.as_str())
             .filter(|n| !n.is_empty()),
     );
@@ -939,7 +1152,7 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     }
     content.push_str("</office:spreadsheet></office:body></office:document-content>");
 
-    let fonts = String::new().v(HEAD).s("<office:document-styles").v(SPACES).s(">").v(&declared).s("<office:styles><style:style style:name=\"Default\" style:family=\"table-cell\"><style:text-properties style:font-name=\"Calibri\" fo:font-size=\"11pt\"/></style:style></office:styles></office:document-styles>").take();
+    let fonts = String::new().v(HEAD).s("<office:document-styles").v(SPACES).s(">").v(&declared).s("<office:styles><style:style style:name=\"Default\" style:family=\"table-cell\"><style:text-properties").attr("style:font-name", &xml(usual.0)?).s(" fo:font-size=\"").v(usual.1).s("pt\"/></style:style>").s(&rules).s("</office:styles></office:document-styles>").take();
     let mime = "application/vnd.oasis.opendocument.spreadsheet";
     let mut manifest = String::new().v(HEAD).s("<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\"").attr("manifest:media-type", mime).s("/>").take();
     for part in ["content.xml", "styles.xml", "meta.xml", "settings.xml"] {

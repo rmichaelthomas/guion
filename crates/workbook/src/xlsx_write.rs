@@ -4,18 +4,20 @@
 use guion_sort::ColdSort as _;
 
 use super::dates::{self, Shows};
+use super::extras::{columns_of, joined, look_at, tidied, within};
 use super::markup::Markup;
 use super::table::{by_number, numbered, rows_to_write, Table};
 use super::xlsx::BUILTIN_FORMATS;
+use super::xlsx_rules::{note_relations, write_notes, write_rules};
 use super::{
     array_at, array_starts, cell_name, column_name, place, range_name, Border, Cell, CellValue,
-    Error, Range, Sheet, Style, StyleSet, Workbook,
+    Error, Range, Sheet, Style, StyleSet, Workbook, MAX_ROWS,
 };
 use std::fmt::Write as _;
 
-const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(super) const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+pub(super) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(super) const RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// Characters XML 1.0 cannot hold at all.
 fn forbidden(c: char) -> bool {
@@ -46,7 +48,7 @@ pub(super) fn xml(text: &str) -> Result<String, Error> {
 }
 
 /// The text of a cell, with what XML cannot hold written as `_xHHHH_`.
-fn cell_text(text: &str) -> String {
+pub(super) fn cell_text(text: &str) -> String {
     let looks_escaped = |rest: &str| {
         let bytes = rest.as_bytes();
         bytes.len() >= 7
@@ -96,11 +98,27 @@ fn write_pieces(pieces: &Pieces, out: &mut String, name: &str) {
     out.s("</").s(name).s(">");
 }
 
-fn argb(color: &str) -> String {
+pub(super) fn argb(color: &str) -> String {
     format!("FF{}", color.trim_start_matches('#').to_ascii_uppercase())
 }
 
-fn font(style: &Style) -> Result<String, Error> {
+/// The font of a workbook that says nothing of its own.
+pub(super) fn usual_font(workbook: &Workbook) -> (&str, f64) {
+    (
+        if workbook.font_name.is_empty() {
+            "Calibri"
+        } else {
+            &workbook.font_name
+        },
+        if workbook.font_size > 0.0 {
+            workbook.font_size
+        } else {
+            11.0
+        },
+    )
+}
+
+fn font(style: &Style, usual: (&str, f64)) -> Result<String, Error> {
     let mut out = String::from("<font>");
     if style.bold {
         out.push_str("<b/>");
@@ -108,20 +126,23 @@ fn font(style: &Style) -> Result<String, Error> {
     if style.italic {
         out.push_str("<i/>");
     }
+    if style.strike {
+        out.push_str("<strike/>");
+    }
     if style.underline {
         out.push_str("<u/>");
     }
     let size = if style.font_size > 0.0 {
         style.font_size
     } else {
-        11.0
+        usual.1
     };
     out.s("<sz").attr("val", size).s("/>");
     if !style.font_color.is_empty() {
         out.s("<color").attr("rgb", argb(&style.font_color)).s("/>");
     }
     let name = if style.font_name.is_empty() {
-        "Calibri"
+        usual.0
     } else {
         &style.font_name
     };
@@ -151,7 +172,52 @@ fn border(borders: &[Border; 4]) -> String {
     out
 }
 
-fn styles_part(styles: &[Style]) -> Result<String, Error> {
+/// What a rule changes about the cells it holds for.
+fn differential(style: &Style, format: u32) -> Result<String, Error> {
+    let mut out = String::from("<dxf>");
+    let mut font = String::new();
+    for (on, piece) in [
+        (style.bold, "<b/>"),
+        (style.italic, "<i/>"),
+        (style.strike, "<strike/>"),
+        (style.underline, "<u/>"),
+    ] {
+        if on {
+            font.push_str(piece);
+        }
+    }
+    if !style.font_color.is_empty() {
+        font.s("<color").attr("rgb", argb(&style.font_color)).s("/>");
+    }
+    if !font.is_empty() {
+        out.s("<font>").v(&font).s("</font>");
+    }
+    if !style.number_format.is_empty() {
+        out.s("<numFmt")
+            .attr("numFmtId", format)
+            .attr("formatCode", &xml(&style.number_format)?)
+            .s("/>");
+    }
+    if !style.fill_color.is_empty() {
+        out.s("<fill><patternFill patternType=\"solid\"><fgColor")
+            .attr("rgb", argb(&style.fill_color))
+            .s("/><bgColor")
+            .attr("rgb", argb(&style.fill_color))
+            .s("/></patternFill></fill>");
+    }
+    if style.borders.iter().any(|b| !b.line.is_empty()) {
+        out.push_str(&border(&style.borders).replace("<diagonal/>", ""));
+    }
+    out.push_str("</dxf>");
+    Ok(out)
+}
+
+/// `rules` are the styles of the rules, which are numbered apart from the cells'.
+fn styles_part(
+    styles: &[Style],
+    rules: &[Style],
+    usual: (&str, f64),
+) -> Result<String, Error> {
     let mut fonts = Pieces::default();
     let mut fills = Pieces::default();
     let mut borders = Pieces::default();
@@ -160,7 +226,7 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
     for (id, code) in BUILTIN_FORMATS {
         format_ids.insert(code, id);
     }
-    add(&mut fonts, font(&Style::default())?);
+    add(&mut fonts, font(&Style::default(), usual)?);
     add(
         &mut fills,
         "<fill><patternFill patternType=\"none\"/></fill>".to_owned(),
@@ -171,7 +237,8 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
     );
     add(&mut borders, border(&Default::default()));
     let mut xfs = String::new();
-    for style in styles {
+    let mut dxfs = String::new();
+    for (at, style) in styles.iter().chain(rules).enumerate() {
         let format = match format_ids.get(&style.number_format) {
             Some(&id) => id,
             None => {
@@ -181,7 +248,11 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
                 id
             }
         };
-        let font_id = add(&mut fonts, font(style)?);
+        if at >= styles.len() {
+            dxfs.push_str(&differential(style, format)?);
+            continue;
+        }
+        let font_id = add(&mut fonts, font(style, usual)?);
         let fill_id = if style.fill_color.is_empty() {
             0
         } else {
@@ -211,7 +282,11 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
                 xfs.s(" ").v(name).s("=\"1\"");
             }
         }
-        if style.horizontal.is_empty() && style.vertical.is_empty() && !style.wrap {
+        if style.horizontal.is_empty()
+            && style.vertical.is_empty()
+            && !style.wrap
+            && style.indent == 0
+        {
             xfs.push_str("/>");
             continue;
         }
@@ -224,6 +299,9 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
         }
         if style.wrap {
             xfs.push_str(" wrapText=\"1\"");
+        }
+        if style.indent > 0 {
+            xfs.attr("indent", style.indent);
         }
         xfs.push_str("/></xf>");
     }
@@ -252,7 +330,15 @@ fn styles_part(styles: &[Style]) -> Result<String, Error> {
         .s(">")
         .v(&xfs)
         .s("</cellXfs>");
-    out.push_str("<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>");
+    out.push_str("<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>");
+    if !rules.is_empty() {
+        out.s("<dxfs")
+            .attr("count", rules.len())
+            .s(">")
+            .v(&dxfs)
+            .s("</dxfs>");
+    }
+    out.push_str("</styleSheet>");
     Ok(out)
 }
 
@@ -289,9 +375,18 @@ struct Writing<'a> {
     strings: Pieces,
     used: usize,
     styles: StyleSet,
+    /// The styles of the rules, in the order first used.
+    rules: Vec<Style>,
+    rule_places: Table<()>,
 }
 
 impl Writing<'_> {
+    /// The place among the styles written of one of the workbook's.
+    fn style(&mut self, style: u32) -> u32 {
+        let found = self.workbook.styles.get(style as usize);
+        self.styles.insert(found.cloned().unwrap_or_default())
+    }
+
     fn cell(&mut self, out: &mut String, cell: &Cell, array: Option<Range>) -> Result<(), Error> {
         let plain = Style::default();
         let style = self
@@ -364,7 +459,15 @@ impl Writing<'_> {
             .attr("xmlns:r", RELATIONS)
             .s(">")
             .take();
+        if !sheet.tab_color.is_empty() {
+            out.s("<sheetPr><tabColor")
+                .attr("rgb", argb(&sheet.tab_color))
+                .s("/></sheetPr>");
+        }
         out.push_str("<sheetViews><sheetView workbookViewId=\"0\"");
+        if sheet.no_grid_lines {
+            out.push_str(" showGridLines=\"0\"");
+        }
         if active {
             out.push_str(" tabSelected=\"1\"");
         }
@@ -390,27 +493,77 @@ impl Writing<'_> {
                 .attr("pane", pane)
                 .s("/></sheetView></sheetViews>");
         }
-        out.push_str("<sheetFormatPr defaultRowHeight=\"15\"/>");
-        if !sheet.column_widths.is_empty() {
+        let hidden = joined(sheet.hidden_rows.clone());
+        // Rows hidden to the end of the sheet are the usual, and the rows above say otherwise.
+        let tail = hidden
+            .last()
+            .filter(|s| s.last == MAX_ROWS - 1 && s.last - s.first > 1000)
+            .map(|s| s.first);
+        out.push_str("<sheetFormatPr");
+        if sheet.usual_width > 0.0 {
+            out.attr("defaultColWidth", sheet.usual_width);
+        }
+        if sheet.usual_height > 0.0 {
+            out.attr("defaultRowHeight", sheet.usual_height)
+                .s(" customHeight=\"1\"");
+        } else {
+            out.push_str(" defaultRowHeight=\"15\"");
+        }
+        if tail.is_some() {
+            out.push_str(" zeroHeight=\"1\"");
+        }
+        out.push_str("/>");
+        let columns = columns_of(sheet);
+        if !columns.is_empty() {
             out.push_str("<cols>");
-            for (column, width) in by_number(sheet.column_widths.clone()) {
-                let n = column + 1;
+            for found in columns {
                 out.s("<col")
-                    .attr("min", n)
-                    .attr("max", n)
-                    .attr("width", width)
-                    .s(" customWidth=\"1\"/>");
+                    .attr("min", found.first + 1)
+                    .attr("max", found.last + 1);
+                match found.width {
+                    Some(width) => out.attr("width", width).s(" customWidth=\"1\""),
+                    None if sheet.usual_width > 0.0 => out.attr("width", sheet.usual_width),
+                    None => out.s(" width=\"9.140625\""),
+                };
+                if found.hidden {
+                    out.push_str(" hidden=\"1\"");
+                }
+                if let Some(style) = found.style {
+                    out.attr("style", self.style(style));
+                }
+                out.push_str("/>");
             }
             out.push_str("</cols>");
         }
         let arrays = array_starts(sheet);
         out.push_str("<sheetData>");
         let heights = by_number(sheet.row_heights.clone());
-        let sized = heights.iter().map(|h| h.0).collect();
+        let looks = tidied(sheet.row_looks.clone());
+        let mut sized: Vec<u32> = heights.iter().map(|h| h.0).collect();
+        let mut lines = 0u64;
+        let spans = hidden
+            .iter()
+            .map(|s| (s.first, s.last))
+            .filter(|s| Some(s.0) != tail)
+            .chain(looks.iter().map(|l| (l.first, l.last)))
+            .chain(tail.filter(|t| *t > 0).map(|t| (0, t - 1)));
+        for (first, last) in spans {
+            lines += u64::from(last - first) + 1;
+            if lines > 2 * u64::from(MAX_ROWS) {
+                return Err(Error::invalid("the hidden and styled rows are too many"));
+            }
+            sized.extend(first..=last);
+        }
         for (row, start, end) in rows_to_write(&cells, sized) {
             out.s("<row").attr("r", &row + 1);
+            if let Some(style) = look_at(&looks, row) {
+                out.attr("s", self.style(style)).s(" customFormat=\"1\"");
+            }
             if let Some(height) = numbered(&heights, row) {
                 out.attr("ht", height).s(" customHeight=\"1\"");
+            }
+            if within(&hidden, row) {
+                out.push_str(" hidden=\"1\"");
             }
             out.push('>');
             for cell in &cells[start..end] {
@@ -431,7 +584,18 @@ impl Writing<'_> {
             }
             out.push_str("</mergeCells>");
         }
-        out.push_str("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/></worksheet>");
+        let (workbook, rules, places) = (self.workbook, &mut self.rules, &mut self.rule_places);
+        let mut dxf = |style: u32| {
+            let found = workbook.styles.get(style as usize);
+            let found = found.cloned().unwrap_or_default();
+            places.place(&found.key(), |_| rules.push(found.clone()))
+        };
+        write_rules(sheet, &mut dxf, &mut out)?;
+        out.push_str("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>");
+        if !sheet.notes.is_empty() {
+            out.push_str("<legacyDrawing r:id=\"rId1\"/>");
+        }
+        out.push_str("</worksheet>");
         Ok(out)
     }
 }
@@ -593,6 +757,8 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
         strings: Pieces::default(),
         used: 0,
         styles: StyleSet::new(),
+        rules: Vec::new(),
+        rule_places: Table::default(),
     };
     let active = active_sheet(workbook);
     let mut sheets = Vec::with_capacity(workbook.sheets.len());
@@ -602,7 +768,15 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
     let count = workbook.sheets.len();
     let shared = writing.strings.len() > 0;
     let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-    let mut types = String::new().v(HEAD).s("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"").v(kind).s(".sheet.main+xml\"/>").take();
+    let noted: Vec<usize> = (0..count)
+        .filter(|&at| !workbook.sheets[at].notes.is_empty())
+        .collect();
+    let drawings = if noted.is_empty() {
+        ""
+    } else {
+        "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>"
+    };
+    let mut types = String::new().v(HEAD).s("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>").s(drawings).s("<Override PartName=\"/xl/workbook.xml\" ContentType=\"").v(kind).s(".sheet.main+xml\"/>").take();
     let mut relations = String::new().v(HEAD).s("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">").take();
     for n in 1..=count {
         types
@@ -642,6 +816,14 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
             .v(RELATIONS)
             .s("/sharedStrings\" Target=\"sharedStrings.xml\"/>");
     }
+    for at in &noted {
+        types
+            .s("<Override PartName=\"/xl/comments")
+            .v(at + 1)
+            .s(".xml\" ContentType=\"")
+            .v(kind)
+            .s(".comments+xml\"/>");
+    }
     types.push_str("<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/><Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/></Types>");
     relations.push_str("</Relationships>");
     let root = String::new().v(HEAD).s("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"").v(RELATIONS).s("/officeDocument\" Target=\"xl/workbook.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"").v(RELATIONS).s("/extended-properties\" Target=\"docProps/app.xml\"/></Relationships>").take();
@@ -664,13 +846,32 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
         ),
         (
             "xl/styles.xml".to_owned(),
-            styles_part(&writing.styles.styles)?.into_bytes(),
+            styles_part(
+                &writing.styles.styles,
+                &writing.rules,
+                usual_font(workbook),
+            )?
+            .into_bytes(),
         ),
     ];
     for (at, sheet) in sheets.into_iter().enumerate() {
         out.push((
             format!("xl/worksheets/sheet{}.xml", at + 1),
             sheet.into_bytes(),
+        ));
+    }
+    let mut block = 1;
+    for at in noted {
+        let (comments, drawing) = write_notes(&workbook.sheets[at], &mut block)?;
+        let n = at + 1;
+        out.push((format!("xl/comments{n}.xml"), comments.into_bytes()));
+        out.push((
+            format!("xl/drawings/vmlDrawing{n}.vml"),
+            drawing.into_bytes(),
+        ));
+        out.push((
+            format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
+            note_relations(n).into_bytes(),
         ));
     }
     if shared {

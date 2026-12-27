@@ -5,13 +5,16 @@
 //! [`Parts`](guion_office::Parts), and written as a list of parts the caller packs.
 
 pub mod dates;
+mod extras;
 mod formula;
 mod markup;
 mod ods;
+mod ods_rules;
 mod ods_write;
 mod table;
 pub mod value;
 mod xlsx;
+mod xlsx_rules;
 mod xlsx_write;
 
 use std::sync::Arc;
@@ -21,6 +24,7 @@ use guion_sort::ColdSort as _;
 use guion_office::Parts;
 use table::Names;
 
+pub use extras::{LineLook, Note, Point, Rule, Span};
 pub use formula::shift_formula;
 
 /// The rows and columns a sheet has.
@@ -162,6 +166,9 @@ pub struct Style {
     pub horizontal: String,
     pub vertical: String,
     pub wrap: bool,
+    pub strike: bool,
+    /// Steps in from the side the text is set to.
+    pub indent: u32,
     /// Left, right, top, bottom.
     pub borders: [Border; 4],
 }
@@ -188,7 +195,9 @@ impl Style {
         let flags = u32::from(self.bold)
             | u32::from(self.italic) << 1
             | u32::from(self.underline) << 2
-            | u32::from(self.wrap) << 3;
+            | u32::from(self.wrap) << 3
+            | u32::from(self.strike) << 4
+            | self.indent.min(250) << 5;
         out.push(char::from_u32(flags).unwrap_or('\0'));
         out.push_str(&self.font_size.to_bits().to_string());
         out
@@ -232,6 +241,19 @@ pub struct Sheet {
     pub arrays: Vec<Range>,
     /// `visible`, `hidden` or `very-hidden`.
     pub visibility: String,
+    pub notes: Vec<Note>,
+    pub hidden_rows: Vec<Span>,
+    pub hidden_columns: Vec<Span>,
+    pub row_looks: Vec<LineLook>,
+    pub column_looks: Vec<LineLook>,
+    /// The first has the last word.
+    pub rules: Vec<Rule>,
+    /// The width of a column that has none of its own, in characters, or 0.
+    pub usual_width: f64,
+    /// The height of a row that has none of its own, in points, or 0.
+    pub usual_height: f64,
+    pub no_grid_lines: bool,
+    pub tab_color: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -255,8 +277,11 @@ pub struct Workbook {
     pub has_macros: bool,
     /// The distinct styles; the first is the plain one.
     pub styles: Vec<Style>,
-    /// The sheet an array was given for that is not in the workbook.
-    pub stray_array: Option<String>,
+    /// The font of a style that names none, and its size in points; "" and 0 where unsaid.
+    pub font_name: String,
+    pub font_size: f64,
+    /// Why what was given beside the workbook does not fit it.
+    pub misfit: Option<String>,
 }
 
 /// Collects distinct styles.
@@ -459,6 +484,9 @@ fn check_style(style: &Style) -> Result<(), Error> {
             shorten(&style.vertical)
         )));
     }
+    if style.indent > 250 {
+        return Err(Error::invalid("an indent is from 0 to 250"));
+    }
     if !(0.0..=409.0).contains(&style.font_size) {
         return Err(Error::invalid("a font size is from 0 to 409 points"));
     }
@@ -582,12 +610,13 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
             }
         }
         check_overlaps(&sheet.arrays, "arrays")?;
+        extras::check(sheet)?;
     }
-    if let Some(sheet) = &workbook.stray_array {
-        return Err(Error::invalid(format!(
-            "an array belongs to the sheet `{}`, which is not there",
-            shorten(sheet)
-        )));
+    if let Some(misfit) = &workbook.misfit {
+        return Err(Error::invalid(misfit.clone()));
+    }
+    if !(0.0..=409.0).contains(&workbook.font_size) {
+        return Err(Error::invalid("a font size is from 0 to 409 points"));
     }
     let mut defined = Names::default();
     for entry in &workbook.names {
