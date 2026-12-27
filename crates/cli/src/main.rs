@@ -68,7 +68,8 @@ test       run the test_* functions of a file or project; no path or a directory
 run        run a source file, artifact or project; permissions such as --file-root,
            --allow-http-host and --allow-clock are granted with flags; in a terminal
            it asks once about what is missing (--no-prompt turns that off); --sealed
-           runs with no access; --record and --replay save and rerun from a tape
+           runs with no access; --terms FILE stops it before labelled data goes where the
+           data's owner did not permit; --record and --replay save and rerun from a tape
 build      compile to an artifact
 package    produce a distributable package; verify-package checks one
 add        add a dependency; sync and update resolve and refresh them
@@ -77,7 +78,8 @@ inspect    print artifact and function metadata and the effects a program can ha
            --flows lists where labelled record fields can go
 doc        print function, record and external signatures; `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
 terms      check what a program can do with data against terms its owner wrote
-           (guion terms check|validate; see docs/terms.md)
+           (guion terms check|validate; `guion run --terms` holds a run to them;
+           see docs/terms.md)
 doctor     report the current host and enabled profile
 lsp        language server for editors, over standard input and output
 repl       interactive prompt; takes the same permission flags as run
@@ -192,7 +194,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             .iter()
             .any(|argument| argument == "--help" || argument == "-h")
     {
-        println!("usage: guion run [--json] [--no-cache] [--no-prompt] [--sealed] [--keep-temp] [--file-root DIR] [--allow-http-host HOST] [--allow-clock] [--allow-command NAME] [--allow-connect HOST:PORT] [--allow-bind HOST:PORT] [--record TAPE | --replay TAPE | --replay-strict TAPE | --replay-changed TAPE] <source|artifact|project> [ARGS...]");
+        println!("usage: guion run [--json] [--no-cache] [--no-prompt] [--sealed] [--keep-temp] [--file-root DIR] [--allow-http-host HOST] [--allow-clock] [--allow-command NAME] [--allow-connect HOST:PORT] [--allow-bind HOST:PORT] [--terms FILE] [--record TAPE | --replay TAPE | --replay-strict TAPE | --replay-changed TAPE] <source|artifact|project> [ARGS...]");
         return Ok(ExitCode::SUCCESS);
     }
     if command == "sync" {
@@ -717,6 +719,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     let mut tape_replay: Option<String> = None;
     let mut tape_replay_changed = false;
     let mut tape_replay_strict = false;
+    let mut terms_file: Option<String> = None;
     let json_inspect = command == "inspect" && args.iter().any(|argument| argument == "--json");
     let json_doc = command == "doc" && args.iter().any(|argument| argument == "--json");
     let json_build = command == "build" && args.iter().any(|argument| argument == "--json");
@@ -782,6 +785,20 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         tape_replay = Some(file.clone());
                         tape_replay_changed = argument == "--replay-changed";
                         tape_replay_strict = argument == "--replay-strict";
+                    }
+                    index += 2;
+                }
+                "--terms" => {
+                    let Some(file) = args.get(index + 1) else {
+                        return Err(
+                            "usage: guion run [--terms FILE] <source|artifact|project> [ARGS...]"
+                                .into(),
+                        );
+                    };
+                    if terms_file.replace(file.clone()).is_some() {
+                        return Err(
+                            "`--terms` is given once: a run is held to one terms file".into()
+                        );
                     }
                     index += 2;
                 }
@@ -1401,6 +1418,10 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
             for root in runtime_file_roots {
                 policy = policy.with_additional_file_root(root);
+            }
+            if let Some(file) = &terms_file {
+                refuse_labelled_recording(&artifact, tape_record.is_some())?;
+                policy = policy.with_terms(terms::run_rules(file)?);
             }
             #[cfg(feature = "python-interop")]
             if let Some(interpreter) = managed_interpreter {
@@ -5604,6 +5625,18 @@ fn tape_redactions(project_root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A recording holds everything a program is given and gives, so labelled data would go into it
+/// where no rule was asked.
+fn refuse_labelled_recording(artifact: &Artifact, recording: bool) -> Result<(), String> {
+    if recording && flows::declares_labels(artifact) {
+        return Err(
+            "--record cannot be used with --terms for a program that labels data: the recording would keep that data in a file the terms are not asked about; run it without one of them"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// The file a package keeps its tests in, found by `guion test` when it is given no file.
 const PACKAGE_TESTS_FILE: &str = "tests.gu";
 
@@ -5621,10 +5654,12 @@ struct TestOptions {
     filters: Vec<String>,
     /// `--record DIR` / `--replay DIR` (true for a replay): one tape per test in DIR.
     tape: Option<(bool, std::path::PathBuf)>,
+    /// The data terms every test is held to.
+    terms: Option<guion_runtime::LabelRules>,
 }
 
 const TEST_USAGE: &str =
-    "usage: guion test [--filter TEXT]... [--list] [--json] [--record DIR | --replay DIR] [path]";
+    "usage: guion test [--filter TEXT]... [--list] [--json] [--terms FILE] [--record DIR | --replay DIR] [path]";
 
 /// `guion test`: every file that `test_files` finds, each compiled and run on its own, in order.
 /// It fails if any of them does.
@@ -5645,6 +5680,7 @@ fn test_command(arguments: &[String]) -> Result<ExitCode, String> {
             "--json" => options.json = true,
             "--list" => options.list = true,
             "--filter" => options.filters.push(value("the text to look for")?),
+            "--terms" => options.terms = Some(terms::run_rules(&value("a terms file")?)?),
             "--record" | "--replay" => {
                 options.tape = Some((argument == "--replay", value("a directory")?.into()));
             }
@@ -5848,9 +5884,8 @@ fn run_target_index(args: &[String]) -> usize {
         }
         at += match argument.as_str() {
             "--file-root" | "--allow-http-host" | "--allow-command" | "--allow-connect"
-            | "--allow-bind" | "--record" | "--replay" | "--replay-strict" | "--replay-changed" => {
-                2
-            }
+            | "--allow-bind" | "--terms" | "--record" | "--replay" | "--replay-strict"
+            | "--replay-changed" => 2,
             _ => 1,
         };
     }
@@ -6134,6 +6169,13 @@ fn run_tests(
     let base_policy = match env::var_os("GUION_PYTHON") {
         Some(interpreter) => {
             base_policy.with_python(interpreter, std::time::Duration::from_secs(15))
+        }
+        None => base_policy,
+    };
+    let base_policy = match &options.terms {
+        Some(rules) => {
+            refuse_labelled_recording(artifact, tape.is_some_and(|(replay, _)| !replay))?;
+            base_policy.with_terms(rules.clone())
         }
         None => base_policy,
     };

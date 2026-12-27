@@ -75,6 +75,7 @@ usage: guion terms check [--json] [--strict] [--sign] --terms FILE
                          (PATH | --surface FILE | --cutter CATALOG --system NAME)
        guion terms validate [--json] FILE
        guion terms explain FILE
+       guion terms rules FILE
        guion terms diff [--json] OLD NEW
        guion terms verify [--public-key HEX] FILE
        guion terms key";
@@ -207,6 +208,7 @@ fn run_command(args: &[String]) -> Result<ExitCode, String> {
         Some("check") => check(&args[1..]),
         Some("validate") => validate(&args[1..]),
         Some("explain") => explain(&args[1..]),
+        Some("rules") => rules(&args[1..]),
         Some("diff") => diff(&args[1..]),
         Some("verify") => verify(&args[1..]),
         Some("key") => key(&args[1..]),
@@ -245,6 +247,36 @@ fn explain(args: &[String]) -> Result<ExitCode, String> {
         eprint!("{}", checker.call("explain", &[&terms])?);
         Ok(ExitCode::from(2))
     }
+}
+
+/// `guion terms rules FILE`: the rules as the JSON an application that embeds Guion gives to
+/// `LabelRules::from_json`, so it needs no reader of terms of its own.
+fn rules(args: &[String]) -> Result<ExitCode, String> {
+    let [file] = args else {
+        return Err(format!("give one terms file\n{USAGE}"));
+    };
+    println!("{}", rules_json(file)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The rules of a terms file, read by the `terms` package; its problems as text otherwise.
+fn rules_json(file: &str) -> Result<String, String> {
+    let terms = read_text(file, "terms file")?;
+    let checker = Checker::get()?;
+    let answer = checker.call("rules_json", &[&terms])?;
+    if parse_json(&answer)?["ok"] == false {
+        return Err(checker
+            .call("render_text", &[&answer])?
+            .trim_end()
+            .to_owned());
+    }
+    Ok(answer)
+}
+
+/// The rules `guion run --terms FILE` and `guion test --terms FILE` hold a program to.
+pub(crate) fn run_rules(file: &str) -> Result<guion_runtime::LabelRules, String> {
+    guion_runtime::LabelRules::from_json(&rules_json(file)?)
+        .map_err(|error| format!("{file}: {error}"))
 }
 
 fn validate(args: &[String]) -> Result<ExitCode, String> {
@@ -575,15 +607,7 @@ fn exit_status(result: &guion_json::Value, strict: bool) -> ExitCode {
     }
 }
 
-/// `file:line:column` of a span, with the source name the artifact records.
-pub(crate) fn span_text(artifact: &Artifact, span: Span) -> String {
-    let source = artifact
-        .sources
-        .get(span.source_id as usize)
-        .map(String::as_str)
-        .unwrap_or("?");
-    format!("{source}:{}:{}", span.line, span.column)
-}
+pub(crate) use guion_vm_core::labels::span_text;
 
 /// The program a PATH names, compiled (or decoded), with the name and digest it is known by.
 pub(crate) struct Program {
@@ -784,6 +808,99 @@ mod tests {
             .unwrap();
         eprintln!("2,000 cards: {convert} steps to convert, {check} to check, of {STEP_BUDGET}");
         assert!(convert + check < STEP_BUDGET / 10, "{convert} + {check}");
+    }
+
+    /// The rules read by the package decide every case the same in the package and in the runtime,
+    /// which is only given the list: labels, kinds, and places as they may be spelled.
+    #[test]
+    fn the_package_and_the_runtime_decide_alike() {
+        const PLACES: [(&str, &str, &[&str]); 4] = [
+            (
+                "network.http",
+                "host = \"records.example.org\"",
+                &[
+                    "records.example.org",
+                    "https://Records.Example.org./a?b",
+                    "http://records.example.org:8080/",
+                    "https://records.example.org.evil.net/",
+                    "https://user@records.example.org/",
+                    "https://evil.net/records.example.org",
+                    "",
+                ],
+            ),
+            (
+                "filesystem.write",
+                "path = \"kept/report.csv\"",
+                &["kept/report.csv", "report.csv"],
+            ),
+            (
+                "process.spawn",
+                "command = \"tee\"",
+                &["tee", "/usr/bin/tee", "Tee"],
+            ),
+            ("output.write", "", &[""]),
+        ];
+        let checker = Checker::get().unwrap();
+        let mut cases = 0;
+        // Each of the four rules a kind can be named by is there or not, permitting or forbidding.
+        for (kind, place, targets) in PLACES {
+            let mut slots = vec![("youth_record", ""), ("*", "")];
+            if !place.is_empty() {
+                slots.extend([("youth_record", place), ("*", place)]);
+            }
+            for combination in 0..3usize.pow(slots.len() as u32) {
+                let mut terms =
+                    "[terms]\nformat = 1\nowner = \"Riverside\"\nversion = 1\n".to_owned();
+                let mut left = combination;
+                for (data, at) in &slots {
+                    let table = ["", "permit", "forbid"][left % 3];
+                    left /= 3;
+                    if table.is_empty() {
+                        continue;
+                    }
+                    let comma = if at.is_empty() { "" } else { ", " };
+                    terms.push_str(&format!(
+                        "\n[[{table}]]\ndata = \"{data}\"\nto = {{ kind = \"{kind}\"{comma}{at} }}\nbecause = \"{table} {data} {}\"\n",
+                        if at.is_empty() { "anywhere" } else { "there" }
+                    ));
+                }
+                let answer = checker.call("rules_json", &[&terms]).unwrap();
+                let rules = guion_runtime::LabelRules::from_json(&answer).unwrap();
+                for label in [Some("youth_record"), Some("medical"), None] {
+                    for target in targets {
+                        let data = label.map_or("null".to_owned(), |label| format!("\"{label}\""));
+                        let surface = format!(
+                            r#"{{"surface":1,"subject":{{"labels_tracked":true,"kind":"guion","name":"case","digest":"sha256:00"}},"flows":[{{"data":{data},"sink":{{"kind":"{kind}","target":"{target}","computed":false}},"confidence":"proven","path":["main"],"span":"main.gu:1:1"}}]}}"#
+                        );
+                        let checked = checker.call("check_json", &[&terms, &surface]).unwrap();
+                        let checked = parse_json(&checked).unwrap();
+                        let finding = &checked["findings"][0];
+                        let package = (
+                            finding["outcome"].as_str().unwrap().to_owned(),
+                            finding["rule"]["because"].as_str().map(str::to_owned),
+                        );
+                        let runtime =
+                            match rules.decide(label, kind, &mut |rule| rule.covers(target)) {
+                                guion_vm_core::labels::Verdict::Allowed => ("permitted", None),
+                                guion_vm_core::labels::Verdict::NotCovered => ("not_covered", None),
+                                guion_vm_core::labels::Verdict::Forbidden(rule) => {
+                                    ("forbidden", Some(rule.because.clone()))
+                                }
+                            };
+                        assert_eq!(
+                            package.0, runtime.0,
+                            "{label:?} to {target}\n{terms}\n{checked}"
+                        );
+                        if runtime.1.is_some() {
+                            assert_eq!(package.1, runtime.1, "{terms}");
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        println!("cases: {cases}; differ: 0");
+        assert!(cases > 1_000);
     }
 
     /// A check of 2,000 flows, each needing every rule, stays far inside the step budget.

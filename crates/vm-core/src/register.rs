@@ -1731,9 +1731,10 @@ fn leave_inlined<H: VmHost>(
         locals: callee_locals,
         stack: callee_stack,
         ip,
+        labels: None,
     };
-    // This form only runs unprofiled.
-    match execute_vm_frame_with_forwarders::<false, H>(
+    // This form only runs unprofiled, and never where labels are followed.
+    match execute_vm_frame_with_forwarders::<false, false, H>(
         host,
         frame,
         budget,

@@ -40,6 +40,7 @@ mod coop;
 mod intbits;
 pub mod json_decode;
 mod json_host;
+pub mod labels;
 mod list_host;
 mod persist;
 mod show;
@@ -443,6 +444,24 @@ pub trait VmHost {
     /// Whether only values are built and compared here: the operations of arrays, patterns and
     /// cryptography are then left out of the interpreter made for this host.
     const VALUES_ONLY: bool = false;
+    /// Whether this host can follow data labels (`labels`). Where it cannot, the interpreter made
+    /// for it has no copy of the run loop that does.
+    const LABELS: bool = false;
+
+    /// What this run follows labels with; `None` when it has no data terms.
+    fn labels(&mut self) -> Option<&mut labels::LabelState> {
+        None
+    }
+    /// The instruction on top of `stack` is an effect: refuse it when the data terms do.
+    fn check_label_effect(
+        &mut self,
+        frame: &labels::FrameLabels,
+        instruction: &guion_model::Instruction,
+        stack: &[Value],
+    ) -> Result<(), RuntimeError> {
+        let _ = (frame, instruction, stack);
+        Ok(())
+    }
 
     fn artifact(&self) -> &Arc<Artifact>;
     /// Register form of the functions that run. Hosts that do not build it return `None`.
@@ -647,6 +666,7 @@ pub fn new_vm_frame(
         locals,
         stack: Vec::new(),
         ip: 0,
+        labels: None,
     }
 }
 
@@ -959,14 +979,43 @@ fn drive_frames<H: VmHost>(
     budget: &Arc<Budget>,
     suspendable: bool,
 ) -> Result<LoopExit, RuntimeError> {
+    if H::LABELS && host.labels().is_some() {
+        return run_frames_with_labels(host, frames, budget, suspendable);
+    }
     if !H::VALUES_ONLY && budget.runtime_profile.is_some() {
-        run_frames_with_stack_profiled::<true, _>(host, frames, budget, suspendable)
+        run_frames_with_stack_profiled::<true, false, _>(host, frames, budget, suspendable)
     } else {
-        run_frames_with_stack_profiled::<false, _>(host, frames, budget, suspendable)
+        run_frames_with_stack_profiled::<false, false, _>(host, frames, budget, suspendable)
     }
 }
 
-fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
+/// `run_frames_with_stack_profiled` in the copy of the run loop that follows data labels.
+fn run_frames_with_labels<H: VmHost>(
+    host: &mut H,
+    mut frames: Vec<VmFrame>,
+    budget: &Arc<Budget>,
+    suspendable: bool,
+) -> Result<LoopExit, RuntimeError> {
+    let outer = host.labels().map(|state| {
+        let outer = state.enter();
+        for frame in frames.iter_mut().filter(|frame| frame.labels.is_none()) {
+            let (parameters, locals) = state.functions()[frame.function_index];
+            frame.labels = Some(state.first_frame(parameters, locals));
+        }
+        outer
+    });
+    let result =
+        run_frames_with_stack_profiled::<false, true, _>(host, frames, budget, suspendable);
+    if let (Some(state), Some(outer)) = (host.labels(), outer) {
+        if let Err(error) = &result {
+            state.error_raised(error);
+        }
+        state.leave(outer, matches!(result, Ok(LoopExit::Finished(_))));
+    }
+    result
+}
+
+fn run_frames_with_stack_profiled<const PROFILED: bool, const TRACKED: bool, H: VmHost>(
     host: &mut H,
     mut frames: Vec<VmFrame>,
     budget: &Arc<Budget>,
@@ -980,7 +1029,7 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
         .map(fast_host_forwarder)
         .collect::<Vec<_>>();
     let artifact = Arc::clone(host.artifact());
-    let register_programs = if PROFILED {
+    let register_programs = if PROFILED || TRACKED {
         None
     } else {
         host.register_programs()
@@ -997,7 +1046,7 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
         let frame = frames.pop().expect("guest frame stack is non-empty");
         let current_call_site = frame.call_site;
         let mut instruction_fuel = InstructionFuel::new(budget);
-        let step = execute_vm_frame_with_forwarders::<PROFILED, _>(
+        let step = execute_vm_frame_with_forwarders::<PROFILED, TRACKED, _>(
             host,
             frame,
             budget,
@@ -1041,6 +1090,11 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
             Ok(VmStep::Return(value)) => {
                 if let Some(parent) = frames.last_mut() {
                     parent.stack.push(value);
+                    if TRACKED {
+                        if let Some(state) = host.labels() {
+                            state.call_returned();
+                        }
+                    }
                 } else {
                     return Ok(LoopExit::Finished(value));
                 }
@@ -1061,7 +1115,10 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
                     frame.stack.push(value);
                     frames.push(frame);
                 }
-                Ok(FrameStart::Vm(child)) => {
+                Ok(FrameStart::Vm(mut child)) => {
+                    if TRACKED {
+                        label_called_frame(host, frame.labels.as_deref(), &mut child);
+                    }
                     frames.push(frame);
                     frames.push(child);
                 }
@@ -1076,6 +1133,19 @@ fn run_frames_with_stack_profiled<const PROFILED: bool, H: VmHost>(
                 }
             },
         }
+    }
+}
+
+/// Give a called function's frame the labels of its arguments, which `caller` still holds.
+#[inline]
+fn label_called_frame<H: VmHost>(
+    host: &mut H,
+    caller: Option<&labels::FrameLabels>,
+    child: &mut VmFrame,
+) {
+    if let (Some(state), Some(caller)) = (host.labels(), caller) {
+        let (parameters, locals) = state.functions()[child.function_index];
+        child.labels = Some(state.called_frame(caller, parameters, locals));
     }
 }
 
@@ -1108,7 +1178,7 @@ pub fn execute_vm_frame<H: VmHost>(
     let mut pool = VmVecPool::default();
     let mut instruction_fuel = InstructionFuel::new(&budget);
     if profiled {
-        execute_vm_frame_with_forwarders::<true, _>(
+        execute_vm_frame_with_forwarders::<true, false, _>(
             host,
             frame,
             &budget,
@@ -1118,7 +1188,7 @@ pub fn execute_vm_frame<H: VmHost>(
             0,
         )
     } else {
-        execute_vm_frame_with_forwarders::<false, _>(
+        execute_vm_frame_with_forwarders::<false, false, _>(
             host,
             frame,
             &budget,
@@ -1269,7 +1339,7 @@ impl VmVecPool {
     }
 }
 
-fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
+fn execute_vm_frame_with_forwarders<const PROFILED: bool, const TRACKED: bool, H: VmHost>(
     host: &mut H,
     frame: VmFrame,
     budget: &Arc<Budget>,
@@ -1285,7 +1355,17 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
         mut locals,
         mut stack,
         mut ip,
+        labels,
     } = frame;
+    // Known to be `None` where labels are not followed, so that copy of the loop neither keeps the
+    // slot nor has code to drop it.
+    let mut labels = if TRACKED {
+        labels
+    } else {
+        debug_assert!(labels.is_none());
+        std::mem::forget(labels);
+        None
+    };
     let artifact = shared.artifact;
     let limits = &shared.limits;
     let fast_host_forwarders = shared.fast_host_forwarders;
@@ -1359,6 +1439,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             locals,
                             stack,
                             ip,
+                            labels,
                         });
                         return Ok(*step);
                     }
@@ -1411,6 +1492,16 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
         }
         let instruction_ref = &f.code[ip];
         ip += 1;
+        if TRACKED {
+            if let Some(labels) = labels.as_deref_mut() {
+                let effect = host
+                    .labels()
+                    .is_some_and(|state| state.reach(function_index, ip - 1, labels));
+                if effect {
+                    host.check_label_effect(labels, instruction_ref, &stack)?;
+                }
+            }
+        }
         macro_rules! push_stack {
             ($value:expr) => {{
                 let value = $value;
@@ -4369,9 +4460,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         error.trace.push(span);
                         return Err(error);
                     }
-                    let callee =
+                    let mut callee =
                         new_vm_frame(artifact, *target, call_args, callee_depth, Some(span));
-                    match execute_vm_frame_with_forwarders::<PROFILED, _>(
+                    if TRACKED {
+                        label_called_frame(host, labels.as_deref(), &mut callee);
+                    }
+                    match execute_vm_frame_with_forwarders::<PROFILED, TRACKED, _>(
                         host,
                         callee,
                         budget,
@@ -4382,6 +4476,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     ) {
                         Ok(VmStep::Return(value)) => {
                             stack.push(value);
+                            if TRACKED {
+                                if let Some(state) = host.labels() {
+                                    state.call_returned();
+                                }
+                            }
                             poll_cancellation = true;
                             stay_on_stack = false;
                             continue;
@@ -4394,6 +4493,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                                 locals,
                                 stack,
                                 ip,
+                                labels,
                             });
                             return Ok(step);
                         }
@@ -4411,6 +4511,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         locals,
                         stack,
                         ip,
+                        labels,
                     },
                     target: *target,
                     args: call_args,
@@ -4474,6 +4575,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         locals,
                         stack,
                         ip,
+                        labels,
                     },
                     target,
                     args: call_args,
@@ -4684,6 +4786,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
                 pool.give(locals);
                 pool.give(stack);
+                if TRACKED {
+                    if let Some(state) = host.labels() {
+                        state.give_back(labels);
+                    }
+                }
                 return Ok(VmStep::Return(result));
             }
             Op::HostCall(index, argc) => {
@@ -4726,6 +4833,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                                 locals,
                                 stack,
                                 ip,
+                                labels,
                             },
                             external: *index,
                             args: call_args,
@@ -4754,6 +4862,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
                 host_result?;
                 if let Some(external) = host.take_block_request() {
+                    if TRACKED {
+                        if let Some(labels) = labels.as_deref_mut() {
+                            labels.retry();
+                        }
+                    }
                     // The instruction could not finish: run it again when the frame resumes,
                     // and do not charge the attempt.
                     budget.refund(1);
@@ -4765,6 +4878,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             locals,
                             stack,
                             ip: ip - 1,
+                            labels,
                         },
                         external,
                         args: Vec::new(),
@@ -6054,6 +6168,8 @@ pub struct VmFrame {
     pub locals: Vec<Value>,
     pub stack: Vec<Value>,
     pub ip: usize,
+    /// The labels of the locals and the stack, in a run with data terms.
+    pub labels: Option<Box<labels::FrameLabels>>,
 }
 
 pub enum FrameStart {
