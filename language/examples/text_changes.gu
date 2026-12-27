@@ -1,0 +1,28 @@
+import "std:diff"
+
+# Shows what changed between two versions of a page, paragraph by paragraph and word by word.
+
+fn marked(old: Text, new: Text) -> Text:
+    var out = ""
+    for step in diff_words(old, new).steps:
+        if step.kind == "same":
+            set out = out + text_slice(old, step.old_start, step.old_start + step.old_length)
+        else if step.kind == "removed":
+            set out = out + "[-" + text_slice(old, step.old_start, step.old_start + step.old_length) + "]"
+        else:
+            set out = out + "[+" + text_slice(new, step.new_start, step.new_start + step.new_length) + "]"
+    return out
+
+fn main() -> Int:
+    let old = ["The mill opens at nine.", "Dogs are welcome.", "Tickets are 8 each."]
+    let new = ["The mill opens at ten.", "Tickets are 8 each.", "Children go free."]
+    for block in diff_blocks(old, new):
+        if block.kind == "same":
+            print("  " + old[block.old_index])
+        else if block.kind == "changed":
+            print("~ " + marked(old[block.old_index], new[block.new_index]))
+        else if block.kind == "removed":
+            print("- " + old[block.old_index])
+        else:
+            print("+ " + new[block.new_index])
+    return 0

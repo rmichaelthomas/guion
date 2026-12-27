@@ -1,0 +1,11 @@
+[h3] 上 先生と私 @ body > div:nth-of-type(1) > h3
+[p] 私《わたくし》はその人を常に先生（せんせい）と呼んでいた。だからここでもただ先生と書くだけで本名は打ち明けない。 | ruby=先生^せんせい~（せんせい） @ body > div:nth-of-type(1)
+[p] これは世間を憚《はば》かる遠慮というよりも、その方が私にとって自然だからである。 @ body > div:nth-of-type(1)
+[p] 私が先生と知り合いになったのは鎌倉である。その時私はまだ若々しい書生であった。 | italic=鎌倉 @ body > div:nth-of-type(1)
+[p] A block inside the novel's text, with its own words, which are read once. @ body > div:nth-of-type(1) > div
+[p] And a last line after the block, with a link in it, read as a line of its own. | link=with a link in it→https://fixtures.koncord.invalid/next @ body > div:nth-of-type(1)
+[p] Text and a paragraph together, where the text is long enough to be read. @ body > div:nth-of-type(4)
+[p] The paragraph is its own block. @ body > div:nth-of-type(4) > p
+[p] And more text after the paragraph, long enough too. @ body > div:nth-of-type(4)
+[p] A named region's unmarked words, long enough to be read as a line. | region1=Notes/1 @ body > section > div
+-- facts

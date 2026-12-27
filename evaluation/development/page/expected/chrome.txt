@@ -1,0 +1,18 @@
+[p] A navigation role in the wrong case is not chrome. @ body > div:nth-of-type(8) > p
+[p] The article's text. The main landmark holds less than two hundred characters of prose, so it is not believed and the body is read. @ body > main > p:nth-of-type(1)
+[li] Not entirely a link | link=entirely→https://fixtures.koncord.invalid/y @ body > main > ul > li:nth-of-type(2)
+[li] A link and another | link=A link→https://fixtures.koncord.invalid/z | link=and another→https://fixtures.koncord.invalid/w @ body > main > ul > li:nth-of-type(3)
+[li] About us | furniture | link=About→https://fixtures.koncord.invalid/about @ body > nav > ul > li:nth-of-type(2)
+[h1] The masthead | furniture @ body > header > h1
+[p] A banner by role. | furniture @ body > div:nth-of-type(1) > p
+[p] Search the site. | furniture @ body > div:nth-of-type(2) > p
+[p] A menu. | furniture @ body > div:nth-of-type(3) > p
+[p] A menu bar. | furniture @ body > div:nth-of-type(4) > p
+[p] Accept cookies? | furniture @ body > div:nth-of-type(5) > p
+[p] Are you sure? | furniture @ body > div:nth-of-type(6) > p
+[p] Complementary. | furniture @ body > div:nth-of-type(7) > p
+[p] A hidden paragraph, which is evidence and furniture. | furniture @ body > main > p:nth-of-type(2)
+[p] An aria-hidden paragraph. | furniture @ body > main > p:nth-of-type(3)
+[p] The footer. | furniture @ body > footer > p
+[p] Content info. | furniture @ body > div:nth-of-type(9) > p
+-- facts

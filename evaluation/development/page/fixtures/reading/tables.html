@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><title>Tables</title></head>
+<body><main>
+<p>Tables whose rows are resolved through thead, tbody and tfoot, with a nested table and spans that need clamping.</p>
+<table>
+  <caption>Opening hours by room</caption>
+  <tfoot><tr><td colspan="3">Hours may change on public holidays.</td></tr></tfoot>
+  <thead><tr><th scope="col">Room</th><th scope="COL">Weekdays</th><th>Saturday</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Reading room</th><td>9–17</td><td>10–16</td></tr>
+    <tr><th scope="row">Archive</th><td colspan="0">By appointment</td><td colspan="1001">Closed</td></tr>
+  </tbody>
+  <tr><th scope="row">Map room</th><td colspan="x">10–16</td><td colspan=" +2">10–16</td></tr>
+</table>
+<table>
+  <tr><td>Outer cell</td><td><table><tr><td>Inner cell one</td><td>Inner cell two</td></tr></table></td></tr>
+  <tr><td colspan="-1">Negative span</td><td colspan="2.5">Fractional span</td></tr>
+</table>
+</main></body></html>

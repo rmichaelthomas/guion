@@ -1,0 +1,8 @@
+[h1] The article's own title @ body > main > h1
+[p] The first paragraph of the article, in the main landmark. It is long enough, with the next one, for the landmark to carry more than two hundred characters of prose. @ body > main > p:nth-of-type(1)
+[p] The second paragraph continues the article, so the landmark is believed and the body around it is furniture. @ body > main > p:nth-of-type(2)
+[h1] Site name | furniture @ body > header > h1
+[p] Tagline of the site, which is furniture and not the document. | furniture @ body > header > p
+[p] An offer that sits outside the main landmark, before it in the document, and is long enough to weigh something. | furniture @ body > div > p
+[p] Copyright and contact, in the footer. | furniture @ body > footer > p
+-- facts

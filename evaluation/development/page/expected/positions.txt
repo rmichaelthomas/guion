@@ -1,0 +1,8 @@
+[p] A paragraph before lists whose stated positions are not whole numbers, long enough to be the reading of this page. @ body > main > p
+[li] Two and a half, by value @ body > main > ol > li:nth-of-type(1)
+[li] After a fractional value | ordinal=2 @ body > main > ol > li:nth-of-type(2)
+[li] A position of one and a half @ body > main > ul > li:nth-of-type(1)
+[li] A set size too large for an integer @ body > main > ul > li:nth-of-type(2)
+[li] A fractional set size @ body > main > ul > li:nth-of-type(3)
+[h2] A heading at level two and a half @ body > main > div
+-- facts

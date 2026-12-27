@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>document.open and close replacement</title>
+  <style>body{font:13px/1.4 ui-monospace,monospace;margin:12px;background:#fbfaf4;color:#17191d}pre{white-space:pre-wrap}</style>
+</head>
+<body>
+  <div id="open-before">initial document</div>
+  <pre id="open-out">waiting for document.open()…</pre>
+  <script>
+    const openInitial = { readyState:document.readyState, children:Array.from(document.body.children).map(node => node.id || node.nodeName) };
+    const openRecords = [];
+    const openObserver = new MutationObserver(list => openRecords.push(...list.map(record => record.type + ':' + (record.target.id || record.target.nodeName))));
+    openObserver.observe(document, { subtree:true, childList:true });
+    setTimeout(() => {
+      const replacement = '<!doctype html><html><head><meta charset="utf-8"><style>body{font:13px/1.4 ui-monospace,monospace;margin:12px;background:#fbfaf4;color:#17191d}pre{white-space:pre-wrap}</style></head><body><div id="open-after">new parser document</div><pre id="open-result">waiting…</pre><script>const initial=' + JSON.stringify(openInitial) + ';const oldCount=' + openRecords.length + ';const openAfter={readyState:document.readyState,children:Array.from(document.body.children).map(node=>node.id||node.nodeName),hasInitial:!!document.getElementById("open-before"),hasAfter:!!document.getElementById("open-after")};const openEvents=[];document.addEventListener("readystatechange",()=>openEvents.push("readystatechange:"+document.readyState));document.addEventListener("DOMContentLoaded",()=>openEvents.push("DOMContentLoaded"));const openNewObserver=new MutationObserver(list=>openEvents.push("mutation:"+list.length));openNewObserver.observe(document,{subtree:true,childList:true});setTimeout(()=>{document.getElementById("open-result").textContent=["initial DOM: "+initial.children.join(" > "),"final DOM: "+Array.from(document.body.children).map(node=>node.id||node.nodeName).join(" > "),"initial node survives: "+openAfter.hasInitial,"new parser node exists: "+openAfter.hasAfter,"readyState in new parser: "+openAfter.readyState,"new lifecycle: "+openEvents.join(" > "),"old observer records before reset: "+oldCount].join("\\n")},0)<\/script></body></html>';
+      document.open();
+      document.write(replacement);
+      document.close();
+    }, 0);
+  </script>
+</body>
+</html>

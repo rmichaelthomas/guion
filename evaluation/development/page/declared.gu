@@ -1,0 +1,130 @@
+# Koncord's DeclarationReaderTests, over the same pages, and what std:page adds: where each thing was said,
+# and what is inside what.
+import "checks.gu"
+import "std:page"
+import "std:text"
+
+fn relation_kinds(page: Page) -> Text:
+    var out: List[Text] = []
+    for relation in page.relations:
+        set out = list_push(out, relation.kind)
+    return text_join(out, "|")
+
+fn numbers(checks: Checks) -> Checks:
+    var out = checks
+    let cases = [["0", "0"], ["-0.0", "0"], ["4", "4"], ["4.0", "4"], ["-4.5", "-4.5"], ["0.1", "0.1"], ["1e21", "1e+21"], ["1e-7", "1e-7"], ["123456789", "123456789"], ["1.5e-10", "1.5e-10"], ["1e20", "100000000000000000000"], ["0.000001", "0.000001"], ["1e400", "Infinity"], ["1.2345678901234567e25", "1.2345678901234566e+25"]]
+    for case in cases:
+        let page = read_html("<body><script type='application/ld+json'>{\"@type\":\"N\",\"n\":" + case[0] + "}</script>", "https://a.example/")
+        set out = say(out, "number " + case[0], field(page.declared[0], "n"), case[1])
+    return out
+
+fn measures(checks: Checks) -> Checks:
+    var out = checks
+    let cases = [["0x20", "32"], ["0o17", "15"], ["0b101", "5"], [" 12 ", "12"], ["", "0"], ["1e1", "10"], [".5", "0.5"], ["-Infinity", "none"], ["abc", "none"], ["-0x20", "none"], ["1_000", "none"], ["e5", "none"]]
+    for case in cases:
+        let page = read_html("<body><main><meter value='" + case[0] + "'>x</meter></main>", "https://a.example/")
+        var got = "none"
+        match unwrap(page.blocks[0].measure).value:
+            Some(number):
+                set got = float_to_text(number)
+            None:
+                set got = "none"
+        set out = say(out, "Number('" + case[0] + "')", got, case[1])
+    return out
+
+fn addresses(checks: Checks) -> Checks:
+    var out = checks
+    let cases = [["http://[bad", "", "http://[bad"], ["", "https://base.example/dir/page.html", ""], ["a b.html", "https://base.example/dir/a%20b.html", "a b.html"], ["http://[::1]/x", "http://[::1]/x", "http://[::1]/x"]]
+    for case in cases:
+        let page = read_html("<body><p>See <a href='" + case[0] + "'>this</a> page.</p>", "https://base.example/dir/page.html#top")
+        let to = page.blocks[0].links[0].to
+        set out = say(out, "address " + case[0], to.address, case[1])
+        set out = say(out, "written " + case[0], to.written, case[2])
+    return out
+
+fn json_as_a_browser(checks: Checks) -> Checks:
+    var out = checks
+    let bad = ["{\"@type\":\"A\",\"x\":1,}", "[{\"@type\":\"A\",\"x\":1}", "{\"@type\":\"A\",\"x\":01}", "{\"@type\":\"A\",\"x\":'1'}", "{\"@type\":\"A\",\"x\":\"a\tb\"}", "{\"@type\":\"A\",\"x\":1} x", "{\"@type\":\"A\",\"x\":\"\\q\"}", "{\"@type\":\"A\",\"x\":nul}", "{\"@type\":\"A\" \"x\":1}", "", "{\"@type\":\"A\",\"x\":+1}", "{\"@type\":\"A\",\"x\":1.}"]
+    for source in bad:
+        let page = read_html("<body><script type='application/ld+json'>" + source + "</script>", "https://a.example/")
+        set out = say(out, "not JSON: " + source, int_to_text(len(page.declared)), "0")
+    let good = [["{\"@type\":\"A\",\"x\":1,\"y\":2,\"x\":3}", "3"], ["{\"@type\":\"A\",\"x\":\"\\u0041\\n\\\"b\"}", "A \"b"], ["{\"@type\":\"A\",\"x\":\"\\ud83d\\ude00\"}", "\u{1f600}"], ["{\"@type\":\"A\",\"x\":\"a\\ud83db\"}", "a\u{fffd}b"], ["{\"@type\":\"A\",\"x\":\"\\\\ud83d\"}", "\\ud83d"], ["{\"@type\":\"A\",\"x\":{\"x\":\"no\"},\"x\":[\"p\",[\"q\"]]}", "p|q"], ["{\"@type\":\"A\",\"x\":[null,true,\"\"]}", "true"]]
+    for case in good:
+        let page = read_html("<body><script type='application/ld+json'>" + case[0] + "</script>", "https://a.example/")
+        set out = say(out, "JSON: " + case[0], field(page.declared[0], "x"), case[1])
+    return out
+
+fn inside(checks: Checks) -> Checks:
+    var out = checks
+    let source = "{\"@type\":\"Recipe\",\"name\":\"Bread\",\"author\":{\"@type\":\"Person\",\"name\":\"Ann\",\"worksFor\":{\"@type\":\"Organization\",\"name\":\"Mill\"}},\"step\":[{\"@type\":\"HowToStep\",\"text\":\"Mix\"},{\"@type\":\"HowToStep\",\"text\":\"Bake\"}]}"
+    let page = read_html("<body><script type='application/ld+json'>" + source + "</script>", "https://a.example/")
+    var lines: List[Text] = []
+    for thing in page.declared:
+        set lines = list_push(lines, thing.kind + " " + int_to_text(thing.parent) + " " + thing.under + " " + thing.source)
+    set out = say(out, "what is inside what", text_join(lines, "; "), "Recipe -1  json_ld; Person 0 author json_ld; Organization 1 worksFor json_ld; HowToStep 0 step json_ld; HowToStep 0 step json_ld")
+    set out = say(out, "the outer thing's own text", field(page.declared[0], "step"), "Mix|Bake")
+    return out
+
+fn main() -> Int:
+    var c = Checks(0, 0)
+    let at = "https://declarations.koncord.invalid/dir/page.html"
+    let recipe = read_file("declarations", "recipe", at)
+    set c = say(c, "recipe", kinds(alone(recipe)), "Recipe")
+    set c = say(c, "yield", field(recipe.declared[0], "recipeYield"), "4")
+    set c = say(c, "ingredients", field(recipe.declared[0], "recipeIngredient"), "flour|water|salt")
+    set c = say(c, "language", recipe.language, "en-GB")
+    set c = say(c, "source", recipe.declared[0].source, "json_ld")
+
+    let graph = alone(read_file("declarations", "graph-and-duplicates", at))
+    set c = say(c, "graph", kinds(graph), "Article|BreadcrumbList")
+    for case in [["headline", "Last"], ["wordCount", "1e+21"], ["ratio", "0.000001"], ["small", "1e-7"], ["big", "123456789012345680000"], ["flag", "true"]]:
+        set c = say(c, case[0], field(graph[0], case[0]), case[1])
+    set c = say(c, "crumbs", field(graph[1], "itemListElement"), "Two|One|None")
+
+    let album = alone(read_file("declarations", "album-itemlist", at))
+    set c = say(c, "tracks", field(album[0], "track"), "A|B")
+
+    let microdata = read_file("declarations", "microdata", at)
+    set c = say(c, "microdata", kinds(microdata.declared), "Product|Brand")
+    for case in [["name", "Kettle"], ["price", "20"], ["releaseDate", "2026-01-01"], ["url", "/kettle"], ["brand", "(none)"]]:
+        set c = say(c, case[0], field(microdata.declared[0], case[0]), case[1])
+    set c = say(c, "brand name", field(microdata.declared[1], "name"), "Acme")
+    set c = say(c, "the brand is inside the product", int_to_text(microdata.declared[1].parent) + " " + microdata.declared[1].under, "0 brand")
+
+    let og = read_file("declarations", "opengraph", at).declared
+    set c = say(c, "opengraph", kinds(og), "OpenGraph:video.other")
+    set c = say(c, "og image", field(og[0], "image"), "a.png|b.png")
+    set c = say(c, "og ignored", field(og[0], "ignored"), "(none)")
+    set c = say(c, "og source", og[0].source, "opengraph")
+
+    let paper = read_file("declarations", "scholarly", at).declared
+    set c = say(c, "scholarly", kinds(paper), "ScholarlyArticle")
+    for case in [["name", "On Fugues"], ["author", "A. Author|B. Author"], ["custom_field", "kept"], ["publisher", "Press"]]:
+        set c = say(c, case[0], field(paper[0], case[0]), case[1])
+    set c = say(c, "stray citation", int_to_text(len(read_file("declarations", "stray-citation", at).declared)), "0")
+
+    let feeds = read_file("declarations", "feeds", at)
+    set c = say(c, "feeds", relation_kinds(feeds), "feed|feed|alternate|alternate")
+    set c = say(c, "feed label", feeds.relations[0].label, "The Colony")
+    set c = say(c, "feed address", feeds.relations[0].to.address, "https://declarations.koncord.invalid/feed.xml")
+    set c = say(c, "feed with no title", feeds.relations[1].label, "feed")
+
+    let fields = read_file("declarations", "fields", at)
+    set c = say(c, "canonical", canonical(fields), "https://declarations.koncord.invalid/canonical.html")
+    set c = say(c, "language", fields.language, "ar")
+    set c = say(c, "direction", fields.direction, "rtl")
+    set c = say(c, "relations", relation_kinds(fields), "next|prev|license")
+    set c = say(c, "relation address", fields.relations[0].to.address, "https://declarations.koncord.invalid/base/p2.html")
+    set c = say(c, "base", fields.base, "https://declarations.koncord.invalid/base/")
+    let none = read_file("declarations", "no-fields", at)
+    set c = say(c, "no canonical", canonical(none), "(none)")
+    set c = say(c, "no language", none.language, "")
+    set c = say(c, "no direction", none.direction, "")
+
+    set c = numbers(c)
+    set c = measures(c)
+    set c = addresses(c)
+    set c = json_as_a_browser(c)
+    set c = inside(c)
+    print("checks: " + int_to_text(c.count) + "; wrong: " + int_to_text(c.wrong))
+    return 0

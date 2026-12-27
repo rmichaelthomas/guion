@@ -27,6 +27,11 @@ pub(crate) const LIGHT_NANOS_PER_FUEL: u64 = 2;
 pub(crate) const LIGHT_MAX_AVG_FUEL: u64 = 4096;
 /// Light votes needed, out of every four sampled entries, to make a function light.
 const MAJORITY_QUARTERS: u32 = 3;
+/// List items made from record fields in one entry before the entry is looked at for them.
+pub(crate) const FIELD_ITEMS_TRACKED: usize = 4096;
+/// Entries dominated by those copies before a function is light, whatever the timing says: one can
+/// take milliseconds, so waiting for `FIRST_SAMPLE` of them would cost more than it saves.
+const COPY_ENTRIES: u32 = 8;
 
 #[derive(Debug, Default)]
 pub(crate) struct EntryWork {
@@ -38,6 +43,8 @@ pub(crate) struct EntryWork {
     calls: Cell<u32>,
     /// Set when a light function is due for another look; the next entry starts a new window.
     fresh: Cell<bool>,
+    /// Entries that spent their time copying lists out of record fields.
+    copy_entries: u32,
 }
 
 impl EntryWork {
@@ -83,6 +90,23 @@ impl EntryWork {
         }
         self.calls.set(calls);
         false
+    }
+
+    /// Takes one entry that made `items` list items from the lists its record arguments hold. The
+    /// interpreter reads those lists where they are, so a function that keeps copying many more
+    /// items than it does steps is light. After a recheck one such entry is enough to say so
+    /// again.
+    pub(crate) fn record_field_copies(&mut self, items: usize, fuel: u64) {
+        let items = u64::try_from(items).unwrap_or(u64::MAX);
+        if fuel.saturating_mul(4) >= items {
+            return;
+        }
+        self.copy_entries += 1;
+        if self.copy_entries >= COPY_ENTRIES {
+            self.copy_entries = COPY_ENTRIES - 1;
+            self.light.set(true);
+            self.calls.set(0);
+        }
     }
 
     /// Takes one timed entry.
@@ -150,6 +174,24 @@ mod tests {
         // Every entry votes light (slow per unit) but each does more than the limit of fuel.
         feed(&mut work, FIRST_SAMPLE, 100_000_000, LIGHT_MAX_AVG_FUEL * 2);
         assert!(work.allows_native());
+    }
+
+    #[test]
+    fn entries_that_only_copy_fields_are_light_long_before_the_sample_is_full() {
+        let mut work = EntryWork::default();
+        for _ in 0..COPY_ENTRIES - 1 {
+            work.record_field_copies(100_000, 50);
+        }
+        assert!(work.allows_native());
+        // Work in proportion to what was copied is no vote.
+        work.record_field_copies(100_000, 25_000);
+        assert!(work.allows_native());
+        work.record_field_copies(100_000, 50);
+        assert!(!work.allows_native());
+        while !work.allows_native() {}
+        assert!(work.allows_native());
+        work.record_field_copies(100_000, 50);
+        assert!(!work.allows_native());
     }
 
     #[test]

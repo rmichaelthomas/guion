@@ -1,0 +1,60 @@
+# What the tests of std:page share: a count of what was checked, and small ways to look into a page.
+import "std:fs"
+import "std:page"
+import "std:text"
+
+pub record Checks:
+    count: Int
+    wrong: Int
+
+pub fn say(checks: Checks, what: Text, got: Text, want: Text) -> Checks:
+    var out = checks
+    set out.count = out.count + 1
+    if got != want:
+        set out.wrong = out.wrong + 1
+        print("WRONG " + what + "\n  got  " + got + "\n  want " + want)
+    return out
+
+pub fn truth(value: Bool) -> Text:
+    if value:
+        return "true"
+    return "false"
+
+pub fn yes(checks: Checks, what: Text, got: Bool) -> Checks:
+    return say(checks, what, truth(got), "true")
+
+pub fn no(checks: Checks, what: Text, got: Bool) -> Checks:
+    return say(checks, what, truth(got), "false")
+
+pub fn read_file(folder: Text, name: Text, address: Text) -> Page:
+    return unwrap(page_read_bytes(unwrap(read_bytes("fixtures/" + folder + "/" + name + ".html")), address))
+
+pub fn read_html(html: Text, address: Text) -> Page:
+    return unwrap(page_read_bytes(bytes_from_text(html), address))
+
+pub fn field(thing: PageThing, name: Text) -> Text:
+    for property in thing.properties:
+        if property.name == name:
+            return text_join(property.values, "|")
+    return "(none)"
+
+# The things that stand alone, which are what Koncord lists; those inside them name a parent.
+pub fn alone(page: Page) -> List[PageThing]:
+    var out: List[PageThing] = []
+    for thing in page.declared:
+        if thing.parent < 0:
+            set out = list_push(out, thing)
+    return out
+
+pub fn kinds(things: List[PageThing]) -> Text:
+    var out: List[Text] = []
+    for thing in things:
+        set out = list_push(out, thing.kind)
+    return text_join(out, "|")
+
+pub fn canonical(page: Page) -> Text:
+    match page.canonical:
+        Some(address):
+            return address.address
+        None:
+            return "(none)"

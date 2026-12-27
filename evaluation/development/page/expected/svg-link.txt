@@ -1,0 +1,3 @@
+[p] A paragraph with an HTML link and an SVG one: and more words to make it reading. | link=HTML link→https://base.example/dir/html-link @ body > main > p
+[li] with text @ body > main > li
+-- facts

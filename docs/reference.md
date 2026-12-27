@@ -211,6 +211,12 @@ plain: The notes are attached.
 
 `std:html` (artifact format 118) reads HTML by the HTML Standard's parser, on Guion's own tokenizer and tree builder, and never runs a script. `html_parse(bytes)` finds the encoding as a browser does; `html_parse_text` and `html_parse_fragment(source, context)` take text. An `HtmlDocument` is a value and `HtmlNode` an id into it: `html_root`, `html_kind`, `html_name`, `html_attribute`, `html_children`, `html_parent`, `html_text` (`textContent`), `html_elements_by_tag`, `html_element_by_id`, `html_elements_by_class`, and `html_select`, `html_select_first` and `html_matches` for type, id, class and attribute selectors with the descendant, `>`, `+` and `~` combinators. `html_set_attribute`, `html_remove_attribute`, `html_append_element`, `html_insert_element_before`, `html_append_text`, `html_set_text` and `html_remove` give a new document; `html_render`, `html_render_node` and `html_inner_html` write it. `html_to_text(source)` is the text a person sees, as `innerText` (`html_to_text_with` can show link addresses and mark quotations). `html_decode_entities`, `html_decode_attribute`, `html_encode_entities`, `html_escape_text` and `html_escape_attribute` work on text. `html_sanitize(source)` keeps only the elements, attributes and URL schemes of an `HtmlPolicy` (`html_policy_default`, `html_sanitize_with`), never scripts, event handlers or `javascript:` URLs, holds back remote images and lists them, and says what it removed. Input over `HtmlLimits` (64 MiB, 512 deep, 2,000,000 nodes, 1,024 attributes) is `E_HTML_LIMIT`; other errors are `E_HTML_NODE`, `E_HTML_EDIT` and `E_HTML_SELECTOR`.
 
+`std:page` reads what an HTML page says, in Guion on `std:html`, with no capability: `page_read_bytes(source, address)`, or `page_read(document, address)` for a document already parsed. `address` is where the page came from, and relative addresses are resolved against it or the page's `<base>`. A `Page` holds `title`, `language`, `direction` and `canonical`; `declared`, the things the page states in JSON-LD, microdata, OpenGraph and citation or Dublin Core `meta`, with the place in the list of the thing each is inside; `relations` from `<link rel>`; `blocks`, its text in reading order (heading, paragraph, list item, quote, table, image and the rest), each with its links as ranges of the text, its `HtmlNode`, and `furniture` true for menus, headers, footers and what is outside the main text; `facts` such as dates and terms; and `forms`. A field's `asks_for` says what it is for and whether the page `stated` it or it was `read` from the label, never from its description. A form's `notes` compare only what the page itself says: `purpose_and_label`, `no_label`, `already_ticked`, `required_and_not_shown` and `sends_elsewhere`, which gives both hosts and how the names are related (`same_host`, `under_the_other`, `different_host`, `not_known`), not whether they belong to one site. What is hidden is known from the markup only: a stylesheet can hide more. `page_read_bytes_limits` takes `PageLimits`; where a limit stops the reading, `cut` is true and `cut_by` names it.
+
+`std:diff` says what changed. `diff_items(old, new)` compares two lists of text by a shortest edit script, `diff_words(old, new)` two texts by their Unicode words, spaces and punctuation, and `diff_blocks(old, new)` two lists of paragraphs, pairing a removed block with an added one as `changed`, with the diff of its words. A step is `same`, `removed` or `added`, with its start and length on both sides, in characters for `diff_words`; the old text can be rebuilt from what is same and removed, the new one from what is same and added. Past `diff_work_limit()` the part between the common ends is one removal and one addition and `exact` is false.
+
+`url_resolve(base, reference)` in `std:url` resolves a reference against an address by RFC 3986 section 5.2, strictly, and drops tabs and line breaks inside it and white space at its ends, as a browser does. What cannot be an address is `E_URL_REFERENCE`, and a base that is not one `E_URL_BASE`.
+
 `std:pdf` reads what a PDF says as well as writing one (reading: artifact format 118), on Guion's own reader (`crates/pdf`). `pdf_info(data)` gives the version, page count and sizes, the document information, the XMP packet and the outline; `pdf_page_texts(data)` and `pdf_page_text(data, page)` give text in reading order (the order of the structure tree in a tagged file, else columns found on the page; words divided at a line end are joined); `pdf_page_runs(data, page)` gives runs with their position, size and font so a caller can rebuild lines and tables; `pdf_read(data, options)` takes a password, a page range and `PdfLimits`. It reads cross-reference tables and streams, object streams and incremental updates, rebuilds a broken table by scanning, decodes the Flate, LZW, ASCII85, ASCIIHex and RunLength filters, and opens files of the standard security handler (RC4 and AES, revisions 2 to 6). A scanned page has no text: there is no OCR. Errors are `E_PDF_READ`, `E_PDF_PASSWORD`, `E_PDF_UNSUPPORTED` and `E_PDF_LIMIT`. It needs no grant and runs in the browser VM.
 
 ```guion
@@ -287,6 +293,33 @@ fn main() -> Int:
     let clean = unwrap(html_sanitize(mail))
     print(clean.html)
     print(clean.remote_images)
+    return 0
+```
+
+```guion
+import "std:page"
+
+fn main() -> Int:
+    let source = "<main><h1>The mill</h1><p>Open <a href=/hours>daily</a>.</p></main>"
+    let page = unwrap(page_read_bytes(bytes_from_text(source), "https://mill.example/visit"))
+    for block in page.blocks:
+        print(block.kind + ": " + block.text)
+        for link in block.links:
+            print("  " + link.text + " -> " + link.to.address)
+    return 0
+```
+
+```guion
+import "std:diff"
+
+fn main() -> Int:
+    let old = "The mill opens at nine."
+    let new = "The old mill opens at ten."
+    for step in diff_words(old, new).steps:
+        if step.kind == "removed":
+            print("- " + text_slice(old, step.old_start, step.old_start + step.old_length))
+        if step.kind == "added":
+            print("+ " + text_slice(new, step.new_start, step.new_start + step.new_length))
     return 0
 ```
 

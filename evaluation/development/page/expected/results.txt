@@ -1,0 +1,9 @@
+[h1] Books: bread @ body > main > h1
+[p] A results page, which is a list whose entries are each one link. An entry that carries a picture or a heading is what the reader searched for, so it is the reading; a label, even on two lines, is navigation. @ body > main > p
+[li] Bread and Butter Author One | link=Bread and Butter Author One→https://fixtures.koncord.invalid/ebooks/1 @ body > main > ul > li:nth-of-type(1)
+[li] A card title A line under it | link=A card title A line under it→https://fixtures.koncord.invalid/ebooks/3 @ body > main > ul > li:nth-of-type(3)
+[p] A story whose title is all link (example.com) | link=A story whose title is all link→https://fixtures.koncord.invalid/item?id=1 | link=(example.com)→https://example.com/ @ body > main > section > article:nth-of-type(1) > div:nth-of-type(1)
+[p] 361 points | walterbell | 253 comments | link=361 points→https://fixtures.koncord.invalid/item?id=1 | link=walterbell→https://fixtures.koncord.invalid/user?id=a | link=253 comments→https://fixtures.koncord.invalid/item?id=1 @ body > main > section > article:nth-of-type(1) > div:nth-of-type(2)
+[p] A short title | link=A short title→https://fixtures.koncord.invalid/item?id=2 @ body > main > section > article:nth-of-type(2) > div
+[p] A result whose title sits inside its own link | link=A result whose title sits inside its own link→https://example.org/bread @ body > main > div > a > div:nth-of-type(1)
+-- facts

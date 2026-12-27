@@ -1,0 +1,27 @@
+[p] Published September 15, updated , and undated. @ body > main > p:nth-of-type(1)
+[p] As The Art of Fugue shows, and as does not. | italic=The Art of Fugue @ body > main > p:nth-of-type(2)
+[h2] History @ #history
+[h3] An empty id @ body > main > h3
+[h3] Forms | region1=Forms/1 @ body > main > section:nth-of-type(1) > h3
+[h2] A heading with an empty id in a section | region1=Forms/1 @ body > main > section:nth-of-type(1) > h2
+[h2] A section with an empty id | region2=A section with an empty id/1 @ body > main > section:nth-of-type(2) > h2
+[h4] Details @ #details
+[h5] Too deep to be a section @ #deep
+[p] A value of forty-two, , and . @ body > main > p:nth-of-type(3)
+[measure]  | value=0.5 range=0.0…1.0 @ body > main > p:nth-of-type(3) > meter
+[p] HTML, v, fugue, and CSS without a title. | italic=fugue @ body > main > p:nth-of-type(4)
+[p] A citation whose text is longer than two hundred characters, which the observer does not keep as a reference, because a reference that long is not a name but a passage: it goes on and on past the limit, word after word, until it is well past two hundred. | italic=A citation whose text is longer than two hundred characters, which the observer does not keep as a reference, because a reference that long is not a name but a passage: it goes on and on past the limit, word after word, until it is well past two hundred. @ body > main > p:nth-of-type(5)
+[p] In the navigation | furniture @ body > main > nav > p
+-- facts
+[date] September 15 | value=2026-09-15 @ body > main > p:nth-of-type(1) > time:nth-of-type(1)
+[date] In the navigation | value=2020-01-01 | furniture @ body > main > nav > p > time
+[reference] The Art of Fugue @ body > main > p:nth-of-type(2) > cite:nth-of-type(1)
+[section] History | value=#history @ #history
+[section] Forms | value=#forms @ body > main > section:nth-of-type(1) > h3
+[section] A heading with an empty id in a section | value=#forms @ body > main > section:nth-of-type(1) > h2
+[section] Details | value=#details @ #details
+[value] forty-two | value=42 @ body > main > p:nth-of-type(3) > data:nth-of-type(1)
+[value] 7 | value=7 @ body > main > p:nth-of-type(3) > data:nth-of-type(2)
+[value] 0.5 | value=0.5 | range=0…1 @ body > main > p:nth-of-type(3) > meter
+[term] HTML | value=HyperText Markup Language @ body > main > p:nth-of-type(4) > abbr:nth-of-type(1)
+[term] fugue @ body > main > p:nth-of-type(4) > dfn

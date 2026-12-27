@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><title>Clobbered methods</title></head><body><main>
+<p>Controls named for the properties and methods a reader calls on a form.</p>
+<form id="shadowed" action="/elsewhere" method="post" aria-label="Shadowed search">
+  <input id="cm-get" name="getAttribute" value="x">
+  <input id="cm-query" name="querySelector" value="x">
+  <input id="cm-closest" name="closest" value="x">
+  <input id="cm-local" name="localName" value="x">
+  <input id="cm-id" name="id" value="not-the-id">
+  <fieldset><legend>The real legend</legend><input id="cm-q" name="q"></fieldset>
+  <button type="submit">Go</button>
+</form>
+<form action="/two"><input id="two-id" name="id" value="a"><button>One</button></form>
+<form action="/three"><input id="three-id" name="id" value="b"><button>Two</button></form>
+</main></body></html>

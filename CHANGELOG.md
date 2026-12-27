@@ -4,6 +4,11 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- New module `std:page`: what an HTML page says, read from its bytes. `page_read(document, address)` and `page_read_bytes(source, address)` give the page's title, language, direction and canonical address; what it declares (JSON-LD, microdata, OpenGraph and citation `meta`) and its `<link rel>` relations; its text as blocks in reading order, each marked as part of the reading or as furniture, with links, tables, pictures and captions; and its forms, with what each field is called, what it asks for, where each submit button sends, and codes for where the page disagrees with itself. No script runs, no stylesheet is read and nothing is fetched. Limits (`PageLimits`) stop a reading with what was read so far, and `cut_by` names them. The package name `page` is reserved.
+- New module `std:diff`: `diff_items`, `diff_words` and `diff_blocks` say what changed between two lists, two texts or two lists of paragraphs, as a shortest list of steps, without splitting a character or dropping white space. The package name `diff` is reserved.
+- `std:url` gains `url_resolve(base, reference)`, RFC 3986 reference resolution as browsers do it: every example of sections 5.4.1 and 5.4.2 gives the strict answer, and a reference that cannot be an address is an error.
+- Machine code reads a list of `Int`, `Bool` or `Float64` out of a record's field once and shares it, as it already did for lists of text and records. It had copied the whole list on every read, so a loop over `record.items[i]` took time growing with the square of the list. A function that only copies lists out of a record's fields each time it is called stays in the interpreter, which reads them where they are: reading a 1 MB page takes 0.24 s, from 0.85 s.
+
 ## 0.17.0 — 2026-12-26
 
 Artifact format 118; older artifacts still load. In short: new modules for spreadsheet workbooks, office documents, HTML, images, mail, contacts and Outlook files; `std:pdf` reads PDF files; `frames` 0.7.0 reads `.xlsx` natively and is faster across its file formats and kernels; Guion has its own HTTP client; and more programs run in machine code. A few constructors and messages change: see [Moving from 0.16.0 to 0.17.0](docs/compatibility-and-migrations.md#moving-from-0160-to-0170).

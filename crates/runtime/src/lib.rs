@@ -6582,13 +6582,17 @@ impl Instance {
     /// Counts one entry from the VM into machine code: the time it took and the fuel it used
     /// (see `entry_work`).
     fn note_native_entry(&mut self, index: usize, nanos: u64, fuel_used: u64) {
+        self.native_entry_work_of(index).record(nanos, fuel_used);
+    }
+
+    fn native_entry_work_of(&mut self, index: usize) -> &mut entry_work::EntryWork {
         if self.native_entry_work.len() <= index {
             self.native_entry_work.resize_with(
                 self.artifact.functions.len().max(index + 1),
                 entry_work::EntryWork::default,
             );
         }
-        self.native_entry_work[index].record(nanos, fuel_used);
+        &mut self.native_entry_work[index]
     }
 
     /// Whether entries of `index` are being timed (`note_native_entry`).
@@ -6679,6 +6683,12 @@ impl Instance {
             entry_list_items,
             &mut entry,
         );
+        let field_items = entry.arena.field_items_made;
+        if field_items >= entry_work::FIELD_ITEMS_TRACKED {
+            let fuel_used = fuel_before.saturating_sub(budget.remaining.load(Ordering::Relaxed));
+            self.native_entry_work_of(index)
+                .record_field_copies(field_items, fuel_used);
+        }
         if matches!(entered, Ok(None)) {
             // The call gave up and the interpreter runs it again: what it held in machine
             // code's form leaves the process before the interpreter makes its own.

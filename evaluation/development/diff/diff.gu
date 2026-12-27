@@ -1,0 +1,277 @@
+# std:diff: what its steps promise, on 5,000 made-up pairs; that they are the shortest, against a plain
+# table on 2,000 small ones; the text cases of Koncord's CopyComparisonTests; and text in many scripts.
+import "std:diff"
+import "std:random"
+import "std:text"
+import "std:unicode"
+
+record Checks:
+    count: Int
+    wrong: Int
+
+fn say(checks: Checks, what: Text, got: Text, want: Text) -> Checks:
+    var out = checks
+    set out.count = out.count + 1
+    if got != want:
+        set out.wrong = out.wrong + 1
+        print("WRONG " + what + "\n  got  " + got + "\n  want " + want)
+    return out
+
+fn steps_of(diff: Diff, old: Text, new: Text) -> Text:
+    var out: List[Text] = []
+    for step in diff.steps:
+        if step.kind == "added":
+            set out = list_push(out, "+" + text_slice(new, step.new_start, step.new_start + step.new_length))
+        else if step.kind == "removed":
+            set out = list_push(out, "-" + text_slice(old, step.old_start, step.old_start + step.old_length))
+        else:
+            set out = list_push(out, "=" + text_slice(old, step.old_start, step.old_start + step.old_length))
+    return text_join(out, "|")
+
+fn words(checks: Checks, old: Text, new: Text, want: Text) -> Checks:
+    return say(checks, old + " / " + new, steps_of(diff_words(old, new), old, new), want)
+
+# A block's line: = the same, ~ old > new changed, - removed, + added.
+fn blocks_of(old: List[Text], new: List[Text]) -> Text:
+    var out: List[Text] = []
+    for block in diff_blocks(old, new):
+        if block.kind == "same":
+            set out = list_push(out, "=" + new[block.new_index])
+        else if block.kind == "changed":
+            set out = list_push(out, "~" + old[block.old_index] + ">" + new[block.new_index])
+        else if block.kind == "removed":
+            set out = list_push(out, "-" + old[block.old_index])
+        else:
+            set out = list_push(out, "+" + new[block.new_index])
+    return text_join(out, "|")
+
+record Sums:
+    removed: Int
+    added: Int
+    same: Int
+
+fn sums(diff: Diff) -> Sums:
+    var out = Sums(0, 0, 0)
+    for step in diff.steps:
+        if step.kind == "removed":
+            set out.removed = out.removed + step.old_length
+        else if step.kind == "added":
+            set out.added = out.added + step.new_length
+        else:
+            set out.same = out.same + step.old_length
+    return out
+
+# What is wrong with a diff of two texts, or "".
+fn fault(diff: Diff, old: Text, new: Text) -> Text:
+    var from_old: List[Text] = []
+    var from_new: List[Text] = []
+    var at_old = 0
+    var at_new = 0
+    var last = ""
+    for step in diff.steps:
+        if step.old_start != at_old or step.new_start != at_new:
+            return "a gap"
+        if step.old_length + step.new_length == 0:
+            return "an empty step"
+        if step.kind == last or (step.kind == "removed" and last == "added"):
+            return "steps out of order"
+        let one = text_slice(old, step.old_start, step.old_start + step.old_length)
+        let two = text_slice(new, step.new_start, step.new_start + step.new_length)
+        if step.kind == "same" and one != two:
+            return "same is not the same"
+        if (step.kind == "removed" and step.new_length != 0) or (step.kind == "added" and step.old_length != 0):
+            return "a length on the wrong side"
+        set from_old = list_push(from_old, one)
+        set from_new = list_push(from_new, two)
+        set at_old = at_old + step.old_length
+        set at_new = at_new + step.new_length
+        set last = step.kind
+    if text_join(from_old, "") != old or text_join(from_new, "") != new:
+        return "not the texts"
+    return ""
+
+fn vocabulary() -> List[Text]:
+    return ["the", "river", " ", "  ", "\n", "\r\n", ".", ", ", "Mill", "mill", "e\u{301}", "\u{e9}", "\u{645}\u{631}\u{62d}\u{628}\u{627}", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", "\u{65e5}\u{672c}\u{8a9e}", "\u{304b}\u{306a}", "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}", "\u{1f1eb}\u{1f1f7}", "\u{600}", "1,234.5", "don't", "\u{301}", "\u{200f}", "\u{0}", "\u{d4e}\u{d15}"]
+
+fn random_pairs(checks: Checks) -> Checks:
+    var out = checks
+    let vocabulary = vocabulary()
+    var rng = random_new(512)
+    for round in range(0, 5000):
+        var old: List[Text] = []
+        let length = random_next_range(rng, 0, 14)
+        set rng = length.rng
+        for i in range(0, length.value):
+            let pick = random_next_range(rng, 0, len(vocabulary))
+            set rng = pick.rng
+            set old = list_push(old, vocabulary[pick.value])
+        # The new one is the old with some of its words dropped, replaced or added to.
+        var new: List[Text] = []
+        for word in old:
+            let act = random_next_range(rng, 0, 8)
+            let pick = random_next_range(act.rng, 0, len(vocabulary))
+            set rng = pick.rng
+            if act.value == 1:
+                set new = list_push(new, vocabulary[pick.value])
+            else if act.value == 2:
+                set new = new + [word, vocabulary[pick.value]]
+            else if act.value > 2:
+                set new = list_push(new, word)
+        let one = text_join(old, "")
+        let two = text_join(new, "")
+        let diff = diff_words(one, two)
+        set out = say(out, "pair " + int_to_text(round), fault(diff, one, two), "")
+        let back = diff_words(two, one)
+        set out = say(out, "pair " + int_to_text(round) + " backwards", fault(back, two, one), "")
+        if sums(diff).removed != sums(back).added or sums(diff).added != sums(back).removed or not diff.exact:
+            set out = say(out, "pair " + int_to_text(round), "the counts do not swap", "")
+        let same = diff_words(one, one)
+        if len(same.steps) > 1 or sums(same).same != len(one):
+            set out = say(out, "pair " + int_to_text(round), "not one same", "")
+    return out
+
+fn longest(a: List[Text], b: List[Text]) -> Int:
+    var above = list_range(0, len(b) + 1)
+    for j in range(0, len(b) + 1):
+        set above[j] = 0
+    for i in range(0, len(a)):
+        var row = above
+        for j in range(0, len(b)):
+            if a[i] == b[j]:
+                set row[j + 1] = above[j] + 1
+            else if row[j] > above[j + 1]:
+                set row[j + 1] = row[j]
+            else:
+                set row[j + 1] = above[j + 1]
+        set above = row
+    return above[len(b)]
+
+fn shortest(checks: Checks) -> Checks:
+    var out = checks
+    var rng = random_new(2000)
+    let letters = ["a", "b", "c", "d"]
+    for round in range(0, 2000):
+        var sides: List[List[Text]] = []
+        for side in range(0, 2):
+            let length = random_next_range(rng, 0, 15)
+            set rng = length.rng
+            var items: List[Text] = []
+            for i in range(0, length.value):
+                let pick = random_next_range(rng, 0, 4)
+                set rng = pick.rng
+                set items = list_push(items, letters[pick.value])
+            set sides = list_push(sides, items)
+        let diff = diff_items(sides[0], sides[1])
+        let got = sums(diff)
+        let same = longest(sides[0], sides[1])
+        set out = say(out, text_join(sides[0], "") + " / " + text_join(sides[1], ""), int_to_text(got.same) + " " + int_to_text(got.removed) + " " + int_to_text(got.added) + " " + fault(diff, text_join(sides[0], ""), text_join(sides[1], "")), int_to_text(same) + " " + int_to_text(len(sides[0]) - same) + " " + int_to_text(len(sides[1]) - same) + " ")
+    return out
+
+fn paragraphs(from: Int, to: Int) -> List[Text]:
+    var out: List[Text] = []
+    for i in range(from, to):
+        set out = list_push(out, "Paragraph " + int_to_text(i))
+    return out
+
+fn koncord(checks: Checks) -> Checks:
+    var c = checks
+    set c = say(c, "nothing changed", blocks_of(["One", "Two", "Three"], ["One", "Two", "Three"]), "=One|=Two|=Three")
+    set c = say(c, "a block added", blocks_of(["One", "Two"], ["One", "New", "Two"]), "=One|+New|=Two")
+    set c = say(c, "a block taken away", blocks_of(["One", "Gone", "Two"], ["One", "Two"]), "=One|-Gone|=Two")
+    set c = say(c, "the first taken away", blocks_of(["Gone", "One"], ["One"]), "-Gone|=One")
+    set c = say(c, "a block changed", blocks_of(["One", "Two", "Three"], ["One", "Two, rewritten", "Three"]), "=One|~Two>Two, rewritten|=Three")
+    set c = say(c, "two for three", blocks_of(["One", "A", "B", "Two"], ["One", "X", "Y", "Z", "Two"]), "=One|~A>X|~B>Y|+Z|=Two")
+    set c = say(c, "three for two", blocks_of(["One", "X", "Y", "Z", "Two"], ["One", "A", "B", "Two"]), "=One|~X>A|~Y>B|-Z|=Two")
+    set c = say(c, "only digits", blocks_of(["Updated 3 minutes ago"], ["Updated 38 minutes ago"]), "~Updated 3 minutes ago>Updated 38 minutes ago")
+    # A table compares by its cells, a block's text here being its cells joined by lines.
+    set c = say(c, "a table the same", blocks_of(["Voices\nVoice\nEntry\nAlto\n2"], ["Voices\nVoice\nEntry\nAlto\n2"]), "=Voices\nVoice\nEntry\nAlto\n2")
+    set c = say(c, "a table's cell", blocks_of(["Alto\n2"], ["Alto\n3"]), "~Alto\n2>Alto\n3")
+    let old = paragraphs(0, 1500)
+    let new = ["A new first paragraph"] + paragraphs(1, 750) + ["Inserted"] + paragraphs(750, 1499) + ["A new last paragraph"]
+    var changed = 0
+    var added = 0
+    var removed = 0
+    for block in diff_blocks(old, new):
+        if block.kind == "changed":
+            set changed = changed + 1
+        if block.kind == "added":
+            set added = added + 1
+        if block.kind == "removed":
+            set removed = removed + 1
+    set c = say(c, "a long page changed at both ends", int_to_text(changed) + " " + int_to_text(added) + " " + int_to_text(removed), "2 1 0")
+    let one = diff_blocks(["Alto 2"], ["Alto 3"])[0]
+    set c = say(c, "a changed block has its words", steps_of(one.words, "Alto 2", "Alto 3"), "=Alto |-2|+3")
+    return c
+
+fn scripts(checks: Checks) -> Checks:
+    var c = checks
+    set c = words(c, "", "", "")
+    set c = words(c, "", "a b", "+a b")
+    set c = words(c, "a b", "", "-a b")
+    set c = words(c, "The old mill.", "The old stone mill!", "=The old |+stone |=mill|-.|+!")
+    set c = words(c, "a  b", "a b", "=a|-  |+ |=b")
+    set c = words(c, "a\r\nb", "a\nb", "=a|-\r\n|+\n|=b")
+    # Arabic, and right to left beside left to right.
+    set c = words(c, "\u{627}\u{644}\u{628}\u{64a}\u{62a} \u{643}\u{628}\u{64a}\u{631}", "\u{627}\u{644}\u{628}\u{64a}\u{62a} \u{635}\u{63a}\u{64a}\u{631}", "=\u{627}\u{644}\u{628}\u{64a}\u{62a} |-\u{643}\u{628}\u{64a}\u{631}|+\u{635}\u{63a}\u{64a}\u{631}")
+    set c = words(c, "The \u{627}\u{644}\u{628}\u{64a}\u{62a} is 12", "The \u{627}\u{644}\u{628}\u{64a}\u{62a} was 12", "=The \u{627}\u{644}\u{628}\u{64a}\u{62a} |-is|+was|= 12")
+    # Japanese, with no spaces to go by.
+    set c = words(c, "\u{79c1}\u{306f}\u{732b}\u{3067}\u{3059}", "\u{79c1}\u{306f}\u{72ac}\u{3067}\u{3059}", "=\u{79c1}\u{306f}|-\u{732b}|+\u{72ac}|=\u{3067}\u{3059}")
+    # A family that loses a member is another picture whole; so is a letter that gains a mark.
+    set c = words(c, "a \u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467} b", "a \u{1f469}\u{200d}\u{1f469} b", "=a |-\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}|+\u{1f469}\u{200d}\u{1f469}|= b")
+    set c = words(c, "cafe", "cafe\u{301}", "-cafe|+cafe\u{301}")
+    # The same letter written two ways is a change: nothing is normalized.
+    set c = words(c, "\u{e9}", "e\u{301}", "-\u{e9}|+e\u{301}")
+    # A sign that belongs to what follows it is not left behind.
+    set c = words(c, "\u{600} a", "\u{600}. a", "-\u{600} |+\u{600}. |=a")
+    return c
+
+fn every_piece_is_whole(checks: Checks) -> Checks:
+    var c = checks
+    let vocabulary = vocabulary()
+    var rng = random_new(77)
+    for round in range(0, 400):
+        var sides = ["", ""]
+        for side in range(0, 2):
+            for i in range(0, 8):
+                let pick = random_next_range(rng, 0, len(vocabulary))
+                set rng = pick.rng
+                set sides[side] = sides[side] + vocabulary[pick.value]
+        let old_breaks = [0] + unicode_grapheme_breaks(sides[0])
+        let new_breaks = [0] + unicode_grapheme_breaks(sides[1])
+        for step in diff_words(sides[0], sides[1]).steps:
+            if not (step.old_start in old_breaks and step.new_start in new_breaks):
+                set c = say(c, "a character split in " + sides[0] + " / " + sides[1], "split", "")
+        set c = say(c, "whole", "", "")
+    return c
+
+fn too_much(checks: Checks) -> Checks:
+    # Two long texts of the same few words in unlike orders, between ends in common.
+    var c = checks
+    var rng = random_new(9)
+    var sides: List[List[Text]] = []
+    for side in range(0, 2):
+        var items = ["start"]
+        for i in range(0, 9000):
+            let pick = random_next_range(rng, 0, 500)
+            set rng = pick.rng
+            set items = list_push(items, int_to_text(pick.value))
+        set sides = list_push(sides, list_push(items, "end"))
+    let diff = diff_items(sides[0], sides[1])
+    var shape: List[Text] = []
+    for step in diff.steps:
+        set shape = list_push(shape, step.kind)
+    set c = say(c, "past the limit", text_join(shape, "|"), "same|removed|added|same")
+    if diff.exact:
+        set c = say(c, "past the limit", "exact", "not exact")
+    return c
+
+fn main() -> Int:
+    var c = Checks(0, 0)
+    set c = koncord(c)
+    set c = scripts(c)
+    set c = shortest(c)
+    set c = random_pairs(c)
+    set c = every_piece_is_whole(c)
+    set c = too_much(c)
+    print("checks: " + int_to_text(c.count) + "; wrong: " + int_to_text(c.wrong))
+    return 0

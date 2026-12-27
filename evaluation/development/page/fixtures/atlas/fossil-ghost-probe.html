@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fossil / Ghost probe</title>
+<style>
+  body { font: 16px system-ui; margin: 2rem; background:#111; color:#eee; }
+  section { border:1px solid #555; padding:1rem; margin:1rem 0; }
+  .probe { border:1px solid #888; padding:.75rem; margin:.5rem 0; }
+  #center-fossil { text-align:start; }
+  #center-fossil { text-align:end; }
+  #ghost-frame, #ghost-applet, #ghost-keygen, #ghost-isindex { display:block; outline:1px dashed #f66; padding:.5rem; }
+  #ghost-frame { height:2rem; }
+  #ghost-keygen { width:12rem; }
+</style>
+<h1>FOSSIL / GHOST probe</h1>
+<section id="presentational">
+  <h2>Fossil presentational hints</h2>
+  <div class="probe" id="center-fossil" align="center">CENTER fossil · HTML says center · CSS says end</div>
+  <div class="probe" id="font-fossil"><font color="red" size="7">FONT fossil · presentational attribute</font></div>
+  <div class="probe" id="strike-fossil"><strike>STRIKE fossil · visible cancellation</strike></div>
+  <div class="probe" id="marquee-fossil"><marquee direction="left"><span id="marquee-voice">MARQUEE fossil · declarative motion</span></marquee></div>
+</section>
+<section id="dead-elements">
+  <h2>Ghost elements</h2>
+  <div class="probe" id="ghost-frame"><frame src="about:blank">FRAME ghost child text</frame></div>
+  <div class="probe" id="ghost-applet"><applet code="missing.class">APPLET ghost fallback text</applet></div>
+  <div class="probe" id="ghost-keygen"><form id="ghost-form"><label for="ghost-keygen-control">KEYGEN ghost token</label><keygen id="ghost-keygen-control" name="ghost-keygen"></form></div>
+  <div class="probe" id="ghost-isindex"><isindex prompt="Ghost prompt">ISINDEX ghost child text</isindex></div>
+</section>
+<section id="raw-fossil">
+  <h2>XMP fossil</h2>
+  <xmp id="xmp-fossil"><b>literal markup</b> &amp; raw text</xmp>
+</section>
+<pre id="readout">diagnostic pending</pre>
+<script>
+  const els = Array.from(document.querySelectorAll('font, strike, marquee, frame, applet, keygen, isindex, xmp'));
+  const rows = els.map(e => { const s = getComputedStyle(e); const r = e.getBoundingClientRect(); return {id:e.id || null, ctor:e.constructor.name, localName:e.localName, display:s.display, text:e.textContent.trim(), html:e.outerHTML.slice(0,120), width:Math.round(r.width), height:Math.round(r.height), defined:e.matches(':defined'), aria:e.getAttribute('role')}; });
+  const voice = document.getElementById('marquee-voice');
+  const firstLeft = voice.getBoundingClientRect().left;
+  setTimeout(() => {
+    document.getElementById('readout').textContent = JSON.stringify({rows, marquee: {firstLeft, laterLeft: voice.getBoundingClientRect().left, moved: voice.getBoundingClientRect().left !== firstLeft, animationName: getComputedStyle(document.querySelector('marquee')).animationName}, ghostForm: {controls: document.getElementById('ghost-form').elements.length, keygenDefined: document.getElementById('ghost-keygen-control').matches(':defined')}}, null, 2);
+  }, 900);
+</script>

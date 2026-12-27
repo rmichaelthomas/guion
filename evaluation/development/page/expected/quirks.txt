@@ -1,0 +1,5 @@
+[p] A page with no doctype, whose content container has an id in another case, which quirks mode matches against the selector for content. @ body > center > table > tbody > tr > td > div > p:nth-of-type(1)
+[p] A second paragraph, so the container weighs more than two hundred characters and is believed as the landmark. @ body > center > table > tbody > tr > td > div > p:nth-of-type(2)
+[td] A page with no doctype, whose content container has an id in another case, which quirks mode matches against the selector for content. A second paragraph, so the container weighs more than two hundred characters and is believed as the landmark. | furniture | table1 | row=0 | column=0 | span=1 @ body > center > table > tbody > tr > td
+[p] Outside the container. | furniture @ body > div > p
+-- facts

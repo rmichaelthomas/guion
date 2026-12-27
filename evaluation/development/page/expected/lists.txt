@@ -1,0 +1,13 @@
+[p] Lists that state where they start, where an item sits, and how long the whole list is, whatever the markup holds. @ body > main > p
+[li] Fifth step of the method | ordinal=5 @ body > main > ol:nth-of-type(1) > li:nth-of-type(1)
+[li] Sixth step of the method | ordinal=6 @ body > main > ol:nth-of-type(1) > li:nth-of-type(2)
+[li] Tenth step, by value | ordinal=10 @ body > main > ol:nth-of-type(1) > li:nth-of-type(3)
+[li] Eleventh step, after the value | ordinal=8 @ body > main > ol:nth-of-type(1) > li:nth-of-type(4)
+[li] First item of a list with no start | ordinal=1 @ body > main > ol:nth-of-type(2) > li:nth-of-type(1)
+[li] An item whose value is not a number | ordinal=2 @ body > main > ol:nth-of-type(2) > li:nth-of-type(2)
+[li] An item in a list whose start is not a number | ordinal=1 @ body > main > ol:nth-of-type(3) > li
+[li] Volume forty-one | ordinal=41 | of=120 @ body > main > ul > li:nth-of-type(1)
+[li] Volume forty-two | ordinal=42 @ body > main > ul > li:nth-of-type(2)
+[li] A set size below one @ body > main > ul > li:nth-of-type(3)
+[li] A role list item at three | ordinal=3 @ body > main > div > div
+-- facts

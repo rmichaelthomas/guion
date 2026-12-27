@@ -1,0 +1,33 @@
+<!doctype html><html lang="en"><head><title>Controls, disabled and typed</title></head><body><main>
+<p>What a control says it is, and whether it says it is off.</p>
+<form id="disabling">
+  <fieldset id="fs-off" disabled>
+    <legend><input id="in-legend1" name="inLegend1"></legend>
+    <legend><input id="in-legend2" name="inLegend2"></legend>
+    <input id="in-off" name="inOff">
+    <fieldset><input id="in-inner" name="inInner"></fieldset>
+  </fieldset>
+  <input id="in-on" name="inOn">
+  <input id="in-own-off" name="inOwnOff" disabled>
+  <fieldset id="fs-outer" disabled>
+    <fieldset id="fs-inner-off" disabled>
+      <legend><input id="in-inner-legend" name="inInnerLegend"></legend>
+    </fieldset>
+  </fieldset>
+</form>
+<form id="typing">
+  <input id="t-absent" name="tAbsent">
+  <input id="t-unknown" name="tUnknown" type="Banana">
+  <input id="t-upper" name="tUpper" type="EMAIL">
+  <input id="t-check" name="tCheck" type="checkbox">
+  <input id="t-check-v" name="tCheckV" type="checkbox" value="yes" checked>
+  <input id="t-radio-a" name="tRadio" type="radio" value="a" checked>
+  <input id="t-radio-b" name="tRadio" type="radio" value="b">
+  <input id="t-hidden-required" name="tHiddenRequired" type="hidden" required>
+  <input id="t-range" name="tRange" type="range" min="2" max="8" step="2">
+  <input id="t-pattern" name="tPattern" pattern="[a-z]+" minlength="2" maxlength="9" required>
+  <input id="t-file" name="tFile" type="file">
+  <input id="t-hidden-attr" name="tHiddenAttr" hidden>
+  <textarea id="t-area" name="tArea" required></textarea>
+</form>
+</main></body></html>

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><title>Identity and projection</title></head>
+<body><main>
+<p>Images that describe themselves, images described by a caption, and images that are links out of the page.</p>
+<img src="lead.jpg" alt="The lead manuscript">
+<figure><img src="figure.jpg" alt=""><figcaption>A caption with <a href="/sources">a source link</a>, describing the image.</figcaption></figure>
+<figure><img src="decorative.jpg" alt=""></figure>
+<figure><figcaption>A caption with no image in its figure.</figcaption></figure>
+<a href="https://sister.example/"><img src="logo.png" alt="A sister project's logo"></a>
+<a href="/same-site"><img src="thumb.png" alt="A thumbnail linking within the site"></a>
+<a href="#top"><img src="top.png" alt="Back to the top"></a>
+<img srcset="small.jpg 1x, large.jpg 2x" src="fallback.jpg" alt="An image with a source set">
+<picture><source srcset="wide.jpg" media="(min-width: 10px)"><img src="narrow.jpg" alt="A picture whose source is chosen"></picture>
+<img name="named-image" src="named.png" alt="An image with a name">
+<img id="1st image:a" src="escaped.png" alt="An image whose id needs escaping">
+<img src="" alt="An image with an empty source">
+<img alt="An image with no source">
+</main></body></html>

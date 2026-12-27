@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><title>Measure</title></head>
+<body><main>
+<p>Measures with and without a stated range, and with values that do not parse, read as the element states them.</p>
+<p>Disk use: <meter value="0.6">60%</meter></p>
+<meter value="7" min="0" max="10">7 out of 10</meter>
+<progress value="30" max="100">30%</progress>
+<progress></progress>
+<meter value="abc" min="2" max="">no number</meter>
+<meter min="1e1" max="0x20" value=" 12 "></meter>
+<p>A price of <data value="39.99">thirty-nine ninety-nine</data>, and an empty <data value="">value</data>.</p>
+</main></body></html>
