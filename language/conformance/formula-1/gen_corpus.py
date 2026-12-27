@@ -468,9 +468,9 @@ def zero_arity_extras(name, rng):
 def compile_extras():
     def A(s, code, a, b, **kw):
         add_case('compile_error', 'hand', s, {}, [], 0, 'UTC', error={'code': code, 'start': a, 'end': b}, **kw)
-    for v in (2, 0, -1, 99, 1000000):
+    for v in (98, 0, -1, 99, 1000000):
         A('1 + 1', 'E_FORMULA_VERSION', 0, 0, version=v)
-    A('', 'E_FORMULA_VERSION', 0, 0, version=2)
+    A('', 'E_FORMULA_VERSION', 0, 0, version=98)
     A('1 +', 'E_FORMULA_VERSION', 0, 0, version=3)
     A('nosuchfunction(', 'E_FORMULA_VERSION', 0, 0, version=7)
 

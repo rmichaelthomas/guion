@@ -1,0 +1,550 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula2_base"
+
+# std:formula2_format: a value written in a spreadsheet's number format, such as "#,##0.00",
+# "0%", "d mmmm yyyy", "[h]:mm" or "0.0;(0.0);-". The names of months and days are English.
+
+# A piece of a format. kind: "lit" (its text as it is), "digit" (0, # or ?), "dot", "comma", "percent",
+# "exp" (E+ or E-), "slash", "date" (a run of one letter), "clock" (AM/PM), "span" ([h], [mm], [s]),
+# "text" (@), "general" or "fill" (nothing to show).
+record Piece:
+    kind: Text
+    text: Text
+
+# One of the parts between semicolons: its pieces and its condition, such as ">=100", or "".
+record Part:
+    pieces: List[Piece]
+    test: Text
+
+fn g2_months() -> List[Text]:
+    return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn g2_days() -> List[Text]:
+    return ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+fn g2_starts(low: Text, at: Int, word: Text) -> Bool:
+    return at + len(word) <= len(low) and text_slice(low, at, at + len(word)) == word
+
+fn g2_parts(code: Text) -> List[Part]:
+    let cs = text_chars(code)
+    let low = text_lower_native(code)
+    var parts: List[Part] = []
+    var pieces: List[Piece] = []
+    var test = ""
+    var i = 0
+    let n = len(cs)
+    while i < n:
+        let c = cs[i]
+        let l = text_lower_native(c)
+        if c == ";":
+            set parts = list_push(parts, Part(pieces, test))
+            set pieces = []
+            set test = ""
+            set i = i + 1
+        else if c == "\"":
+            var j = i + 1
+            while j < n and cs[j] != "\"":
+                set j = j + 1
+            set pieces = list_push(pieces, Piece("lit", text_join_native(list_slice(cs, i + 1, j), "")))
+            set i = j + 1
+        else if c == "\\" and i + 1 < n:
+            set pieces = list_push(pieces, Piece("lit", cs[i + 1]))
+            set i = i + 2
+        else if c == "_" and i + 1 < n:
+            set pieces = list_push(pieces, Piece("lit", " "))
+            set i = i + 2
+        else if c == "*" and i + 1 < n:
+            set i = i + 2
+        else if c == "[":
+            var j = i + 1
+            while j < n and cs[j] != "]":
+                set j = j + 1
+            let inside = text_join_native(list_slice(cs, i + 1, j), "")
+            let small = text_lower_native(inside)
+            if small == "h" or small == "hh" or small == "m" or small == "mm" or small == "s" or small == "ss":
+                set pieces = list_push(pieces, Piece("span", small))
+            else if len(inside) > 0 and (cs[i + 1] == "<" or cs[i + 1] == ">" or cs[i + 1] == "="):
+                set test = inside
+            else if len(inside) > 0 and cs[i + 1] == "$":
+                var sign = text_slice(inside, 1, len(inside))
+                let dash = text_find(sign, "-", 0)
+                if dash >= 0:
+                    set sign = text_slice(sign, 0, dash)
+                set pieces = list_push(pieces, Piece("lit", sign))
+            set i = j + 1
+        else if g2_starts(low, i, "general"):
+            set pieces = list_push(pieces, Piece("general", ""))
+            set i = i + 7
+        else if g2_starts(low, i, "am/pm"):
+            set pieces = list_push(pieces, Piece("clock", "AM/PM"))
+            set i = i + 5
+        else if g2_starts(low, i, "a/p"):
+            set pieces = list_push(pieces, Piece("clock", "A/P"))
+            set i = i + 3
+        else if (c == "E" or c == "e") and i + 1 < n and (cs[i + 1] == "+" or cs[i + 1] == "-"):
+            set pieces = list_push(pieces, Piece("exp", cs[i + 1]))
+            set i = i + 2
+        else if l == "y" or l == "m" or l == "d" or l == "h" or l == "s":
+            var j = i
+            while j < n and text_lower_native(cs[j]) == l:
+                set j = j + 1
+            set pieces = list_push(pieces, Piece("date", f2_repeat(l, j - i)))
+            set i = j
+        else:
+            var kind = "lit"
+            if c == "0" or c == "#" or c == "?":
+                set kind = "digit"
+            else if c == ".":
+                set kind = "dot"
+            else if c == ",":
+                set kind = "comma"
+            else if c == "%":
+                set kind = "percent"
+            else if c == "/":
+                set kind = "slash"
+            else if c == "@":
+                set kind = "text"
+            set pieces = list_push(pieces, Piece(kind, c))
+            set i = i + 1
+    return list_push(parts, Part(pieces, test))
+
+fn g2_has(pieces: List[Piece], kind: Text) -> Bool:
+    for p in pieces:
+        if p.kind == kind:
+            return true
+    return false
+
+fn g2_passes(test: Text, d: Decimal) -> Bool:
+    match c2_crit(fv_text(test)).kind:
+        "value":
+            return c2_match(c2_crit(fv_text(test)), fv_number(d))
+        _:
+            return true
+
+# ---- Dates and times -------------------------------------------------------------------------------------
+
+fn g2_pad(n: Int, width: Int) -> Text:
+    let t = int_to_text(n)
+    return f2_repeat("0", width - len(t)) + t
+
+fn g2_date(pieces: List[Piece], serial: Decimal) -> FValue:
+    if serial.coefficient < 0 or q_cmp(serial, q_int(2958466)) >= 0:
+        return f2_bad()
+    # The decimals of a second that show.
+    var places = 0
+    var i = 0
+    while i < len(pieces):
+        if pieces[i].kind == "dot":
+            var j = i + 1
+            while j < len(pieces) and pieces[j].kind == "digit":
+                set j = j + 1
+            if j - i - 1 > places:
+                set places = j - i - 1
+        set i = i + 1
+    var unit = 1
+    set i = 0
+    while i < places:
+        set unit = unit * 10
+        set i = i + 1
+    let ticks = fu_to_int(q_round(q_mul(serial, q_int(86400 * unit)), 0, "half_up"))
+    let all = ticks // unit
+    let day = all // 86400 - f2_epoch()
+    let ymd = fu_civil_from_days(day)
+    let hour = all // 3600 % 24
+    let half = g2_has(pieces, "clock")
+    var out: List[Text] = []
+    set i = 0
+    var hours = false
+    while i < len(pieces):
+        let p = pieces[i]
+        var t = ""
+        if p.kind == "date":
+            let w = len(p.text)
+            let l = text_slice(p.text, 0, 1)
+            if l == "y":
+                if w <= 2:
+                    set t = g2_pad(ymd[0] % 100, 2)
+                else:
+                    set t = g2_pad(ymd[0], 4)
+            else if l == "d":
+                let name = g2_days()[(day + 4) % 7]
+                if w <= 2:
+                    set t = g2_pad(ymd[2], w)
+                else if w == 3:
+                    set t = text_slice(name, 0, 3)
+                else:
+                    set t = name
+            else if l == "h":
+                var h = hour
+                if half:
+                    set h = (hour + 11) % 12 + 1
+                set t = g2_pad(h, w)
+                set hours = true
+            else if l == "s":
+                set t = g2_pad(all % 60, w)
+            else:
+                # Months, or minutes after hours and before seconds.
+                var minutes = hours
+                var j = i + 1
+                while not minutes and j < len(pieces) and pieces[j].kind != "date" and pieces[j].kind != "span":
+                    set j = j + 1
+                if j < len(pieces) and j > i and pieces[j].kind == "date" and text_slice(pieces[j].text, 0, 1) == "s":
+                    set minutes = true
+                if minutes and w <= 2:
+                    set t = g2_pad(all // 60 % 60, w)
+                else:
+                    let name = g2_months()[ymd[1] - 1]
+                    if w <= 2:
+                        set t = g2_pad(ymd[1], w)
+                    else if w == 3:
+                        set t = text_slice(name, 0, 3)
+                    else if w == 5:
+                        set t = text_slice(name, 0, 1)
+                    else:
+                        set t = name
+            if l != "h" and l != "s":
+                set hours = false
+        else if p.kind == "span":
+            let l = text_slice(p.text, 0, 1)
+            var n = all
+            if l == "h":
+                set n = all // 3600
+                set hours = true
+            else if l == "m":
+                set n = all // 60
+            set t = g2_pad(n, len(p.text))
+        else if p.kind == "clock":
+            set t = "AM"
+            if hour >= 12:
+                set t = "PM"
+            if p.text == "A/P":
+                set t = text_slice(t, 0, 1)
+        else if p.kind == "dot" and i + 1 < len(pieces) and pieces[i + 1].kind == "digit":
+            var j = i + 1
+            while j < len(pieces) and pieces[j].kind == "digit":
+                set j = j + 1
+            set t = "." + text_slice(g2_pad(ticks % unit, places), 0, j - i - 1)
+            set i = j - 1
+        else if p.kind == "general":
+            set t = f2_number_text(serial)
+        else:
+            set t = p.text
+        set out = list_push(out, t)
+        set i = i + 1
+    return fv_text(text_join_native(out, ""))
+
+# ---- Numbers ---------------------------------------------------------------------------------------------
+
+fn g2_count(pieces: List[Piece], from: Int, to: Int) -> Int:
+    var n = 0
+    var i = from
+    while i < to:
+        if pieces[i].kind == "digit":
+            set n = n + 1
+        set i = i + 1
+    return n
+
+# What a place shows for a digit that is not there.
+fn g2_blank(sign: Text) -> Text:
+    if sign == "0":
+        return "0"
+    if sign == "?":
+        return " "
+    return ""
+
+# The digits of a whole number put into the places between from and to, from the right; the first
+# place takes what is left over. With `group`, a comma after every third.
+fn g2_whole(pieces: List[Piece], from: Int, to: Int, digits0: Text, group: Bool) -> Text:
+    var digits = digits0
+    if digits == "0":
+        set digits = ""
+    var out = ""
+    var left = g2_count(pieces, from, to)
+    var used = 0
+    var i = to - 1
+    while i >= from:
+        let p = pieces[i]
+        if p.kind == "digit":
+            set left = left - 1
+            var more = true
+            while more:
+                var c = ""
+                if len(digits) > 0:
+                    set c = text_slice(digits, len(digits) - 1, len(digits))
+                    set digits = text_slice(digits, 0, len(digits) - 1)
+                else:
+                    set c = g2_blank(p.text)
+                if c != "":
+                    if group and used > 0 and used % 3 == 0:
+                        if c == " ":
+                            set out = " " + out
+                        else:
+                            set out = "," + out
+                    set out = c + out
+                    set used = used + 1
+                set more = left == 0 and len(digits) > 0
+        else if p.kind != "comma" and p.kind != "exp":
+            set out = p.text + out
+        set i = i - 1
+    return out
+
+# The digits after the point put into their places from the left.
+fn g2_after(pieces: List[Piece], from: Int, to: Int, digits: Text) -> Text:
+    var last = len(digits)
+    while last > 0 and text_slice(digits, last - 1, last) == "0":
+        set last = last - 1
+    var out = ""
+    var at = 0
+    var i = from
+    while i < to:
+        let p = pieces[i]
+        if p.kind == "digit":
+            if at < last:
+                set out = out + text_slice(digits, at, at + 1)
+            else:
+                set out = out + g2_blank(p.text)
+            set at = at + 1
+        else if p.kind != "comma":
+            set out = out + p.text
+        set i = i + 1
+    return out
+
+record Split:
+    whole: Text
+    after: Text
+
+# A number from 0 up as its digits before and after the point, with so many after it.
+fn g2_split(d: Decimal, places: Int) -> Split:
+    let t = f2_plain(fv_norm(q_round(d, places, "half_up")))
+    let dot = text_find(t, ".", 0)
+    if dot < 0:
+        return Split(t, f2_repeat("0", places))
+    let after = text_slice(t, dot + 1, len(t))
+    return Split(text_slice(t, 0, dot), after + f2_repeat("0", places - len(after)))
+
+fn g2_number(pieces: List[Piece], d0: Decimal) -> Text:
+    var d = d0
+    var first = -1
+    var last = -1
+    var dot = -1
+    var exp = -1
+    var slash = -1
+    var i = 0
+    while i < len(pieces):
+        let k = pieces[i].kind
+        if k == "digit":
+            if first < 0:
+                set first = i
+            if exp < 0:
+                set last = i
+        else if k == "dot" and dot < 0:
+            set dot = i
+        else if k == "exp" and exp < 0:
+            set exp = i
+        else if k == "slash" and slash < 0:
+            set slash = i
+        else if k == "percent":
+            set d = q_mul(d, q_int(100))
+        set i = i + 1
+    if slash > first and first >= 0 and dot < 0:
+        return g2_fraction(pieces, d, slash)
+    if first < 0:
+        var out = ""
+        for p in pieces:
+            if p.kind == "general":
+                set out = out + f2_number_text(d)
+            else if p.kind != "comma":
+                set out = out + p.text
+        return out
+    # Commas after the last place each divide by a thousand; one between places groups.
+    var group = false
+    set i = first
+    while i < len(pieces):
+        if pieces[i].kind == "comma":
+            if i < last and (dot < 0 or i < dot):
+                set group = true
+            else if i > last and (exp < 0 or i < exp):
+                set d = q_div(d, q_int(1000))
+        set i = i + 1
+    var stop = len(pieces)
+    if exp >= 0:
+        set stop = exp
+    var point = stop
+    if dot >= 0 and dot < stop:
+        set point = dot
+    let places = g2_count(pieces, point, stop)
+    if exp < 0:
+        let s = g2_split(d, places)
+        var out = g2_whole(pieces, 0, point, s.whole, group)
+        if point < stop:
+            set out = out + "." + g2_after(pieces, point + 1, stop, s.after)
+        return out
+    # An exponent: as many digits before the point as there are places.
+    let wide = g2_count(pieces, 0, point)
+    var power = 0
+    if d.coefficient != 0:
+        set power = q_size(d) - wide + 1
+        if wide > 1:
+            # 12.3E+3: the exponent goes in steps of the number of places.
+            set power = q_size(d) // wide * wide
+        if q_size(q_round(q_mul(d, Decimal(1, -power)), places, "half_up")) >= wide:
+            if wide > 1:
+                set power = power + wide
+            else:
+                set power = power + 1
+    let s = g2_split(q_mul(d, Decimal(1, -power)), places)
+    var out = g2_whole(pieces, 0, point, s.whole, false)
+    if point < stop:
+        set out = out + "." + g2_after(pieces, point + 1, stop, s.after)
+    set out = out + "E"
+    if power < 0:
+        set out = out + "-"
+        set power = -power
+    else if pieces[exp].text == "+":
+        set out = out + "+"
+    return out + g2_whole(pieces, exp + 1, len(pieces), int_to_text(power), false)
+
+# A fraction, such as "# ?/?": the nearest with a bottom that fits its places, or the bottom given.
+fn g2_fraction(pieces: List[Piece], d: Decimal, slash: Int) -> Text:
+    var start = slash - 1
+    while start >= 0 and pieces[start].kind == "digit":
+        set start = start - 1
+    set start = start + 1
+    var stop = slash + 1
+    var given = ""
+    while stop < len(pieces) and (pieces[stop].kind == "digit" or (pieces[stop].kind == "lit" and text_find("123456789", pieces[stop].text, 0) >= 0)):
+        set given = given + pieces[stop].text
+        set stop = stop + 1
+    let whole_places = g2_count(pieces, 0, start)
+    var whole = 0
+    var rest = d
+    if whole_places > 0:
+        set whole = q_floor(d)
+        set rest = q_sub(d, q_int(whole))
+    var top = 0
+    var low = 1
+    if text_find(given, "?", 0) < 0 and text_find(given, "#", 0) < 0 and fu_of_text(given) > 0:
+        set low = fu_of_text(given)
+        set top = fu_to_int(q_round(q_mul(rest, q_int(low)), 0, "half_up"))
+    else:
+        var limit = 9
+        if len(given) == 2:
+            set limit = 99
+        else if len(given) > 2:
+            set limit = 999
+        var best = q_int(10)
+        var b = 1
+        while b <= limit:
+            let a = fu_to_int(q_round(q_mul(rest, q_int(b)), 0, "half_up"))
+            let gap = q_abs(q_sub(rest, q_div(q_int(a), q_int(b))))
+            if q_cmp(gap, best) < 0:
+                set best = gap
+                set top = a
+                set low = b
+            if gap.coefficient == 0:
+                break
+            set b = b + 1
+    if whole_places > 0 and top == low:
+        set whole = whole + 1
+        set top = 0
+    let wide = stop - slash - 1
+    var bottom = int_to_text(low)
+    set bottom = bottom + f2_repeat(" ", wide - len(bottom))
+    var out = ""
+    if whole_places > 0:
+        var shown = int_to_text(whole)
+        if whole == 0 and top != 0:
+            set shown = ""
+        if shown == "":
+            set out = g2_whole(pieces, 0, start, "0", false)
+        else if whole == 0:
+            var k = 0
+            while k < start and pieces[k].kind != "digit":
+                set out = out + pieces[k].text
+                set k = k + 1
+            set out = out + "0 "
+        else:
+            set out = g2_whole(pieces, 0, start, shown, false)
+    if whole_places > 0 and top == 0:
+        set out = out + f2_repeat(" ", slash - start + 1 + wide)
+    else:
+        let t = int_to_text(top)
+        set out = out + f2_repeat(" ", slash - start - len(t)) + t + "/" + bottom
+    var i = stop
+    while i < len(pieces):
+        set out = out + pieces[i].text
+        set i = i + 1
+    return out
+
+fn fu_of_text(t: Text) -> Int:
+    var n = 0
+    for c in text_chars(t):
+        let d = text_find("0123456789", c, 0)
+        if d < 0:
+            return 0
+        set n = n * 10 + d
+    return n
+
+# A value in a format, as text; an error where the format cannot show it (a date before 1899-12-30).
+pub fn formula_text(value: FValue, code: Text) -> FValue:
+    if value.kind == "error":
+        return value
+    let parts = g2_parts(code)
+    var v = value
+    if v.kind == "text" or v.kind == "bool":
+        # A text that reads as a number is shown as one, unless the format is for text.
+        if v.kind == "text" and not g2_has(parts[0].pieces, "text"):
+            let n = f2_number(v)
+            if n.kind == "number":
+                set v = n
+        if v.kind != "number":
+            let own = f2_text(v)
+            var pieces: List[Piece] = []
+            if len(parts) >= 4:
+                set pieces = parts[3].pieces
+            else if g2_has(parts[len(parts) - 1].pieces, "text"):
+                set pieces = parts[len(parts) - 1].pieces
+            else:
+                return fv_text(own)
+            var out = ""
+            for p in pieces:
+                if p.kind == "text":
+                    set out = out + own
+                else:
+                    set out = out + p.text
+            return fv_text(out)
+    if code == "":
+        return fv_text("")
+    let n = f2_number(v)
+    if n.kind == "error":
+        return n
+    var d = n.number
+    var at = 0
+    var bare = d.coefficient < 0
+    let numeric = len(parts)
+    if parts[0].test != "":
+        while at < numeric - 1 and at < 2 and parts[at].test != "" and not g2_passes(parts[at].test, d):
+            set at = at + 1
+    else if numeric >= 2 and d.coefficient < 0:
+        set at = 1
+        set bare = false
+    else if numeric >= 3 and d.coefficient == 0:
+        set at = 2
+    let pieces = parts[at].pieces
+    if g2_has(pieces, "date") or g2_has(pieces, "span"):
+        return g2_date(pieces, d)
+    if len(pieces) == 1 and pieces[0].kind == "text":
+        return fv_text(f2_text(v))
+    let shown = g2_number(pieces, q_abs(d))
+    if bare:
+        # A number that rounds to nothing loses its minus sign.
+        var any = false
+        for c in text_chars(shown):
+            if text_find("123456789", c, 0) >= 0:
+                set any = true
+        if any:
+            return fv_text("-" + shown)
+    return fv_text(shown)

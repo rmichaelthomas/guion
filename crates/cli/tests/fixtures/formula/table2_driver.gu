@@ -1,0 +1,183 @@
+import "std:formula"
+import "std:decimal"
+import "std:fs"
+import "std:text"
+
+# Works out the formulas of cases2.txt over its cells, with a host of a single sheet, and prints each
+# formula, a tab and its answer: values as text, a "," between columns and a ";" between rows.
+
+record Cell:
+    row: Int
+    col: Int
+
+fn key(row: Int, col: Int) -> Text:
+    return f"{row}.{col}"
+
+# A cell as typed; row or column -1 when it names only the other.
+fn at(name: Text) -> Cell:
+    var row = 0
+    var col = 0
+    for c in text_chars(text_upper_native(name)):
+        let l = text_find("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c, 0)
+        let d = text_find("0123456789", c, 0)
+        if l >= 0:
+            set col = col * 26 + l + 1
+        if d >= 0:
+            set row = row * 10 + d
+    return Cell(row - 1, col - 1)
+
+fn place(first: Text, last: Text) -> List[Int]:
+    let a = at(first)
+    let b = at(last)
+    var out = [a.row, a.col, b.row, b.col]
+    if a.row < 0:
+        set out = list_set(out, 0, 0)
+    if a.col < 0:
+        set out = list_set(out, 1, 0)
+    if b.row < 0:
+        set out = list_set(out, 2, 11)
+    if b.col < 0:
+        set out = list_set(out, 3, 15)
+    return out
+
+fn block(cells: Map[Text, FValue], p: List[Int]) -> List[List[FValue]]:
+    var rows: List[List[FValue]] = []
+    for r in list_range(p[0], p[2] + 1):
+        var line: List[FValue] = []
+        for c in list_range(p[1], p[3] + 1):
+            match map_get(cells, key(r, c)):
+                Some(v):
+                    set line = list_push(line, v)
+                None:
+                    set line = list_push(line, fv_empty())
+        set rows = list_push(rows, line)
+    return rows
+
+fn show(v: FValue) -> Text:
+    match v.kind:
+        "empty":
+            return ""
+        "text":
+            return "'" + text_replace_native(v.text, "\n", " ")
+        "bool":
+            if v.flag:
+                return "TRUE"
+            return "FALSE"
+        "error":
+            return formula_error_name(v.text)
+        "date":
+            return "d" + decimal_to_text(v.number)
+        "time":
+            return "t" + decimal_to_text(v.number)
+        "money":
+            return v.text + decimal_to_text(v.number)
+        _:
+            return decimal_to_text(v.number)
+
+fn mk(t: Text) -> FValue:
+    if text_slice(t, 0, 1) == "'":
+        return fv_text(text_slice(t, 1, len(t)))
+    if t == "TRUE" or t == "FALSE":
+        return fv_bool(t == "TRUE")
+    return formula_read(t)
+
+fn numbers(t: Text) -> List[Int]:
+    var out: List[Int] = []
+    for p in list_slice(text_split_native(t, "|"), 0, 4):
+        match text_parse_integer(p):
+            Ok(n):
+                set out = list_push(out, n)
+            Err(e):
+                set out = list_push(out, 0)
+    return out
+
+fn found(cells: Map[Text, FValue], want: Text) -> List[List[FValue]]:
+    let bar = text_find(want, "|", 0)
+    let way = text_slice(want, 0, bar)
+    let rest = text_slice(want, bar + 1, len(want))
+    if way == "at" or way == "fill":
+        return block(cells, numbers(rest))
+    let parts = text_split_native(rest, ":")
+    let p = place(parts[0], parts[len(parts) - 1])
+    if way == "where text":
+        return [[fv_place("", p[0], p[1], p[2], p[3])]]
+    return block(cells, p)
+
+fn answer(f: Formula, cells: Map[Text, FValue]) -> FAnswer:
+    var values: Map[Text, FValue] = {}
+    for k in formula_refs(f):
+        set values = map_set(values, k, block(cells, place(k, k))[0][0])
+    var blocks: List[List[List[FValue]]] = []
+    for r in formula_ranges(f):
+        set blocks = list_push(blocks, block(cells, place(r.first, r.last)))
+    var asks: List[List[List[FValue]]] = []
+    for a in formula_asks(f):
+        let p = place(a.first, a.last)
+        match a.what:
+            "place":
+                set asks = list_push(asks, [[fv_place("", p[0], p[1], p[2], p[3])]])
+            "formula":
+                set asks = list_push(asks, [[fv_error("R_FORMULA_NA")]])
+            "formulas":
+                set asks = list_push(asks, [[fv_bool(false)]])
+            "skip":
+                set asks = list_push(asks, [[fv_bool(false)]])
+            _:
+                set asks = list_push(asks, [[fv_number(Decimal(1, 0))]])
+    var given = FGiven(values, blocks, asks, {}, 7, 1767225600000, "UTC")
+    var out = formula_answer(f, given)
+    var rounds = 0
+    while out.value.kind == "need" and rounds < 5:
+        set given.found = map_set(given.found, out.value.text, found(cells, out.value.text))
+        set out = formula_answer(f, given)
+        set rounds = rounds + 1
+    return out
+
+fn main() -> Int:
+    var text = ""
+    match fs_read_text("cases2.txt"):
+        Ok(t):
+            set text = t
+        Err(e):
+            print("cannot read cases2.txt")
+            return 1
+    var cells: Map[Text, FValue] = {}
+    for line in text_split_native(text, "\n"):
+        if line == "" or text_slice(line, 0, 1) == "#":
+            continue
+        if text_slice(line, 0, 1) != "=":
+            let gap = text_find(line, " ", 0)
+            let c = at(text_slice(line, 0, gap))
+            set cells = map_set(cells, key(c.row, c.col), mk(text_slice(line, gap + 1, len(line))))
+            continue
+        match formula_from_spreadsheet(line, ",", 2):
+            Err(e):
+                print(line + "\t!" + e.code + " " + e.message)
+            Ok(s):
+                match formula_compile(s.source, 2):
+                    Err(e):
+                        print(line + "\t!" + e.code + " " + e.message)
+                    Ok(f):
+                        let got = answer(f, cells)
+                        var rows = got.rows
+                        if got.value.kind != "block":
+                            set rows = [[got.value]]
+                        var lines: List[Text] = []
+                        for row in rows:
+                            var parts: List[Text] = []
+                            for v in row:
+                                set parts = list_push(parts, show(v))
+                            set lines = list_push(lines, text_join_native(parts, ","))
+                        var again = ""
+                        match formula_to_spreadsheet(s.source, 2, {}, ","):
+                            Ok(t):
+                                match formula_from_spreadsheet(t, ",", 2):
+                                    Ok(b):
+                                        if b.source != s.source:
+                                            set again = "\tnot the same when written: " + t
+                                    Err(e):
+                                        set again = "\twritten wrong: " + t
+                            Err(e):
+                                set again = "\tnot written: " + e.message
+                        print(line + "\t" + text_join_native(lines, ";") + again)
+    return 0

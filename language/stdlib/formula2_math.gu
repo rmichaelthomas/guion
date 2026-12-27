@@ -1,0 +1,409 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula2_base"
+
+# std:formula2_math: the rounding, counting, hyperbolic, bit and random functions of std:formula
+# version 2 (ids 300 to 399). Every argument is already a number, or "missing".
+
+# A number with the currency of the argument it came from.
+fn m2_like(v: FValue, d: Decimal) -> FValue:
+    if v.kind == "money" and not q_failed(d):
+        return fu_money(Ok(d), v.text)
+    return q_out(d)
+
+# x rounded to a multiple of step in a rounding mode of std:decimal.
+fn m2_multiple(x: Decimal, step: Decimal, mode: Text) -> Decimal:
+    return q_mul(q_round(q_div(x, step), 0, mode), step)
+
+pub fn m2_gcd(a: Int, b: Int) -> Int:
+    var x = a
+    var y = b
+    while y != 0:
+        let r = x % y
+        set x = y
+        set y = r
+    return x
+
+# n things taken k at a time, exactly.
+pub fn m2_choose(n: Int, k0: Int) -> Int:
+    var k = k0
+    if k > n - k:
+        set k = n - k
+    var out = 1
+    var i = 1
+    while i <= k:
+        set out = out * (n - k + i) // i
+        set i = i + 1
+    return out
+
+fn m2_whole_power(base: Int, times: Int) -> Int:
+    var out = 1
+    var i = 0
+    while i < times:
+        set out = out * base
+        set i = i + 1
+    return out
+
+fn m2_exact(n: Int) -> FValue:
+    match decimal_from_int(n):
+        Ok(d):
+            return fv_number(d)
+        Err(e):
+            return f2_num_error()
+
+fn m2_digit(d: Int) -> Text:
+    return text_slice("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", d, d + 1)
+
+# A number from 0 up written in a base, with zeros in front up to a length.
+pub fn m2_base(n: Int, base: Int, length: Int) -> Text:
+    var out = ""
+    var x = n
+    while x > 0:
+        set out = m2_digit(x % base) + out
+        set x = x // base
+    if out == "" and length < 1:
+        set out = "0"
+    return f2_repeat("0", length - len(out)) + out
+
+# The number a text in a base says, or -1.
+pub fn m2_unbase(text: Text, base: Int) -> Int:
+    var out = 0
+    for c in text_chars(text_upper_native(text)):
+        let d = text_find("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", c, 0)
+        if d < 0 or d >= base:
+            return -1
+        set out = out * base + d
+    return out
+
+# ROMAN's five forms: each one allows shorter subtractions.
+fn m2_roman(n: Int, form: Int) -> Text:
+    var values: List[Int] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    var signs: List[Text] = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    let more: List[List[Int]] = [[950, 1], [450, 1], [95, 1], [45, 1], [990, 2], [490, 2], [99, 2], [49, 2], [995, 3], [495, 3], [999, 4], [499, 4]]
+    let shown: List[Text] = ["LM", "LD", "VC", "VL", "XM", "XD", "IC", "IL", "VM", "VD", "IM", "ID"]
+    var i = 0
+    while i < len(more):
+        if more[i][1] <= form:
+            # In its place among the values, largest first.
+            var at = 0
+            while values[at] > more[i][0]:
+                set at = at + 1
+            set values = m2_joined([list_slice(values, 0, at), [more[i][0]], list_slice(values, at, len(values))])
+            set signs = m2_joined([list_slice(signs, 0, at), [shown[i]], list_slice(signs, at, len(signs))])
+        set i = i + 1
+    var out = ""
+    var left = n
+    var k = 0
+    while k < len(values):
+        while left >= values[k]:
+            set out = out + signs[k]
+            set left = left - values[k]
+        set k = k + 1
+    return out
+
+fn m2_joined[T](parts: List[List[T]]) -> List[T]:
+    var out: List[T] = []
+    for p in parts:
+        for x in p:
+            set out = list_push(out, x)
+    return out
+
+fn m2_arabic(text: Text) -> FValue:
+    var t = text_upper_native(fu_strip(text))
+    var sign = 1
+    if len(t) > 0 and text_slice(t, 0, 1) == "-":
+        set sign = -1
+        set t = text_slice(t, 1, len(t))
+    var out = 0
+    var last = 0
+    let cs = text_chars(t)
+    var i = len(cs) - 1
+    while i >= 0:
+        let at = text_find("IVXLCDM", cs[i], 0)
+        if at < 0:
+            return f2_bad()
+        let v = [1, 5, 10, 50, 100, 500, 1000][at]
+        if v < last:
+            set out = out - v
+        else:
+            set out = out + v
+            set last = v
+        set i = i - 1
+    return fu_int_value(sign * out)
+
+# ---- Random numbers -------------------------------------------------------------------------------------
+
+# A whole number from 0 up to 2^53 that a seed gives: splitmix64's mixing steps.
+pub fn m2_random(seed: Int) -> Int:
+    let all = 18446744073709551616
+    var z = (seed * 11400714819323198485 + 11400714819323198485) % all
+    set z = (int_xor(z, z // 1073741824) * 13787848793156543929) % all
+    set z = (int_xor(z, z // 134217728) * 10723151780598845931) % all
+    set z = int_xor(z, z // 2147483648)
+    return z // 2048
+
+# From 0 up to 1.
+pub fn m2_random_share(seed: Int) -> Decimal:
+    return q_digits(q_div(q_int(m2_random(seed)), q_int(9007199254740992)), 15)
+
+# A whole number from low to high.
+pub fn m2_random_whole(seed: Int, low: Int, high: Int) -> Int:
+    return low + (m2_random(seed) * 9007199254740992 + m2_random(seed + 7)) % (high - low + 1)
+
+# ---- Bits -----------------------------------------------------------------------------------------------
+
+fn m2_bits(id: Int, a: Int, b: Int) -> Int:
+    if id == 335:
+        return int_and(a, b)
+    if id == 336:
+        return int_or(a, b)
+    return int_xor(a, b)
+
+fn m2_hyper(id: Int, x: Decimal) -> Decimal:
+    let one = q_int(1)
+    let two = q_int(2)
+    if id <= 318 or (id >= 326 and id <= 328):
+        if id != 317 and id != 326 and q_cmp(q_abs(x), Decimal(1, -3)) < 0:
+            # Near 0 the two powers of e nearly cancel: x + x^3/6 + ..., and the same for its kin.
+            let s = m2_sinh_near(x)
+            if id == 316:
+                return s
+            if id == 327:
+                return q_div(one, s)
+            let c = q_div(q_add(q_exp(x), q_exp(q_neg(x))), two)
+            if id == 318:
+                return q_div(s, c)
+            return q_div(c, s)
+        let up = q_exp(x)
+        let down = q_exp(q_neg(x))
+        let s = q_div(q_sub(up, down), two)
+        let c = q_div(q_add(up, down), two)
+        match id:
+            316:
+                return s
+            317:
+                return c
+            318:
+                if q_cmp(q_abs(x), q_int(100)) > 0:
+                    return q_int(fu_sign(x))
+                return q_div(s, c)
+            326:
+                return q_div(one, c)
+            327:
+                return q_div(one, s)
+            _:
+                if q_cmp(q_abs(x), q_int(100)) > 0:
+                    return q_int(fu_sign(x))
+                return q_div(c, s)
+    if id == 319:
+        # For a negative number by its mirror, which loses no digits.
+        let a = q_abs(x)
+        let r = q_ln(q_add(a, q_sqrt(q_add(q_mul(a, a), one))))
+        if fu_sign(x) < 0:
+            return q_neg(r)
+        return r
+    if id == 320:
+        if q_cmp(x, one) < 0:
+            return q_bad()
+        return q_ln(q_add(x, q_sqrt(q_sub(q_mul(x, x), one))))
+    if id == 321:
+        if q_cmp(q_abs(x), one) >= 0:
+            return q_bad()
+        return q_div(q_ln(q_div(q_add(one, x), q_sub(one, x))), two)
+    if q_cmp(q_abs(x), one) <= 0:
+        return q_bad()
+    return q_div(q_ln(q_div(q_add(x, one), q_sub(x, one))), two)
+
+fn m2_sinh_near(x: Decimal) -> Decimal:
+    let sq = q_mul(x, x)
+    var term = x
+    var out = x
+    var k = 1
+    while k < 8:
+        set term = q_div(q_mul(term, sq), q_int((2 * k) * (2 * k + 1)))
+        set out = q_add(out, term)
+        set k = k + 1
+    return out
+
+pub fn fu_sign(x: Decimal) -> Int:
+    if x.coefficient > 0:
+        return 1
+    if x.coefficient < 0:
+        return -1
+    return 0
+
+# CEILING.MATH and FLOOR.MATH: the size of the multiple counts, not its sign; a mode other than 0
+# rounds a negative number the other way from zero.
+fn m2_math_multiple(args: List[FValue], up: Bool) -> FValue:
+    let x = args[0].number
+    let step = q_abs(a2_num(args, 1, q_int(1)))
+    if step.coefficient == 0:
+        return m2_like(args[0], q_int(0))
+    var mode = "floor"
+    if up:
+        set mode = "ceiling"
+    if x.coefficient < 0 and a2_num(args, 2, q_int(0)).coefficient != 0:
+        if up:
+            set mode = "floor"
+        else:
+            set mode = "ceiling"
+    return m2_like(args[0], m2_multiple(x, step, mode))
+
+pub fn m2_call(id: Int, args: List[FValue], seed: Int) -> FValue:
+    if id == 340:
+        return fv_number(m2_random_share(seed))
+    let v = args[0]
+    let x = a2_num(args, 0, q_int(0))
+    let y = a2_num(args, 1, q_int(0))
+    if id == 300 or id == 301:
+        var mode = "up"
+        if id == 301:
+            set mode = "down"
+        return m2_like(v, q_round(x, a2_int(args, 1, 0), mode))
+    if id == 302:
+        if x.coefficient == 0 or y.coefficient == 0:
+            return m2_like(v, q_int(0))
+        if fu_sign(x) != fu_sign(y):
+            return f2_num_error()
+        return m2_like(v, m2_multiple(x, y, "half_up"))
+    if id == 303 or id == 304:
+        let step = a2_num(args, 1, q_int(fu_sign(x)))
+        if x.coefficient == 0:
+            return m2_like(v, x)
+        if step.coefficient == 0:
+            if id == 304:
+                return fv_error("R_DIV_ZERO")
+            return m2_like(v, q_int(0))
+        if fu_sign(x) > 0 and fu_sign(step) < 0:
+            return f2_num_error()
+        var mode = "ceiling"
+        if id == 304:
+            set mode = "floor"
+        return m2_like(v, m2_multiple(x, step, mode))
+    if id == 305:
+        return m2_math_multiple(args, true)
+    if id == 306:
+        return m2_math_multiple(args, false)
+    if id == 307:
+        return fu_int_value(fu_sign(x))
+    if id == 308:
+        return q_out(q_round(q_div(x, y), 0, "down"))
+    if id >= 311 and id <= 314:
+        let n = fu_to_int(q_round(x, 0, "down"))
+        let k = fu_to_int(q_round(y, 0, "down"))
+        if n < 0 or k < 0 or n > 1000000 or k > 1000000:
+            return f2_num_error()
+        if id == 311:
+            if k > n:
+                return f2_num_error()
+            return m2_exact(m2_choose(n, k))
+        if id == 312:
+            if n == 0 and k == 0:
+                return fu_int_value(1)
+            if n < 1:
+                return f2_num_error()
+            return m2_exact(m2_choose(n + k - 1, k))
+        if id == 314:
+            return q_out(q_pow(q_int(n), q_int(k)))
+        if k > n or k > 5000:
+            return f2_num_error()
+        var out = q_int(1)
+        var i = 0
+        while i < k:
+            set out = q_mul(out, q_int(n - i))
+            set i = i + 1
+        return q_out(out)
+    if id == 315:
+        var n = fu_to_int(q_round(x, 0, "down"))
+        if n < -1 or n > 4000:
+            return f2_num_error()
+        var out = q_int(1)
+        while n > 1:
+            set out = q_mul(out, q_int(n))
+            set n = n - 2
+        return q_out(out)
+    if (id >= 316 and id <= 321) or (id >= 326 and id <= 329):
+        return q_out_near(m2_hyper(id, x))
+    if id >= 322 and id <= 324:
+        var s = decimal_cos(x)
+        if id == 323:
+            set s = decimal_sin(x)
+        else if id == 324:
+            set s = decimal_tan(x)
+        match s:
+            Ok(d):
+                return q_out(q_div(q_int(1), d))
+            Err(e):
+                return f2_num_error()
+    if id == 325:
+        # From 0 to pi.
+        match decimal_atan(x):
+            Ok(d):
+                return q_out(q_sub(q_div(decimal_pi(), q_int(2)), d))
+            Err(e):
+                return f2_num_error()
+    if id == 330:
+        return q_out(q_sqrt(q_mul(x, decimal_pi())))
+    if id == 331:
+        let base = a2_int(args, 1, 10)
+        let n = q_floor(x)
+        let width = a2_int(args, 2, 0)
+        if base < 2 or base > 36 or n < 0 or n >= 9007199254740992 or width < 0 or width > 255:
+            return f2_num_error()
+        return fv_text(m2_base(n, base, width))
+    if id == 332:
+        let base = a2_int(args, 1, 10)
+        if base < 2 or base > 36 or len(v.text) > 255:
+            return f2_num_error()
+        let n = m2_unbase(fu_strip(v.text), base)
+        if n < 0:
+            return f2_num_error()
+        return m2_exact(n)
+    if id == 333:
+        var form = 0
+        if a2_has(args, 1):
+            set form = q_floor(y)
+        let n = fu_to_int(q_round(x, 0, "down"))
+        if n < 0 or n > 3999 or form < 0 or form > 4:
+            return f2_bad()
+        return fv_text(m2_roman(n, form))
+    if id == 334:
+        return m2_arabic(v.text)
+    if id >= 335 and id <= 339:
+        let a = q_floor(x)
+        let b = q_floor(y)
+        let top = 281474976710656
+        if not q_whole(x) or not q_whole(y) or a < 0 or a >= top:
+            return f2_num_error()
+        if id <= 337:
+            if b < 0 or b >= top:
+                return f2_num_error()
+            return fu_int_value(m2_bits(id, a, b))
+        var move = b
+        if id == 339:
+            set move = -b
+        if move > 53 or move < -53:
+            return f2_num_error()
+        if move >= 0:
+            let out = a * m2_whole_power(2, move)
+            if out >= top:
+                return f2_num_error()
+            return fu_int_value(out)
+        return fu_int_value(a // m2_whole_power(2, -move))
+    if id == 341:
+        let low = q_neg(q_int(q_floor(q_neg(x))))
+        let high = q_floor(y)
+        if q_floor(low) > high:
+            return f2_num_error()
+        return fu_int_value(m2_random_whole(seed, q_floor(low), high))
+    if id == 344:
+        if q_cmp(x, y) == 0:
+            return fu_int_value(1)
+        return fu_int_value(0)
+    if id == 345:
+        if q_cmp(x, y) >= 0:
+            return fu_int_value(1)
+        return fu_int_value(0)
+    return fv_error("E_FORMULA_FUNCTION")

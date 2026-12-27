@@ -1,0 +1,883 @@
+import "std:text"
+import "std:formula_types"
+import "std:formula_syntax"
+import "std:formula2_registry"
+import "std:formula2_syntax"
+
+# std:formula2_sheet: spreadsheet notation both ways for version 2 of std:formula, and the replacing of
+# references. The rules are in formula.gu's header ("Version 2"); formula_sheet.gu holds version 1's.
+#
+# Reading is by recursive descent over a list of tokens. Loosest first, all to the left:
+#   compare = <> < <= > >=    join &    sum + -    product * /    power ^    postfix %    prefix + - @
+# Those are the levels of the source as well, but for ^ and %, which are the calls hat_ and percent_
+# there: so reading never adds a parenthesis, and every typed one is kept. Writing adds the ones that ^
+# and % need when a source was not made by reading.
+
+# Token kinds: 1 number (its source spelling), 2 text (the value), 3 name (as typed, without _xlfn.),
+# 4 cell (as typed, with its sheet), 5 end of a range that is no cell (A, $A or 5), 6 error value,
+# 7 columns of a table (as typed), 10 (, 11 ), 12 separator, 13 :, 14 {, 15 }, 16 the other separator
+# inside braces, 17 # after a cell, 20 +, 21 -, 22 *, 23 /, 24 ^, 25 %, 26 =, 27 <>, 28 <, 29 <=, 30 >,
+# 31 >=, 35 &, 36 @, 40 end, 90 a mistake (the message).
+record Toks:
+    kinds: List[Int]
+    starts: List[Int]
+    ends: List[Int]
+    texts: List[Text]
+
+# What was read: its source, and the token after it.
+record Read2:
+    text: Text
+    next: Int
+
+record Word2:
+    kind: Int
+    text: Text
+    end: Int
+
+fn r3_offsets(bytes: Bytes) -> List[Int]:
+    var out: List[Int] = []
+    var count = 0
+    let n = len(bytes)
+    var k = 0
+    while k < n:
+        set out = list_push(out, count)
+        if bytes[k] < 128 or bytes[k] >= 192:
+            set count = count + 1
+        set k = k + 1
+    return list_push(out, count)
+
+fn r3_letter(c: Int) -> Bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+
+fn r3_digit(c: Int) -> Bool:
+    return c >= 48 and c <= 57
+
+# A character of a name: letters of every script, digits, "_" and ".".
+fn r3_word(c: Int) -> Bool:
+    return r3_letter(c) or r3_digit(c) or c == 95 or c == 46 or c >= 128
+
+fn r3_quote(t: Text) -> Text:
+    var s = text_replace_native(t, "\\", "\\\\")
+    set s = text_replace_native(s, "\"", "\\\"")
+    set s = text_replace_native(s, "\n", "\\n")
+    set s = text_replace_native(s, "\r", "\\r")
+    set s = text_replace_native(s, "\t", "\\t")
+    return "\"" + s + "\""
+
+fn r3_ref(key: Text) -> Text:
+    return "ref(" + r3_quote(key) + ")"
+
+# A cell, or an end of a range of whole columns or rows, at i: its kind (4, 5 or 0) and its end.
+fn r3_cell(bytes: Bytes, i: Int, n: Int) -> Word2:
+    var j = i
+    if j < n and bytes[j] == 36:
+        set j = j + 1
+    let from = j
+    while j < n and r3_letter(bytes[j]):
+        set j = j + 1
+    let letters = j - from
+    if letters > 3:
+        return Word2(0, "", i)
+    if letters > 0 and (j >= n or (bytes[j] != 36 and not r3_word(bytes[j]))):
+        return Word2(5, "", j)
+    if letters > 0 and j < n and bytes[j] == 36:
+        set j = j + 1
+    let start = j
+    while j < n and r3_digit(bytes[j]):
+        set j = j + 1
+    if j == start or j - start > 7 or bytes[start] == 48 or (j < n and r3_word(bytes[j])):
+        return Word2(0, "", i)
+    if letters == 0:
+        return Word2(5, "", j)
+    return Word2(4, "", j)
+
+fn r3_skip(bytes: Bytes, i: Int, n: Int) -> Int:
+    var j = i
+    while j < n and (bytes[j] == 32 or bytes[j] == 9 or bytes[j] == 10 or bytes[j] == 13):
+        set j = j + 1
+    return j
+
+# An error value written out at i, or "".
+fn r3_error(bytes: Bytes, i: Int) -> Text:
+    for name in ["#REF!", "#N/A", "#VALUE!", "#DIV/0!", "#NAME?", "#NUM!", "#NULL!", "#SPILL!", "#CALC!"]:
+        if i + len(name) <= len(bytes) and text_upper_native(fs_slice(bytes, i, i + len(name))) == name:
+            return name
+    return ""
+
+fn r3_plain_name(name: Text) -> Text:
+    var t = name
+    for mark in ["_xlfn.", "_xlws.", "_xlpm.", "_xludf."]:
+        if len(t) > len(mark) and text_lower_native(text_slice(t, 0, len(mark))) == mark:
+            set t = text_slice(t, len(mark), len(t))
+    return t
+
+fn r3_marks(c: Int, next: Int) -> List[Int]:
+    # The kind and the width of a sign.
+    match c:
+        40:
+            return [10, 1]
+        41:
+            return [11, 1]
+        58:
+            return [13, 1]
+        123:
+            return [14, 1]
+        125:
+            return [15, 1]
+        43:
+            return [20, 1]
+        45:
+            return [21, 1]
+        42:
+            return [22, 1]
+        47:
+            return [23, 1]
+        94:
+            return [24, 1]
+        37:
+            return [25, 1]
+        61:
+            return [26, 1]
+        38:
+            return [35, 1]
+        64:
+            return [36, 1]
+        60:
+            if next == 62:
+                return [27, 2]
+            if next == 61:
+                return [29, 2]
+            return [28, 1]
+        62:
+            if next == 61:
+                return [31, 2]
+            return [30, 1]
+        _:
+            return [0, 1]
+
+# What a word, a sheet's name, a "$" or a digit starts at i, when it is not a plain number.
+fn r3_named(bytes: Bytes, i: Int, after_colon: Bool) -> Word2:
+    let n = len(bytes)
+    var sheet = ""
+    var j = i
+    if bytes[i] == 39:
+        set j = i + 1
+        while j < n and (bytes[j] != 39 or (j + 1 < n and bytes[j + 1] == 39)):
+            if bytes[j] == 39:
+                set j = j + 1
+            set j = j + 1
+        if j + 1 >= n or bytes[j + 1] != 33:
+            return Word2(90, "a sheet's name in quotes is followed by ! and a cell", n)
+        set sheet = text_replace_native(fs_slice(bytes, i + 1, j), "''", "'")
+        set j = j + 1
+        if text_find(sheet, "[", 0) >= 0:
+            return Word2(90, "a cell of another file cannot be read", j)
+        if text_find(sheet, ":", 0) >= 0:
+            return Word2(90, "cells of several sheets at once cannot be read", j)
+    else:
+        while j < n and r3_word(bytes[j]):
+            set j = j + 1
+        if j > i and j < n and bytes[j] == 33:
+            set sheet = fs_slice(bytes, i, j)
+        else:
+            set j = i
+    if sheet != "":
+        # After the "!".
+        let at = j + 1
+        if at < n and bytes[at] == 35 and r3_error(bytes, at) != "":
+            return Word2(6, "#REF!", at + len(r3_error(bytes, at)))
+        if at < n:
+            let cell = r3_cell(bytes, at, n)
+            if cell.kind == 4 or (cell.kind == 5 and (after_colon or r3_colon(bytes, cell.end))):
+                return Word2(cell.kind, sheet + "!" + fs_slice(bytes, at, cell.end), cell.end)
+        return Word2(90, "a cell is expected after a sheet's name", at)
+    let cell = r3_cell(bytes, i, n)
+    if cell.kind == 4 and (cell.end >= n or bytes[cell.end] != 40) and (cell.end >= n or bytes[cell.end] != 91):
+        return Word2(4, fs_slice(bytes, i, cell.end), cell.end)
+    if cell.kind == 5 and (after_colon or r3_colon(bytes, cell.end)) and (cell.end >= n or bytes[cell.end] != 40):
+        return Word2(5, fs_slice(bytes, i, cell.end), cell.end)
+    if bytes[i] == 36:
+        return Word2(90, "a cell is expected after $", i + 1)
+    if r3_digit(bytes[i]):
+        return Word2(0, "", i)
+    set j = i
+    while j < n and (r3_word(bytes[j]) or (j == i and bytes[j] == 92)):
+        set j = j + 1
+    let name = fs_slice(bytes, i, j)
+    if j < n and bytes[j] == 91:
+        let end = r3_bracket(bytes, j)
+        if end < 0:
+            return Word2(90, "this [ is never closed", j)
+        return Word2(7, name + fs_slice(bytes, j, end), end)
+    return Word2(3, r3_plain_name(name), j)
+
+fn r3_colon(bytes: Bytes, i: Int) -> Bool:
+    let j = r3_skip(bytes, i, len(bytes))
+    return j < len(bytes) and bytes[j] == 58
+
+# The end of what the [ at i opens, or -1. A ' keeps the sign after it from counting.
+fn r3_bracket(bytes: Bytes, i: Int) -> Int:
+    var depth = 0
+    var j = i
+    while j < len(bytes):
+        if bytes[j] == 39:
+            set j = j + 1
+        else if bytes[j] == 91:
+            set depth = depth + 1
+        else if bytes[j] == 93:
+            set depth = depth - 1
+            if depth == 0:
+                return j + 1
+        set j = j + 1
+    return -1
+
+fn r3_push(t: Toks, kind: Int, start: Int, end: Int, text: Text) -> Toks:
+    return Toks(list_push(t.kinds, kind), list_push(t.starts, start), list_push(t.ends, end), list_push(t.texts, text))
+
+# The tokens. A mistake in one becomes a token itself, so that the first mistake in reading order is the
+# one that is told.
+fn r3_lex(bytes: Bytes, separator: Text) -> Toks:
+    var t = Toks([], [], [], [])
+    let n = len(bytes)
+    var point = 46
+    var comma = 44
+    var other = 59
+    if separator == ";":
+        set point = 44
+        set comma = 59
+        set other = 92
+    var braces = false
+    var i = r3_skip(bytes, 0, n)
+    while i < n:
+        let c = bytes[i]
+        var last = 0
+        if len(t.kinds) > 0:
+            set last = t.kinds[len(t.kinds) - 1]
+        if c == 34:
+            var k = i + 1
+            while k < n and (bytes[k] != 34 or (k + 1 < n and bytes[k + 1] == 34)):
+                if bytes[k] == 34:
+                    set k = k + 1
+                set k = k + 1
+            if k >= n:
+                set t = r3_push(t, 90, i, n, "a text is missing its closing quote")
+                set i = n
+            else:
+                set t = r3_push(t, 2, i, k + 1, text_replace_native(fs_slice(bytes, i + 1, k), "\"\"", "\""))
+                set i = k + 1
+        else if c == comma or c == other:
+            # Inside braces "," parts columns and ";" rows; with decimal commas "\" and ";".
+            var kind = 12
+            if braces and separator == ";":
+                if c == 59:
+                    set kind = 16
+            else if c == other:
+                set kind = 16
+            if kind == 16 and not braces:
+                set t = r3_push(t, 90, i, i + 1, "this sign does not separate anything here")
+            else:
+                set t = r3_push(t, kind, i, i + 1, "")
+            set i = i + 1
+        else if c == 35:
+            let name = r3_error(bytes, i)
+            if (last == 4) and t.ends[len(t.ends) - 1] == i:
+                set t = r3_push(t, 17, i, i + 1, "")
+                set i = i + 1
+            else if name != "":
+                set t = r3_push(t, 6, i, i + len(name), name)
+                set i = i + len(name)
+            else:
+                set t = r3_push(t, 90, i, i + 1, "this is not an error value")
+                set i = i + 1
+        else if c == 91:
+            let end = r3_bracket(bytes, i)
+            if end < 0:
+                set t = r3_push(t, 90, i, i + 1, "this [ is never closed")
+                set i = i + 1
+            else if end < n and (r3_word(bytes[end]) or bytes[end] == 33 or bytes[end] == 39):
+                set t = r3_push(t, 90, i, end, "a cell of another file cannot be read")
+                set i = end
+            else:
+                set t = r3_push(t, 7, i, end, fs_slice(bytes, i, end))
+                set i = end
+        else:
+            var word = Word2(0, "", i)
+            if r3_word(c) and c != 46 or c == 36 or c == 39 or c == 92:
+                set word = r3_named(bytes, i, last == 13)
+            if word.kind != 0:
+                set t = r3_push(t, word.kind, i, word.end, word.text)
+                set i = word.end
+            else if r3_digit(c) or c == point:
+                var j = i
+                while j < n and r3_digit(bytes[j]):
+                    set j = j + 1
+                var whole = fs_slice(bytes, i, j)
+                var tail = ""
+                if whole == "":
+                    set whole = "0"
+                if j < n and bytes[j] == point:
+                    let from = j + 1
+                    set j = from
+                    while j < n and r3_digit(bytes[j]):
+                        set j = j + 1
+                    if j > from:
+                        set tail = "." + fs_slice(bytes, from, j)
+                    else if from == i + 1:
+                        set j = i
+                if j > i and j < n and (bytes[j] == 101 or bytes[j] == 69):
+                    var k = j + 1
+                    if k < n and (bytes[k] == 43 or bytes[k] == 45):
+                        set k = k + 1
+                    let from = k
+                    while k < n and r3_digit(bytes[k]):
+                        set k = k + 1
+                    if k > from:
+                        set tail = tail + fs_slice(bytes, j, k)
+                        set j = k
+                if j == i:
+                    set t = r3_push(t, 90, i, i + 1, "this character is not part of a formula")
+                    set i = i + 1
+                else if j < n and r3_word(bytes[j]) and bytes[j] != 46:
+                    set t = r3_push(t, 90, i, j, "an operator is missing after this number")
+                    set i = j
+                else:
+                    let text = whole + tail
+                    match fs_number_const(text):
+                        Ok(v):
+                            set t = r3_push(t, 1, i, j, text)
+                        Err(e):
+                            set t = r3_push(t, 90, i, j, "this number is too large or too small")
+                    set i = j
+            else:
+                var next = 0
+                if i + 1 < n:
+                    set next = bytes[i + 1]
+                let mark = r3_marks(c, next)
+                if mark[0] == 0:
+                    set t = r3_push(t, 90, i, i + 1, "this character is not part of a formula")
+                else:
+                    set t = r3_push(t, mark[0], i, i + mark[1], "")
+                    if mark[0] == 14:
+                        set braces = true
+                    if mark[0] == 15:
+                        set braces = false
+                set i = i + mark[1]
+        set i = r3_skip(bytes, i, n)
+    return r3_push(t, 40, n, n, "")
+
+# ---- Reading --------------------------------------------------------------------------------------------
+
+fn r3_level(kind: Int) -> Int:
+    if kind >= 26 and kind <= 31:
+        return 1
+    match kind:
+        35:
+            return 2
+        20:
+            return 3
+        21:
+            return 3
+        22:
+            return 4
+        23:
+            return 4
+        24:
+            return 5
+        _:
+            return 0
+
+fn r3_sign(kind: Int) -> Text:
+    match kind:
+        20:
+            return " + "
+        21:
+            return " - "
+        22:
+            return " * "
+        23:
+            return " / "
+        26:
+            return " == "
+        27:
+            return " != "
+        28:
+            return " < "
+        29:
+            return " <= "
+        30:
+            return " > "
+        31:
+            return " >= "
+        _:
+            return " & "
+
+# Errors carry byte offsets until r3_place turns them into offsets of characters.
+fn r3_fail(t: Toks, a: Int, b: Int, code: Text, message: Text) -> FormulaError:
+    return FormulaError(code, message, t.starts[a], t.ends[b])
+
+fn r3_unexpected(t: Toks, i: Int, message: Text) -> FormulaError:
+    if t.kinds[i] == 90:
+        return r3_fail(t, i, i, "E_FORMULA_SYNTAX", t.texts[i])
+    if t.kinds[i] == 40:
+        return r3_fail(t, i, i, "E_FORMULA_SYNTAX", "the formula ends here, and something is missing")
+    return r3_fail(t, i, i, "E_FORMULA_SYNTAX", message)
+
+# An expression whose operators all bind at least as tightly as `level`.
+fn r3_expr(t: Toks, i: Int, level: Int, names: List[Text], deep: Int) -> Result[Read2, FormulaError]:
+    if deep > 64:
+        return Err(r3_fail(t, i, i, "E_FORMULA_LIMIT", "the formula is nested too deeply"))
+    var left = r3_postfix(t, i, names, deep)?
+    while r3_level(t.kinds[left.next]) >= level:
+        let op = t.kinds[left.next]
+        let own = r3_level(op)
+        let right = r3_expr(t, left.next + 1, own + 1, names, deep)?
+        if op == 24:
+            set left = Read2("hat_(" + left.text + ", " + right.text + ")", right.next)
+        else:
+            set left = Read2(left.text + r3_sign(op) + right.text, right.next)
+    return Ok(left)
+
+fn r3_postfix(t: Toks, i0: Int, names: List[Text], deep: Int) -> Result[Read2, FormulaError]:
+    var i = i0
+    var signs = ""
+    while t.kinds[i] == 20 or t.kinds[i] == 21 or t.kinds[i] == 36:
+        if t.kinds[i] == 21:
+            set signs = signs + "-"
+        set i = i + 1
+    let atom = r3_atom(t, i, names, deep)?
+    var out = Read2(signs + atom.text, atom.next)
+    while t.kinds[out.next] == 25:
+        set out = Read2("percent_(" + out.text + ")", out.next + 1)
+    return Ok(out)
+
+fn r3_sheet_of(key: Text) -> Text:
+    let at = r3_mark(key)
+    if at < 0:
+        return ""
+    return text_slice(key, 0, at)
+
+# Where the "!" between a sheet and a cell stands: the last one; -1 without a sheet.
+fn r3_mark(key: Text) -> Int:
+    var at = -1
+    var next = text_find(key, "!", 0)
+    while next >= 0:
+        set at = next
+        set next = text_find(key, "!", next + 1)
+    return at
+
+fn r3_atom(t: Toks, i: Int, names: List[Text], deep: Int) -> Result[Read2, FormulaError]:
+    let kind = t.kinds[i]
+    let text = t.texts[i]
+    if kind == 1:
+        return Ok(Read2(text, i + 1))
+    if kind == 2:
+        return Ok(Read2(r3_quote(text), i + 1))
+    if kind == 4 or kind == 5:
+        if t.kinds[i + 1] == 13:
+            let e = i + 2
+            if t.kinds[e] == 6:
+                return Ok(Read2("error_(\"#REF!\")", e + 1))
+            if t.kinds[e] != 4 and t.kinds[e] != 5:
+                return Err(r3_unexpected(t, e, "a range ends with a cell, such as B9"))
+            let own = r3_sheet_of(text)
+            let last = r3_sheet_of(t.texts[e])
+            var end = t.texts[e]
+            if last == "":
+                if own != "":
+                    set end = own + "!" + end
+            else if text_lower_native(last) != text_lower_native(own):
+                return Err(r3_fail(t, i, e, "E_FORMULA_SHEET_REF", "cells of several sheets at once cannot be read"))
+            if t.kinds[e + 1] == 13:
+                return Err(r3_fail(t, e + 1, e + 1, "E_FORMULA_SYNTAX", "a range has two ends"))
+            return Ok(Read2("range(" + r3_ref(text) + ", " + r3_ref(end) + ")", e + 1))
+        if kind == 5:
+            return Err(r3_fail(t, i, i, "E_FORMULA_SYNTAX", "a whole column or row is written A:A or 5:5"))
+        if t.kinds[i + 1] == 17:
+            return Ok(Read2("spill_(" + r3_ref(text) + ")", i + 2))
+        return Ok(Read2(r3_ref(text), i + 1))
+    if kind == 6:
+        var next = i + 1
+        if t.kinds[next] == 13 and (t.kinds[next + 1] == 4 or t.kinds[next + 1] == 5 or t.kinds[next + 1] == 6):
+            set next = next + 2
+        return Ok(Read2("error_(" + r3_quote(text) + ")", next))
+    if kind == 7:
+        return Ok(Read2(r3_ref(text), i + 1))
+    if kind == 10:
+        let inner = r3_expr(t, i + 1, 1, names, deep + 1)?
+        if t.kinds[inner.next] == 40:
+            return Err(r3_fail(t, i, i, "E_FORMULA_SYNTAX", "this ( is never closed"))
+        if t.kinds[inner.next] != 11:
+            return Err(r3_unexpected(t, inner.next, "an operator or ) is expected here"))
+        return Ok(Read2("(" + inner.text + ")", inner.next + 1))
+    if kind == 14:
+        return r3_block(t, i)
+    if kind == 3:
+        if t.kinds[i + 1] == 10:
+            return r3_call(t, i, names, deep + 1)
+        let low = text_lower_native(text)
+        if low == "true" or low == "false":
+            return Ok(Read2(low, i + 1))
+        for name in names:
+            if text_lower_native(name) == low:
+                return Ok(Read2(text, i + 1))
+        if t.kinds[i + 1] == 13:
+            return Err(r3_fail(t, i, i + 1, "E_FORMULA_SYNTAX", "a range is written with two cells, such as A1:B9"))
+        return Ok(Read2(r3_ref("@" + text), i + 1))
+    return Err(r3_unexpected(t, i, "a value, a cell or a function is expected here"))
+
+# A block of values, {1,2;3,4}: array_(columns, value, ..).
+fn r3_block(t: Toks, open: Int) -> Result[Read2, FormulaError]:
+    var parts: List[Text] = []
+    var wide = 0
+    var row = 0
+    var i = open + 1
+    while true:
+        var sign = ""
+        while t.kinds[i] == 20 or t.kinds[i] == 21:
+            if t.kinds[i] == 21:
+                set sign = sign + "-"
+            set i = i + 1
+        let kind = t.kinds[i]
+        var text = t.texts[i]
+        let low = text_lower_native(text)
+        if kind == 2:
+            set text = r3_quote(text)
+        else if kind == 6:
+            set text = "error_(" + r3_quote(text) + ")"
+        else if kind == 3 and (low == "true" or low == "false"):
+            set text = low
+        else if kind != 1:
+            return Err(r3_unexpected(t, i, "only numbers, texts, TRUE and FALSE stand between { and }"))
+        set parts = list_push(parts, sign + text)
+        set row = row + 1
+        set i = i + 1
+        let after = t.kinds[i]
+        if after == 16 or after == 15:
+            if wide == 0:
+                set wide = row
+            if row != wide:
+                return Err(r3_fail(t, open, i, "E_FORMULA_SYNTAX", "every row between { and } has as many values as the first"))
+            set row = 0
+        else if after != 12:
+            return Err(r3_unexpected(t, i, "a separator or } is expected here"))
+        set i = i + 1
+        if after == 15:
+            break
+    return Ok(Read2("array_(" + int_to_text(wide) + ", " + text_join_native(parts, ", ") + ")", i))
+
+fn r3_call(t: Toks, i: Int, names0: List[Text], deep: Int) -> Result[Read2, FormulaError]:
+    let typed = t.texts[i]
+    let name = text_replace_native(text_lower_native(typed), ".", "_")
+    var known = f2_lookup(name)
+    if text_slice(name, len(name) - 1, len(name)) == "_" or text_find(typed, "_", 0) >= 0:
+        set known = None
+    match known:
+        None:
+            return Err(r3_fail(t, i, i, "E_FORMULA_FUNCTION", f"there is no function named {text_upper_native(typed)}"))
+        Some(info):
+            var names = names0
+            var parts: List[Text] = []
+            var at = i + 2
+            if t.kinds[at] == 11:
+                set at = at + 1
+            else:
+                while true:
+                    let kind = t.kinds[at]
+                    if kind == 12 or kind == 11:
+                        set parts = list_push(parts, "")
+                    else if info.id == 790 and len(parts) % 2 == 0 and kind == 3 and t.kinds[at + 1] == 12:
+                        for b in bytes_to_ints(bytes_from_text(t.texts[at])):
+                            if b >= 128 or b == 46 or b == 92:
+                                return Err(r3_fail(t, at, at, "E_FORMULA_SYNTAX", "a name inside LET has letters from a to z, digits and _ only"))
+                        set parts = list_push(parts, t.texts[at])
+                        set at = at + 1
+                    else:
+                        let one = r3_expr(t, at, 1, names, deep)?
+                        set parts = list_push(parts, one.text)
+                        set at = one.next
+                        if info.id == 790 and len(parts) % 2 == 0:
+                            set names = list_push(names, parts[len(parts) - 2])
+                    if t.kinds[at] == 11:
+                        set at = at + 1
+                        break
+                    if t.kinds[at] == 40:
+                        return Err(r3_fail(t, i + 1, i + 1, "E_FORMULA_SYNTAX", "this ( is never closed"))
+                    if t.kinds[at] != 12:
+                        return Err(r3_unexpected(t, at, "an operator, a separator or ) is expected here"))
+                    set at = at + 1
+            let wrong = f2_arity(text_upper_native(typed), info, len(parts))
+            if wrong != "":
+                return Err(r3_fail(t, i, at - 1, "E_FORMULA_ARITY", wrong))
+            if info.id == 790 and len(parts) % 2 == 0:
+                return Err(r3_fail(t, i, at - 1, "E_FORMULA_ARITY", "LET ends with the value to give back"))
+            return Ok(Read2(name + "(" + text_join_native(parts, ", ") + ")", at))
+
+# The keys of a source's references, each once, first use first.
+fn r3_keys(source: Text) -> List[Text]:
+    let bytes = bytes_from_text(source)
+    var out: List[Text] = []
+    match fs_lex_in(bytes, len(source) == len(bytes), 2):
+        Ok(lx):
+            var seen: Map[Text, Bool] = {}
+            var i = 0
+            while i + 2 < len(lx.kinds):
+                if lx.kinds[i] == 3 and lx.texts[i] == "ref" and lx.kinds[i + 1] == 10 and lx.kinds[i + 2] == 2:
+                    if not map_has(seen, lx.texts[i + 2]):
+                        set seen = map_set(seen, lx.texts[i + 2], true)
+                        set out = list_push(out, lx.texts[i + 2])
+                set i = i + 1
+        Err(e):
+            pass
+    return out
+
+# The source and the references of a typed formula.
+pub fn f2_from_sheet(text: Text, separator: Text) -> Result[List[List[Text]], FormulaError]:
+    let bytes = bytes_from_text(text)
+    let offs = r3_offsets(bytes)
+    let n = len(bytes)
+    if n > 8192:
+        var k = 8192
+        while k > 0 and bytes[k] >= 128 and bytes[k] < 192:
+            set k = k - 1
+        return Err(FormulaError("E_FORMULA_LIMIT", "the formula is longer than 8192 bytes", offs[k], offs[n]))
+    let t = r3_lex(bytes, separator)
+    if t.kinds[0] != 26:
+        return Err(FormulaError("E_FORMULA_SYNTAX", "a formula starts with =", offs[t.starts[0]], offs[t.ends[0]]))
+    match r3_expr(t, 1, 1, [], 0):
+        Err(e):
+            return Err(FormulaError(e.code, e.message, offs[e.start], offs[e.end]))
+        Ok(read):
+            if t.kinds[read.next] != 40:
+                let e = r3_unexpected(t, read.next, "an operator is expected here")
+                return Err(FormulaError(e.code, e.message, offs[e.start], offs[e.end]))
+            match f2_compile(read.text):
+                Err(e):
+                    return Err(FormulaError(e.code, e.message, 0, offs[n]))
+                Ok(f):
+                    return Ok([[f.canonical], r3_keys(f.canonical)])
+
+# ---- Replacing references ---------------------------------------------------------------------------------
+
+# A source with keys renamed, and with whole references put in as other source: a ref("k") that is no end
+# of a range becomes texts[k], which has to be a value by itself, such as range(ref("a"), ref("b")).
+pub fn f2_replace(source: Text, keys: Map[Text, Text], texts: Map[Text, Text]) -> Result[Text, FormulaError]:
+    let checked = f2_compile(source)?
+    let bytes = bytes_from_text(source)
+    let lx = fs_lex_in(bytes, len(source) == len(bytes), 2)?
+    var pieces: List[Text] = []
+    var at = 0
+    var i = 0
+    while i + 3 < len(lx.kinds):
+        if lx.kinds[i] == 3 and lx.texts[i] == "ref" and lx.kinds[i + 1] == 10 and lx.kinds[i + 2] == 2 and lx.kinds[i + 3] == 11:
+            let key = lx.texts[i + 2]
+            let end = (i >= 2 and lx.kinds[i - 1] == 10 and lx.texts[i - 2] == "range") or (i >= 7 and lx.kinds[i - 1] == 12 and lx.texts[i - 5] == "ref" and lx.texts[i - 7] == "range")
+            if not end and map_has(texts, key):
+                set pieces = list_push(pieces, fs_slice(bytes, at, lx.starts[i]) + texts[key])
+                set at = lx.ends[i + 3]
+            else if map_has(keys, key):
+                set pieces = list_push(pieces, fs_slice(bytes, at, lx.starts[i + 2]) + r3_quote(keys[key]))
+                set at = lx.ends[i + 2]
+        set i = i + 1
+    let out = text_join_native(list_push(pieces, fs_slice(bytes, at, len(bytes))), "")
+    let again = f2_compile(out)?
+    return Ok(out)
+
+# ---- Writing ------------------------------------------------------------------------------------------------
+
+record Written:
+    text: Text
+    level: Int
+    next: Int
+
+record Writer:
+    lx: FLex
+    names: Map[Text, Text]
+    separator: Text
+
+fn w3_fit(w: Written, need: Int) -> Text:
+    if w.level < need:
+        return "(" + w.text + ")"
+    return w.text
+
+# Whether a sheet's name needs quotes: anything but letters a to z, digits, "_" and ".", a digit first, or
+# a name that reads as a cell, a truth value or R1C1.
+fn w3_plain(sheet: Text) -> Bool:
+    let bytes = bytes_from_text(sheet)
+    if len(bytes) == 0 or r3_digit(bytes[0]) or bytes[0] == 46:
+        return false
+    for b in bytes_to_ints(bytes):
+        if b >= 128 or not r3_word(b):
+            return false
+    let cell = r3_cell(bytes, 0, len(bytes))
+    if cell.kind == 4 and cell.end == len(bytes):
+        return false
+    let low = text_lower_native(sheet)
+    if low == "true" or low == "false" or low == "r" or low == "c" or low == "rc":
+        return false
+    return true
+
+fn w3_sheet(sheet: Text) -> Text:
+    if w3_plain(sheet):
+        return sheet + "!"
+    return "'" + text_replace_native(sheet, "'", "''") + "'!"
+
+fn w3_shown(w: Writer, key: Text) -> Text:
+    match map_get(w.names, key):
+        Some(t):
+            return t
+        None:
+            return key
+
+fn w3_key(shown: Text) -> Text:
+    if text_slice(shown, 0, 1) == "@":
+        return text_slice(shown, 1, len(shown))
+    if shown == "#REF!" or text_find(shown, "[", 0) >= 0:
+        return shown
+    let at = r3_mark(shown)
+    if at < 0:
+        return shown
+    return w3_sheet(text_slice(shown, 0, at)) + text_slice(shown, at + 1, len(shown))
+
+fn w3_expr(w: Writer, i: Int, level: Int) -> Written:
+    # The operators of the source: compare 1, & 2, + - 3, * / 4.
+    var left = w3_prefix(w, i)
+    while true:
+        let op = w.lx.kinds[left.next]
+        var own = 0
+        if op >= 26 and op <= 31:
+            set own = 1
+        else if op == 35:
+            set own = 2
+        else if op == 20 or op == 21:
+            set own = 3
+        else if op == 22 or op == 23:
+            set own = 4
+        if own == 0 or own < level:
+            return left
+        let right = w3_expr(w, left.next + 1, own + 1)
+        set left = Written(w3_fit(left, own) + w3_sign(op) + w3_fit(right, own + 1), own, right.next)
+    return left
+
+fn w3_sign(op: Int) -> Text:
+    match op:
+        26:
+            return "="
+        27:
+            return "<>"
+        28:
+            return "<"
+        29:
+            return "<="
+        30:
+            return ">"
+        31:
+            return ">="
+        35:
+            return "&"
+        20:
+            return "+"
+        21:
+            return "-"
+        22:
+            return "*"
+        _:
+            return "/"
+
+fn w3_prefix(w: Writer, i: Int) -> Written:
+    if w.lx.kinds[i] != 21:
+        return w3_atom(w, i)
+    let inner = w3_prefix(w, i + 1)
+    return Written("-" + w3_fit(inner, 7), 7, inner.next)
+
+fn w3_number(w: Writer, text: Text) -> Text:
+    let t = text_replace_native(text, "_", "")
+    if w.separator == ";":
+        return text_replace_native(t, ".", ",")
+    return t
+
+fn w3_text(t: Text) -> Text:
+    return "\"" + text_replace_native(t, "\"", "\"\"") + "\""
+
+fn w3_atom(w: Writer, i: Int) -> Written:
+    let lx = w.lx
+    let kind = lx.kinds[i]
+    let text = lx.texts[i]
+    if kind == 1:
+        return Written(w3_number(w, text), 8, i + 1)
+    if kind == 2:
+        return Written(w3_text(text), 8, i + 1)
+    if kind == 10:
+        let inner = w3_expr(w, i + 1, 1)
+        return Written("(" + inner.text + ")", 8, inner.next + 1)
+    if lx.kinds[i + 1] != 10:
+        if text == "true" or text == "false":
+            return Written(text_upper_native(text), 8, i + 1)
+        return Written(text, 8, i + 1)
+    if text == "ref":
+        return Written(w3_key(w3_shown(w, lx.texts[i + 2])), 8, i + 4)
+    if text == "range":
+        let first = w3_shown(w, lx.texts[i + 4])
+        var last = w3_shown(w, lx.texts[i + 9])
+        if first == "#REF!" or last == "#REF!":
+            return Written("#REF!", 8, i + 12)
+        let at = r3_mark(last)
+        if at >= 0 and r3_mark(first) == at and text_slice(first, 0, at) == text_slice(last, 0, at):
+            set last = text_slice(last, at + 1, len(last))
+        return Written(w3_key(first) + ":" + w3_key(last), 8, i + 12)
+    var args: List[Written] = []
+    var at = i + 2
+    if lx.kinds[at] == 11:
+        set at = at + 1
+    else:
+        while true:
+            if lx.kinds[at] == 12 or lx.kinds[at] == 11:
+                set args = list_push(args, Written("", 8, at))
+            else:
+                let one = w3_expr(w, at, 1)
+                set args = list_push(args, one)
+                set at = one.next
+            set at = at + 1
+            if lx.kinds[at - 1] == 11:
+                break
+    match text:
+        "hat_":
+            return Written(w3_fit(args[0], 5) + "^" + w3_fit(args[1], 6), 5, at)
+        "percent_":
+            return Written(w3_fit(args[0], 6) + "%", 6, at)
+        "spill_":
+            return Written(args[0].text + "#", 8, at)
+        "error_":
+            return Written(lx.texts[i + 2], 8, at)
+        "array_":
+            var wide = 1
+            match text_parse_integer(args[0].text):
+                Ok(n):
+                    set wide = n
+                Err(e):
+                    pass
+            var col = ","
+            if w.separator == ";":
+                set col = "\\"
+            var out = "{"
+            var k = 1
+            while k < len(args):
+                if k > 1:
+                    if (k - 1) % wide == 0:
+                        set out = out + ";"
+                    else:
+                        set out = out + col
+                set out = out + args[k].text
+                set k = k + 1
+            return Written(out + "}", 8, at)
+        _:
+            var parts: List[Text] = []
+            for a in args:
+                set parts = list_push(parts, a.text)
+            let name = text_replace_native(text_upper_native(text), "_", ".")
+            return Written(name + "(" + text_join_native(parts, w.separator) + ")", 8, at)
+
+pub fn f2_to_sheet(source: Text, names: Map[Text, Text], separator: Text) -> Result[Text, FormulaError]:
+    let checked = f2_compile(source)?
+    let bytes = bytes_from_text(source)
+    let lx = fs_lex_in(bytes, len(source) == len(bytes), 2)?
+    return Ok("=" + w3_expr(Writer(lx, names, separator), 0, 1).text)

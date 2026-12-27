@@ -1,0 +1,869 @@
+import "std:decimal"
+import "std:types"
+import "std:unicode"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula_fn_info"
+
+# std:formula2_base: what the function modules of std:formula version 2 share: conversions between the
+# kinds of values as spreadsheets make them, arithmetic that carries its errors, sequences of numbers
+# taken from ranges, and conditions such as ">=5" and "a*". The rules are in formula.gu's header.
+
+# What a function gives: a value, or several (value.kind "block", with their rows).
+pub record FOut:
+    value: FValue
+    rows: List[List[FValue]]
+
+pub fn f2_one(v: FValue) -> FOut:
+    return FOut(v, [])
+
+pub fn f2_many(rows: List[List[FValue]]) -> FOut:
+    if len(rows) == 0 or len(rows[0]) == 0:
+        return FOut(fv_error("R_FORMULA_CALC"), [])
+    if len(rows) == 1 and len(rows[0]) == 1:
+        return FOut(rows[0][0], [])
+    return FOut(FValue("block", Decimal(-1, 0), "", false), rows)
+
+pub fn f2_bad() -> FValue:
+    return fv_error("R_FORMULA_TYPE")
+
+pub fn f2_num_error() -> FValue:
+    return fv_error("R_FORMULA_NUM")
+
+pub fn f2_na() -> FValue:
+    return fv_error("R_FORMULA_NA")
+
+# The days from 1899-12-30, where spreadsheets count from, to 1970-01-01.
+pub fn f2_epoch() -> Int:
+    return 25569
+
+# ---- Arithmetic that carries its errors ---------------------------------------------------------------
+
+# A failed step gives a Decimal with an exponent no real one has, which every further step passes on:
+# 99999 a number out of range, 99998 a division by zero.
+pub fn q_bad() -> Decimal:
+    return Decimal(0, 99999)
+
+pub fn q_failed(a: Decimal) -> Bool:
+    return a.exponent >= 99998
+
+fn q_of(r: Result[Decimal, StdError]) -> Decimal:
+    match r:
+        Ok(d):
+            return d
+        Err(e):
+            if e.code == "R_DIV_ZERO":
+                return Decimal(0, 99998)
+            return Decimal(0, 99999)
+
+pub fn q_int(n: Int) -> Decimal:
+    return Decimal(n, 0)
+
+pub fn q_add(a: Decimal, b: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    if b.exponent >= 99998:
+        return b
+    return q_of(decimal_add(a, b))
+
+pub fn q_sub(a: Decimal, b: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    if b.exponent >= 99998:
+        return b
+    return q_of(decimal_sub(a, b))
+
+pub fn q_mul(a: Decimal, b: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    if b.exponent >= 99998:
+        return b
+    return q_of(decimal_mul(a, b))
+
+pub fn q_div(a: Decimal, b: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    if b.exponent >= 99998:
+        return b
+    return q_of(decimal_div(a, b))
+
+pub fn q_neg(a: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    return decimal_neg(a)
+
+pub fn q_abs(a: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    return decimal_abs(a)
+
+pub fn q_exp(a: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    if decimal_compare(a, Decimal(-14000, 0)) < 0:
+        return Decimal(0, 0)
+    return q_of(decimal_exp(a))
+
+pub fn q_ln(a: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    return q_of(decimal_ln(a))
+
+pub fn q_sqrt(a: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    return q_of(decimal_sqrt(a))
+
+pub fn q_pow(a: Decimal, b: Decimal) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    if b.exponent >= 99998:
+        return b
+    return q_of(decimal_pow(a, b))
+
+pub fn q_round(a: Decimal, places: Int, mode: Text) -> Decimal:
+    if a.exponent >= 99998:
+        return a
+    return q_of(decimal_round(a, places, mode))
+
+# How a compares with b: -1, 0 or 1; a failed one is above everything.
+pub fn q_cmp(a: Decimal, b: Decimal) -> Int:
+    if a.exponent >= 99998:
+        return 1
+    if b.exponent >= 99998:
+        return -1
+    return decimal_compare(a, b)
+
+pub fn q_floor(a: Decimal) -> Int:
+    if a.exponent >= 99998:
+        return 0
+    return fu_floor_int(a)
+
+pub fn q_whole(a: Decimal) -> Bool:
+    return a.exponent < 99998 and decimal_is_integer(a)
+
+# The value of a finished calculation.
+pub fn q_out(a: Decimal) -> FValue:
+    if a.exponent == 99998:
+        return fv_error("R_DIV_ZERO")
+    if a.exponent == 99999:
+        return fv_error("R_FORMULA_NUM")
+    return fv_number(q_snap(a))
+
+# A result that misses a short number only in its last digits is that number: 10 / 3 * 3 is 10. The
+# last four of the 34 digits are looked at, and the short number has at most 24.
+pub fn q_snap(a: Decimal) -> Decimal:
+    let c = a.coefficient
+    if c < 1000000000000000000000000000000000 and c > -1000000000000000000000000000000000:
+        return a
+    var r = (c + 5000) // 10000
+    var e = a.exponent + 4
+    if r % 1000000 != 0:
+        return a
+    while r % 10 == 0:
+        set r = r // 10
+        set e = e + 1
+    return Decimal(r, e)
+
+# The position of the first digit of a number that is not 0: 0 for 1 to 9.99, 1 for 10 to 99.
+pub fn q_size(a: Decimal) -> Int:
+    var c = a.coefficient
+    if c < 0:
+        set c = -c
+    return len(int_to_text(c)) - 1 + a.exponent
+
+# A number rounded to so many digits, half away from zero.
+pub fn q_digits(a: Decimal, digits: Int) -> Decimal:
+    if a.exponent >= 99998 or a.coefficient == 0:
+        return a
+    return q_round(a, digits - 1 - q_size(a), "half_up")
+
+# The value of a series or an iteration, whose last digits are not all right: 28 digits.
+pub fn q_out_near(a: Decimal) -> FValue:
+    return q_out(q_digits(a, 28))
+
+# ---- Conversions --------------------------------------------------------------------------------------
+
+fn f2_two(n: Int) -> Text:
+    if n < 10:
+        return f"0{n}"
+    return f"{n}"
+
+fn f2_clock(seconds: Int, pad: Bool) -> Text:
+    var hours = f"{seconds // 3600}"
+    if pad and seconds // 3600 < 10:
+        set hours = "0" + hours
+    let out = hours + ":" + f2_two(seconds // 60 % 60)
+    if seconds % 60 != 0:
+        return out + ":" + f2_two(seconds % 60)
+    return out
+
+# The whole seconds in a number of days, to the nearest.
+pub fn f2_seconds(days: Decimal) -> Int:
+    return fu_to_int(q_round(q_mul(days, q_int(86400)), 0, "half_up"))
+
+# A number as "&" and the text functions write it: at most 15 digits, no needless zeros.
+pub fn f2_number_text(d: Decimal) -> Text:
+    let x = fv_norm(q_digits(d, 15))
+    if x.coefficient == 0:
+        return "0"
+    let size = q_size(x)
+    if size > 20 or size < -9:
+        let shown = decimal_to_text(Decimal(x.coefficient, x.exponent - size))
+        if size < 0:
+            return shown + "E-" + f2_two(-size)
+        return shown + f"E+{f2_two(size)}"
+    return f2_plain(x)
+
+# A Decimal without an exponent.
+pub fn f2_plain(d: Decimal) -> Text:
+    var c = d.coefficient
+    var sign = ""
+    if c < 0:
+        set c = -c
+        set sign = "-"
+    var digits = int_to_text(c)
+    if d.exponent >= 0:
+        return sign + digits + f2_repeat("0", d.exponent)
+    let places = -d.exponent
+    if len(digits) <= places:
+        set digits = f2_repeat("0", places + 1 - len(digits)) + digits
+    let cut = len(digits) - places
+    return sign + text_slice(digits, 0, cut) + "." + text_slice(digits, cut, len(digits))
+
+pub fn f2_repeat(piece: Text, times: Int) -> Text:
+    var parts: List[Text] = []
+    var i = 0
+    while i < times:
+        set parts = list_push(parts, piece)
+        set i = i + 1
+    return text_join_native(parts, "")
+
+pub fn f2_date_text(days: Decimal) -> Text:
+    var day = fu_floor_int(days)
+    var seconds = f2_seconds(q_sub(days, q_int(day)))
+    if seconds >= 86400:
+        set day = day + 1
+        set seconds = 0
+    let ymd = fu_civil_from_days(day)
+    let year = f2_repeat("0", 4 - len(int_to_text(ymd[0]))) + int_to_text(ymd[0])
+    let out = year + "-" + f2_two(ymd[1]) + "-" + f2_two(ymd[2])
+    if seconds == 0:
+        return out
+    return out + " " + f2_clock(seconds, true)
+
+pub fn f2_time_text(days: Decimal) -> Text:
+    let seconds = f2_seconds(days)
+    if seconds < 0:
+        return "-" + f2_clock(-seconds, false)
+    return f2_clock(seconds, false)
+
+# A value as text, as "&" joins it.
+pub fn f2_text(v: FValue) -> Text:
+    match v.kind:
+        "text":
+            return v.text
+        "number":
+            return f2_number_text(v.number)
+        "money":
+            return f2_number_text(v.number)
+        "bool":
+            if v.flag:
+                return "TRUE"
+            return "FALSE"
+        "date":
+            return f2_date_text(v.number)
+        "time":
+            return f2_time_text(v.number)
+        "error":
+            return formula_error_name(v.text)
+        _:
+            return ""
+
+# What a text says: a number, a date or a time, with AM and PM too; an error when it says none of them.
+pub fn f2_read(text: Text) -> FValue:
+    let v = fi_read(text)
+    if v.kind != "error":
+        return v
+    let low = text_lower_native(fu_strip(text))
+    let n = len(low)
+    if n < 3:
+        return v
+    let tail = text_slice(low, n - 2, n)
+    if tail != "am" and tail != "pm":
+        return v
+    var head = fu_strip(text_slice(low, 0, n - 2))
+    if text_find(head, ":", 0) < 0:
+        set head = head + ":00"
+    let t = fi_read(head)
+    if t.kind != "time" and t.kind != "date":
+        return v
+    var day = q_int(0)
+    if t.kind == "date":
+        set day = q_int(fu_floor_int(t.number))
+    var clock = q_sub(t.number, day)
+    if q_cmp(clock, q_div(q_int(13), q_int(24))) >= 0:
+        return v
+    if q_cmp(clock, Decimal(5, -1)) >= 0:
+        set clock = q_sub(clock, Decimal(5, -1))
+    if tail == "pm":
+        set clock = q_add(clock, Decimal(5, -1))
+    return FValue(t.kind, fv_norm(q_add(day, clock)), "", false)
+
+pub fn fu_strip(text: Text) -> Text:
+    var a = 0
+    var b = len(text)
+    while a < b and text_slice(text, a, a + 1) == " ":
+        set a = a + 1
+    while b > a and text_slice(text, b - 1, b) == " ":
+        set b = b - 1
+    return text_slice(text, a, b)
+
+# A value as a plain number: a day counts from the end of 1899, TRUE is 1, an amount loses its
+# currency, a text is what it says.
+pub fn f2_number(v: FValue) -> FValue:
+    match v.kind:
+        "number":
+            return v
+        "error":
+            return v
+        "money":
+            return fv_number(v.number)
+        "time":
+            return fv_number(v.number)
+        "date":
+            return q_out(q_add(v.number, q_int(25569)))
+        "bool":
+            if v.flag:
+                return FValue("number", Decimal(1, 0), "", false)
+            return FValue("number", Decimal(0, 0), "", false)
+        "text":
+            return f2_number(f2_read(v.text))
+        "block":
+            return f2_bad()
+        "place":
+            return f2_bad()
+        _:
+            return FValue("number", Decimal(0, 0), "", false)
+
+pub fn f2_bool(v: FValue) -> FValue:
+    match v.kind:
+        "bool":
+            return v
+        "error":
+            return v
+        "text":
+            let t = text_upper_native(v.text)
+            if t == "TRUE":
+                return fv_bool(true)
+            if t == "FALSE":
+                return fv_bool(false)
+            return f2_bad()
+        "block":
+            return f2_bad()
+        "place":
+            return f2_bad()
+        "empty":
+            return fv_bool(false)
+        "missing":
+            return fv_bool(false)
+        _:
+            return fv_bool(v.number.coefficient != 0)
+
+# A value as a number of days since 1970-01-01.
+pub fn f2_day(v: FValue) -> FValue:
+    if v.kind == "date":
+        return fv_number(v.number)
+    let n = f2_number(v)
+    if n.kind == "error":
+        return n
+    return q_out(q_sub(n.number, q_int(25569)))
+
+# The value of a parameter with a code of formula2_registry.gu below 10. A left-out one stays "missing".
+pub fn f2_convert(v: FValue, code: Int) -> FValue:
+    let k = v.kind
+    if k == "error" or k == "missing" or code == 5:
+        return v
+    if code == 1:
+        if k == "number":
+            return v
+        return f2_number(v)
+    if code == 2:
+        if k == "number" or k == "money":
+            return v
+        return f2_number(v)
+    if code == 3:
+        if k == "text":
+            return v
+        if k == "place" or k == "block":
+            return f2_bad()
+        return fv_text(f2_text(v))
+    if code == 4:
+        return f2_bool(v)
+    if code == 6:
+        return f2_day(v)
+    return v
+
+# ---- Arguments ----------------------------------------------------------------------------------------
+
+pub fn a2_has(args: List[FValue], i: Int) -> Bool:
+    return i < len(args) and args[i].kind != "missing"
+
+pub fn a2_num(args: List[FValue], i: Int, otherwise: Decimal) -> Decimal:
+    if a2_has(args, i):
+        return args[i].number
+    return otherwise
+
+pub fn a2_int(args: List[FValue], i: Int, otherwise: Int) -> Int:
+    if a2_has(args, i):
+        return fu_floor_int(args[i].number)
+    return otherwise
+
+pub fn a2_flag(args: List[FValue], i: Int, otherwise: Bool) -> Bool:
+    if a2_has(args, i):
+        return args[i].flag
+    return otherwise
+
+pub fn a2_text(args: List[FValue], i: Int, otherwise: Text) -> Text:
+    if a2_has(args, i):
+        return args[i].text
+    return otherwise
+
+# The rows of an argument: a range's cells, or the one value.
+pub fn a2_rows(args: List[FValue], blocks: List[List[List[FValue]]], i: Int) -> List[List[FValue]]:
+    let v = args[i]
+    if v.kind == "block":
+        let at = v.number.coefficient
+        if at >= 0 and at < len(blocks):
+            return blocks[at]
+        return [[fv_error("R_FORMULA_REF")]]
+    if v.kind == "missing":
+        return [[fv_empty()]]
+    return [[v]]
+
+# Every cell of an argument, row by row.
+pub fn a2_cells(args: List[FValue], blocks: List[List[List[FValue]]], i: Int) -> List[FValue]:
+    let rows = a2_rows(args, blocks, i)
+    if len(rows) == 1:
+        return rows[0]
+    var out: List[FValue] = []
+    for row in rows:
+        for x in row:
+            set out = list_push(out, x)
+    return out
+
+pub fn f2_first_error(cells: List[FValue]) -> FValue:
+    for x in cells:
+        if x.kind == "error":
+            return x
+    return fv_empty()
+
+# ---- Sequences of numbers -----------------------------------------------------------------------------
+
+# The numbers among some values. unit is what they all are: "number", "money" (code is the currency),
+# "date" or "time"; the numbers of dates are days since the end of 1899. err is an error value when
+# there was one.
+pub record Seq2:
+    items: List[Decimal]
+    unit: Text
+    code: Text
+    err: FValue
+
+pub fn s2_fail(v: FValue) -> Seq2:
+    return Seq2([], "number", "", v)
+
+# The numbers of the arguments from `first` up to `stop`. In a range only numbers, amounts, dates and
+# times count; with `every`, a text counts as 0 and a true as 1. A single value is converted.
+pub fn s2_seq(args: List[FValue], blocks: List[List[List[FValue]]], first: Int, stop: Int, every: Bool) -> Seq2:
+    var items: List[Decimal] = []
+    var plain = false
+    var dates = false
+    var times = false
+    var money = false
+    var code = ""
+    var i = first
+    while i < stop:
+        let a = args[i]
+        let ranged = a.kind == "block"
+        var rows: List[List[FValue]] = []
+        if ranged:
+            set rows = a2_rows(args, blocks, i)
+        else:
+            var one = a
+            if a.kind == "text":
+                set one = f2_number(a)
+            else if a.kind == "bool" or a.kind == "missing":
+                set one = f2_number(a)
+            set rows = [[one]]
+        for row in rows:
+            for x in row:
+                let k = x.kind
+                if k == "number":
+                    set plain = true
+                    set items = list_push(items, x.number)
+                else if k == "money":
+                    if money and code != x.text:
+                        return s2_fail(fv_error("R_FORMULA_CURRENCY"))
+                    set money = true
+                    set code = x.text
+                    set items = list_push(items, x.number)
+                else if k == "date":
+                    set dates = true
+                    set items = list_push(items, q_add(x.number, q_int(25569)))
+                else if k == "time":
+                    set times = true
+                    set items = list_push(items, x.number)
+                else if k == "error":
+                    return s2_fail(x)
+                else if every and k == "bool":
+                    set plain = true
+                    if x.flag:
+                        set items = list_push(items, Decimal(1, 0))
+                    else:
+                        set items = list_push(items, Decimal(0, 0))
+                else if every and k == "text":
+                    set plain = true
+                    set items = list_push(items, Decimal(0, 0))
+        set i = i + 1
+    var unit = "number"
+    if money:
+        set unit = "money"
+    else if dates and not plain and not times:
+        set unit = "date"
+    else if times and not plain and not dates:
+        set unit = "time"
+    return Seq2(items, unit, code, fv_empty())
+
+pub fn s2_cells(cells: List[FValue]) -> Seq2:
+    return s2_seq([FValue("block", Decimal(0, 0), "", false)], [[cells]], 0, 1, false)
+
+# A number with the unit of the sequence it came from: an amount is rounded to its currency.
+pub fn s2_out(d: Decimal, seq: Seq2) -> FValue:
+    if d.exponent >= 99998 or seq.unit == "number":
+        return q_out(d)
+    if seq.unit == "money":
+        return fu_money(Ok(d), seq.code)
+    if seq.unit == "date":
+        return fv_moment(q_sub(d, q_int(25569)))
+    return fv_time(d)
+
+pub fn s2_sum(items: List[Decimal]) -> Decimal:
+    var acc = Decimal(0, 0)
+    for x in items:
+        set acc = q_add(acc, x)
+    return acc
+
+pub fn s2_mean(items: List[Decimal]) -> Decimal:
+    return q_div(s2_sum(items), q_int(len(items)))
+
+# The sum of the squares of the distances from the mean.
+pub fn s2_squares(items: List[Decimal]) -> Decimal:
+    let mean = s2_mean(items)
+    var acc = Decimal(0, 0)
+    for x in items:
+        let d = q_sub(x, mean)
+        set acc = q_add(acc, q_mul(d, d))
+    return acc
+
+fn s2_merge(a: List[Decimal], b: List[Decimal]) -> List[Decimal]:
+    var out: List[Decimal] = []
+    var i = 0
+    var j = 0
+    while i < len(a) and j < len(b):
+        if decimal_compare(b[j], a[i]) < 0:
+            set out = list_push(out, b[j])
+            set j = j + 1
+        else:
+            set out = list_push(out, a[i])
+            set i = i + 1
+    while i < len(a):
+        set out = list_push(out, a[i])
+        set i = i + 1
+    while j < len(b):
+        set out = list_push(out, b[j])
+        set j = j + 1
+    return out
+
+# The numbers, smallest first.
+pub fn s2_sorted(items: List[Decimal]) -> List[Decimal]:
+    var runs: List[List[Decimal]] = []
+    for x in items:
+        set runs = list_push(runs, [x])
+    if len(runs) == 0:
+        return []
+    while len(runs) > 1:
+        var next: List[List[Decimal]] = []
+        var i = 0
+        while i < len(runs):
+            if i + 1 < len(runs):
+                set next = list_push(next, s2_merge(runs[i], runs[i + 1]))
+            else:
+                set next = list_push(next, runs[i])
+            set i = i + 2
+        set runs = next
+    return runs[0]
+
+# ---- Comparing values ---------------------------------------------------------------------------------
+
+fn f2_rank(k: Text) -> Int:
+    if k == "text":
+        return 2
+    if k == "bool":
+        return 3
+    if k == "empty" or k == "missing":
+        return 0
+    if k == "error":
+        return 4
+    return 1
+
+fn f2_serial(v: FValue) -> Decimal:
+    if v.kind == "date":
+        return q_add(v.number, q_int(25569))
+    return v.number
+
+pub fn f2_text_cmp(a: Text, b: Text) -> Int:
+    if a == b:
+        return 0
+    let x = unicode_casefold(a)
+    let y = unicode_casefold(b)
+    if x < y:
+        return -1
+    if x > y:
+        return 1
+    return 0
+
+# How two values compare, as spreadsheets order them: numbers, then text, then FALSE and TRUE; an empty
+# value is 0, "" or FALSE beside the other. Text is compared without regard to capitals.
+pub fn f2_cmp(a: FValue, b: FValue) -> Int:
+    let ra = f2_rank(a.kind)
+    let rb = f2_rank(b.kind)
+    if ra == 1 and rb == 1:
+        if a.kind == b.kind:
+            return decimal_compare(a.number, b.number)
+        return q_cmp(f2_serial(a), f2_serial(b))
+    if ra == 2 and rb == 2:
+        return f2_text_cmp(a.text, b.text)
+    if ra == 0 and rb == 0:
+        return 0
+    if ra == 0 or rb == 0:
+        var v = b
+        var sign = 1
+        if rb == 0:
+            set v = a
+            set sign = -1
+        if v.kind == "text":
+            if v.text == "":
+                return 0
+            return -sign
+        if v.kind == "bool":
+            if not v.flag:
+                return 0
+            return -sign
+        if v.kind == "error":
+            return -sign
+        return sign * q_cmp(Decimal(0, 0), f2_serial(v))
+    if ra != rb:
+        if ra < rb:
+            return -1
+        return 1
+    if ra == 3:
+        if a.flag == b.flag:
+            return 0
+        if b.flag:
+            return -1
+        return 1
+    return 0
+
+# Whether a value is the one looked for: the same kind of thing and equal.
+pub fn f2_same(a: FValue, b: FValue) -> Bool:
+    let ra = f2_rank(a.kind)
+    if ra != f2_rank(b.kind) or ra == 4:
+        return false
+    if a.kind == "money" and b.kind == "money" and a.text != b.text:
+        return false
+    return f2_cmp(a, b) == 0
+
+# ---- Patterns and conditions ----------------------------------------------------------------------------
+
+# Whether a text has * or ? in it.
+pub fn w2_is(text: Text) -> Bool:
+    return text_find(text, "*", 0) >= 0 or text_find(text, "?", 0) >= 0 or text_find(text, "~", 0) >= 0
+
+# A pattern as its pieces: a character stands for itself, "?" for any one, "*" for any number; "~"
+# before one of the three makes it ordinary. The signs are written with a leading tab, which no piece
+# of a text has.
+pub fn w2_pieces(pattern: Text) -> List[Text]:
+    var out: List[Text] = []
+    let cs = text_chars(unicode_casefold(pattern))
+    var i = 0
+    while i < len(cs):
+        let c = cs[i]
+        if c == "~" and i + 1 < len(cs) and (cs[i + 1] == "*" or cs[i + 1] == "?" or cs[i + 1] == "~"):
+            set out = list_push(out, cs[i + 1])
+            set i = i + 1
+        else if c == "*" or c == "?":
+            set out = list_push(out, "\t" + c)
+        else:
+            set out = list_push(out, c)
+        set i = i + 1
+    return out
+
+# Whether the pieces fit cs from place `at` to the end; with `open`, to anywhere.
+pub fn w2_fits(pieces: List[Text], cs: List[Text], at: Int, open: Bool) -> Bool:
+    var p = 0
+    var i = at
+    var star = -1
+    var mark = 0
+    let np = len(pieces)
+    let n = len(cs)
+    while true:
+        if p == np:
+            if open or i == n:
+                return true
+        else if pieces[p] == "\t*":
+            set star = p
+            set mark = i
+            set p = p + 1
+            continue
+        else if i < n and (pieces[p] == "\t?" or pieces[p] == cs[i]):
+            set p = p + 1
+            set i = i + 1
+            continue
+        if star < 0 or mark >= n:
+            return false
+        set mark = mark + 1
+        set i = mark
+        set p = star + 1
+    return false
+
+# A condition such as 5, ">=5", "<>done" or "a*". op: 0 =, 1 <>, 2 <, 3 <=, 4 >, 5 >=; kind: "value",
+# "pattern", "blank" (empty cells), "nonblank" or "nothing" (empty cells and empty texts).
+pub record Crit2:
+    op: Int
+    kind: Text
+    value: FValue
+    pieces: List[Text]
+    folded: Text
+
+pub fn c2_crit(c: FValue) -> Crit2:
+    if c.kind == "empty" or c.kind == "missing":
+        return Crit2(0, "value", FValue("number", Decimal(0, 0), "", false), [], "")
+    if c.kind != "text":
+        return Crit2(0, "value", c, [], "")
+    let s = c.text
+    var op = 0
+    var skip = 0
+    let two = text_slice(s, 0, f2_least(2, len(s)))
+    let one = text_slice(s, 0, f2_least(1, len(s)))
+    if two == "<=":
+        set op = 3
+        set skip = 2
+    else if two == ">=":
+        set op = 5
+        set skip = 2
+    else if two == "<>":
+        set op = 1
+        set skip = 2
+    else if one == "<":
+        set op = 2
+        set skip = 1
+    else if one == ">":
+        set op = 4
+        set skip = 1
+    else if one == "=":
+        set skip = 1
+    let rest = text_slice(s, skip, len(s))
+    if rest == "":
+        if skip == 0:
+            return Crit2(0, "nothing", c, [], "")
+        if op == 0:
+            return Crit2(0, "blank", c, [], "")
+        if op == 1:
+            return Crit2(1, "nonblank", c, [], "")
+    let up = text_upper_native(rest)
+    if up == "TRUE" or up == "FALSE":
+        return Crit2(op, "value", fv_bool(up == "TRUE"), [], "")
+    let v = f2_read(rest)
+    if v.kind != "error":
+        return Crit2(op, "value", v, [], "")
+    if text_slice(rest, 0, 1) == "#":
+        return Crit2(op, "error", fv_text(up), [], "")
+    if op <= 1 and w2_is(rest):
+        return Crit2(op, "pattern", fv_text(rest), w2_pieces(rest), "")
+    return Crit2(op, "value", fv_text(rest), [], unicode_casefold(rest))
+
+fn f2_least(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+pub fn c2_match(cr: Crit2, cell: FValue) -> Bool:
+    let ck = cell.kind
+    if cr.kind == "value":
+        let want = cr.value
+        let wk = want.kind
+        if wk == "number" and ck == "number":
+            # The common case: a number beside a number.
+            let c = decimal_compare(cell.number, want.number)
+            match cr.op:
+                0:
+                    return c == 0
+                1:
+                    return c != 0
+                2:
+                    return c < 0
+                3:
+                    return c <= 0
+                4:
+                    return c > 0
+                _:
+                    return c >= 0
+        var c = 2
+        if wk == "text":
+            if ck == "text":
+                if cell.text == want.text:
+                    set c = 0
+                else:
+                    let x = unicode_casefold(cell.text)
+                    if x == cr.folded:
+                        set c = 0
+                    else if x < cr.folded:
+                        set c = -1
+                    else:
+                        set c = 1
+        else if ck == "money" and wk == "money" and cell.text != want.text:
+            set c = 2
+        else if ck != "empty" and f2_rank(ck) == f2_rank(wk):
+            set c = f2_cmp(cell, want)
+        else if ck == "text" and wk == "number" and cr.op <= 1:
+            # "5" typed as text counts as 5, as it does in other spreadsheets.
+            let said = f2_read(cell.text)
+            if said.kind == "number" and decimal_compare(said.number, want.number) == 0:
+                set c = 0
+        if c == 2:
+            return cr.op == 1
+        match cr.op:
+            0:
+                return c == 0
+            1:
+                return c != 0
+            2:
+                return c < 0
+            3:
+                return c <= 0
+            4:
+                return c > 0
+            _:
+                return c >= 0
+    if cr.kind == "pattern":
+        var fits = false
+        if ck == "text":
+            set fits = w2_fits(cr.pieces, text_chars(unicode_casefold(cell.text)), 0, false)
+        return fits == (cr.op == 0)
+    if cr.kind == "blank":
+        return ck == "empty"
+    if cr.kind == "nonblank":
+        return ck != "empty"
+    if cr.kind == "error":
+        return (ck == "error" and formula_error_name(cell.text) == cr.value.text) == (cr.op == 0)
+    return ck == "empty" or (ck == "text" and cell.text == "")

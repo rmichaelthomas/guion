@@ -595,9 +595,9 @@ def main():
     hand.append(['F', ':', '=1', '!E_FORMULA_SEPARATOR:0:0', ''])
     hand.append(['F', '', '=1', '!E_FORMULA_SEPARATOR:0:0', ''])
     hand.append(['F', ' ,', '=1', '!E_FORMULA_SEPARATOR:0:0', ''])
-    hand.append(['V', '=1', '', '2', '!E_FORMULA_VERSION:0:0'])
+    hand.append(['V', '=1', '', '99', '!E_FORMULA_VERSION:0:0'])
     hand.append(['V', '=1', '', '0', '!E_FORMULA_VERSION:0:0'])
-    hand.append(['W', 'if(true, 1, 2)', '', '2', '!E_FORMULA_VERSION:0:0'])
+    hand.append(['W', 'if(true, 1, 2)', '', '99', '!E_FORMULA_VERSION:0:0'])
 
     # writing
     T(',', 'ref("A1") + ref("B2")', '', '=A1+B2')
@@ -740,7 +740,7 @@ def main():
     hand.append(['T', ',', 'ref("A1") +', '', '!E_FORMULA_SYNTAX:11:11'])
     hand.append(['T', ',', '"a" + 1', '', '!E_FORMULA_TYPE:0:7'])
     hand.append(['T', ',', 'nope(1)', '', '!E_FORMULA_FUNCTION:0:4'])
-    hand.append(['W', 'ref("A1")', '', '2', '!E_FORMULA_VERSION:0:0'])
+    hand.append(['W', 'ref("A1")', '', '99', '!E_FORMULA_VERSION:0:0'])
     hand.append(['S', 'ref("A1")', '', ':', '!E_FORMULA_SEPARATOR:0:0'])
     hand.append(['S', 'ref("A1")', '', '', '!E_FORMULA_SEPARATOR:0:0'])
 

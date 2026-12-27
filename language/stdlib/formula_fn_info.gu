@@ -315,6 +315,14 @@ fn fi_named_date(t: Text) -> Option[Decimal]:
 # number, a fraction "1 1/2", a time (fraction of a day), a date or datetime (days since 1970-01-01
 # with the fraction of the day). The text is trimmed of spaces, tabs and line breaks at its ends.
 fn fi_value(source: Text) -> FValue:
+    let v = fi_read(source)
+    if v.kind == "date" or v.kind == "time":
+        return fv_number(v.number)
+    return v
+
+# The same with the kind it has: a "number", a "date" (days since 1970-01-01) or a "time" (a fraction
+# of a day).
+pub fn fi_read(source: Text) -> FValue:
     var cs = text_chars(source)
     var lo = 0
     var hi = len(cs)
@@ -337,22 +345,22 @@ fn fi_value(source: Text) -> FValue:
             pass
     match fi_time(cs, 0, len(cs)):
         Some(d):
-            return fv_number(d)
+            return FValue("time", fv_norm(d), "", false)
         None:
             pass
     match fi_iso(cs):
         Some(d):
-            return fv_number(d)
+            return FValue("date", fv_norm(d), "", false)
         None:
             pass
     match fi_us_date(cs):
         Some(d):
-            return fv_number(d)
+            return FValue("date", fv_norm(d), "", false)
         None:
             pass
     match fi_named_date(text_join_native(cs, "")):
         Some(d):
-            return fv_number(d)
+            return FValue("date", fv_norm(d), "", false)
         None:
             pass
     return fv_error("R_FORMULA_TYPE")

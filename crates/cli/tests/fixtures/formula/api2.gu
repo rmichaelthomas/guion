@@ -1,0 +1,126 @@
+import "std:formula"
+
+import "std:decimal"
+# Version 2 of std:formula beside the table of cases2.txt: the notation both ways with its errors, and the
+# kinds a spreadsheet file does not have (money, days and times of a cell), what a formula asks of its
+# host, and what it says about itself.
+
+fn note(t: Text) -> Unit:
+    match formula_from_spreadsheet(t, ",", 2):
+        Ok(s):
+            match formula_to_spreadsheet(s.source, 2, {}, ","):
+                Ok(b):
+                    if b == t:
+                        print(t + "  ->  " + s.source + "  [" + text_join_native(s.references, " ") + "]")
+                    else:
+                        print(t + "  ->  " + s.source + "  ->  " + b)
+                Err(e):
+                    print("not written: " + e.message)
+        Err(e):
+            print(t + f"  !{e.code} {e.start} {e.end} {e.message}")
+
+fn num(t: Text) -> Decimal:
+    match decimal_parse(t):
+        Ok(d):
+            return d
+        Err(e):
+            return Decimal(0, 0)
+
+fn shown(v: FValue) -> Text:
+    if v.kind == "error":
+        return formula_error_name(v.text) + " " + v.text
+    if v.kind == "text" or v.kind == "need":
+        return v.kind + " " + v.text
+    if v.kind == "bool":
+        return f"{v.flag}"
+    return v.kind + " " + decimal_to_text(v.number) + v.text
+
+fn show(source: Text) -> Unit:
+    match formula_compile(source, 2):
+        Err(e):
+            print(source + f"  !{e.code} {e.start} {e.end} {e.message}")
+        Ok(f):
+            let values: Map[Text, FValue] = {"usd": fv_money(num("10.50"), "USD"), "usd2": fv_money(num("3.25"), "USD"), "eur": fv_money(num("4"), "EUR"), "day": fv_date(20000), "noon": fv_time(num("0.5")), "late": fv_time(num("0.75")), "n": fv_number(num("3")), "t": fv_text("7"), "x": fv_text("word"), "b": fv_bool(true), "e": fv_empty()}
+            let cells = [[fv_money(num("1.25"), "USD"), fv_money(num("2.50"), "USD")], [fv_empty(), fv_text("note")]]
+            var blocks: List[List[List[FValue]]] = []
+            for r in formula_ranges(f):
+                match map_get(values, r.first):
+                    Some(v):
+                        set blocks = list_push(blocks, [[v]])
+                    None:
+                        set blocks = list_push(blocks, cells)
+            var asks: List[List[List[FValue]]] = []
+            for a in formula_asks(f):
+                match a.what:
+                    "place":
+                        set asks = list_push(asks, [[fv_place("s1", 4, 2, 4, 2)]])
+                    "skip":
+                        set asks = list_push(asks, [[fv_bool(true), fv_bool(false)], [fv_bool(false), fv_bool(false)]])
+                    "formula":
+                        set asks = list_push(asks, [[fv_text("=1+1")]])
+                    _:
+                        set asks = list_push(asks, [[fv_number(num("2"))]])
+            let out = formula_answer(f, FGiven(values, blocks, asks, {}, 1, 1767225600000, "UTC"))
+            var line = shown(out.value)
+            if out.value.kind == "block":
+                set line = ""
+                for row in out.rows:
+                    for v in row:
+                        set line = line + "[" + shown(v) + "]"
+            var about = ""
+            if formula_several(f):
+                set about = about + " several"
+            if formula_changes(f):
+                set about = about + " changes"
+            if formula_dynamic(f):
+                set about = about + " dynamic"
+            for a in formula_asks(f):
+                set about = about + f" {a.what}({a.first},{a.last})"
+            print(source + "  =  " + line + about)
+
+fn main() -> Int:
+    print("---- notation")
+    for t in ["=SUM(A1:B9)", "=-2^2+3%", "='My Costs'!B7*Costs!$A$1", "=SUM(Costs!B2:B9)", "=SUM(A:A)+SUM(2:5)+SUM(A2:A)", "=LET(x,A1,y,x*2,x+y)", "=IF(A1,,2)", "={1,2;3,-4}", "=A1#", "=#REF!+Costs!#REF!", "=Guests[Cost]", "=SUM(Guests[[#All],[Cost]])", "=TaxRate*2", "=_xlfn.F.DIST.RT(1,2,3)", "=\"a\"\"b\"&A1", "=(A1+B1)^(2)", "=--(A1:A5>1)", "=[1]Sheet!A1", "=Jan:Mar!A1", "=FOO(1)", "=SUM(1", "=1+", "=LEFT()", "=2024!A1", "=TRUE()", "=A1:B2:C3", "=1,5", "=-(2^2)", "=2^-1", "=(2^3)^2", "=2^(3^2)", "=Été*2", "=IFERROR(A1/0,\"\")", "=A1.5"]:
+        note(t)
+    for t in ["=IF(A1,,)", "=NOW( )", "='It''s'!A1", "='[a.xlsx]S'!A1", "=Costs!", "={1,2;3}", "={1,A1}", "=A1:TODAY()", "=$A", "=A1 B1", "=\"a", "=SUM(1))", "=ref(1)", "=ARRAY_(1,2)", "=LET(a,1)", "=LET(a.b,1,a.b)", "=1e999999", "SUM(1)", "=", "=5#", "=A1:B2*3>1&\"x\"", "=@A1", "=[@Cost]*2", "=+-+3", "=A1%%", "=\"\"", "=a1:b2", "=PERCENTILE.INC(A1:A3,.5)", "=1;2"]:
+        note(t)
+    match formula_from_spreadsheet("=SUM(1,5;{1\\2;3\\4};A1)", ";", 2):
+        Ok(s):
+            print(s.source)
+            print(result_text(formula_to_spreadsheet(s.source, 2, {"A1": "Costs 1!B2"}, ";")))
+        Err(e):
+            print(e.message)
+    print(result_text(formula_to_spreadsheet("hat_(1 + 2, 2 * 3) + percent_(4 / 5) - -hat_(2, 2)", 2, {}, ",")))
+    print(result_text(formula_to_spreadsheet("range(ref(\"a\"), ref(\"b\")) & ref(\"n\")", 2, {"a": "Costs!B2", "b": "Costs!B9", "n": "@Rate"}, ",")))
+    print(result_text(formula_to_spreadsheet("sum(range(ref(\"a\"), ref(\"b\")))", 2, {"a": "#REF!"}, ",")))
+    print(result_text(formula_replace_refs("sum(ref(\"@Costs\")) * ref(\"A1\") + sum(range(ref(\"A1\"), ref(\"A2\")))", {"A1": "0.0", "A2": "1.0"}, {"@Costs": "range(ref(\"x\"), ref(\"y\"))"})))
+    print("---- values")
+    for s in ["ref(\"usd\") + ref(\"usd2\")", "ref(\"usd\") + ref(\"eur\")", "ref(\"usd\") + 1", "ref(\"usd\") * 2", "ref(\"usd\") / 4", "ref(\"usd\") / ref(\"usd2\")", "ref(\"usd\") / 0", "ref(\"usd\") & \"\"", "ref(\"usd\") > 10", "-ref(\"usd\")", "percent_(ref(\"usd\"))", "round(ref(\"usd\"), 0)", "sum(range(ref(\"p\"), ref(\"q\")))", "average(range(ref(\"p\"), ref(\"q\")))", "max(ref(\"usd\"), ref(\"usd2\"))", "sum(ref(\"usd\"), ref(\"eur\"))", "sumproduct(range(ref(\"p\"), ref(\"q\")), {}, 2)", "ref(\"usd\") * percent_(20)", "pmt(0.01, 12, ref(\"usd\"))", "text(ref(\"usd\"), \"0.0\")", "dollar(ref(\"eur\"))"]:
+        show(s)
+    for s in ["ref(\"day\") + 1", "ref(\"day\") + ref(\"noon\")", "ref(\"day\") - 1 - ref(\"day\")", "ref(\"day\") & \"\"", "ref(\"noon\") + ref(\"late\")", "ref(\"late\") - ref(\"noon\")", "(ref(\"late\") - ref(\"noon\")) * 24", "(ref(\"late\") - ref(\"noon\")) * 24 * ref(\"usd\")", "ref(\"noon\") * 1", "ref(\"noon\") / 2", "ref(\"noon\") & \"\"", "ref(\"noon\") > ref(\"late\")", "sum(ref(\"noon\"), ref(\"late\"))", "hour(ref(\"late\"))", "text(ref(\"late\"), \"h:mm AM/PM\")", "ref(\"day\") = 1", "ref(\"day\") == date(2024, 10, 4)", "\"9:30 PM\" + 0", "\"2024-10-04\" + 1", "ref(\"noon\") == 0.5", "year(ref(\"day\") + 0.5)"]:
+        show(s)
+    for s in ["ref(\"t\") + 1", "sum(ref(\"t\"), 1)", "sum(\"7\", 1)", "ref(\"x\") + 1", "ref(\"b\") + ref(\"b\")", "sum(ref(\"b\"), 1)", "ref(\"e\") + 1", "ref(\"e\") & \"\"", "ref(\"e\")", "ref(\"none\")", "and(ref(\"x\"), true)", "and(ref(\"e\"), true)", "if(ref(\"n\") > 2, ref(\"none2\"), 1)", "if(ref(\"n\") > 5, ref(\"none2\"), 1)", "counta(ref(\"e\"), ref(\"x\"))", "10 / 3 * 3 == 10", "1 / 3 + 1 / 3 + 1 / 3"]:
+        show(s)
+    print("---- asks")
+    for s in ["row()", "column()", "row(ref(\"n\"))", "sheet()", "sheets()", "sheet(ref(\"n\"))", "formulatext(ref(\"n\"))", "isformula(ref(\"n\"))", "subtotal(9, range(ref(\"p\"), ref(\"q\")))", "isref(ref(\"n\"))", "isref(5)", "offset(ref(\"n\"), 1, 2)", "offset(ref(\"n\"), -9, 0)", "offset(ref(\"n\"), 0, 0, 2, 3)", "row(offset(ref(\"n\"), 1, 0))", "indirect(\"A\" & 1)", "row(indirect(\"A1\"))", "indirect(\"R1C1\", false)", "spill_(ref(\"n\"))", "sum(spill_(ref(\"n\")))", "rand() < 1", "today()", "now() - today()", "range(ref(\"p\"), ref(\"q\"))", "let(a, 2, A * a)", "let(a, 1, b, a + 1, let(a, 10, a + b) + a)", "x + 1", "sum(1, , 2)", "sum(,)", "array_(2, 1, 2, 3, 4) * 2", "error_(\"#N/A\")", "nothing(1)", "round(1.5, 1, 2)", "if(range(ref(\"p\"), ref(\"q\")) > 1, 1, 0)", "ref(\"n\"", "1 +", "range(1, 2)", "1 // 2", "true and false"]:
+        show(s)
+    print("---- as text and read")
+    for t in ["12", "1,234.5", "$5", "5%", "2024-10-04", "10/4/2024", "4 October 2024", "9:30", "9:30 pm", "1.5e3", "abc", "", "€3.20", "2024-10-04 09:30", "-7", "(5)"]:
+        print(t + "  =  " + shown(formula_read(t)))
+    for c in ["0", "0.00", "#,##0.00", "0%", "0.0E+0", "# ??/??", "# ?/8", "$#,##0;[Red]-$#,##0", "0.00_);(0.00)", "yyyy", "General", "\"n: \"0", "00-00", "@"]:
+        print(c + "  =  " + formula_text(fv_number(num("-1234.565")), c).text + "  " + formula_text(fv_number(num("0.375")), c).text + "  " + formula_text(fv_number(num("0")), c).text)
+    print(f"{len(formula_functions())} functions, versions {formula_versions()}")
+    print("---- version 1 as it was")
+    match formula_compile("sum(ref(\"a\"), 1) + power(2, 3)", 1):
+        Ok(f):
+            print(shown(formula_answer(f, FGiven({"a": fv_number(num("2"))}, [], [], {}, 0, 0, "UTC")).value))
+        Err(e):
+            print(e.message)
+    return 0
+
+fn result_text(r: Result[Text, FormulaError]) -> Text:
+    match r:
+        Ok(t):
+            return t
+        Err(e):
+            return e.message

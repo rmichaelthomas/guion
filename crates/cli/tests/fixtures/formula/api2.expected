@@ -1,0 +1,204 @@
+---- notation
+=SUM(A1:B9)  ->  sum(range(ref("A1"), ref("B9")))  [A1 B9]
+=-2^2+3%  ->  hat_(-2, 2) + percent_(3)  []
+='My Costs'!B7*Costs!$A$1  ->  ref("My Costs!B7") * ref("Costs!$A$1")  [My Costs!B7 Costs!$A$1]
+=SUM(Costs!B2:B9)  ->  sum(range(ref("Costs!B2"), ref("Costs!B9")))  [Costs!B2 Costs!B9]
+=SUM(A:A)+SUM(2:5)+SUM(A2:A)  ->  sum(range(ref("A"), ref("A"))) + sum(range(ref("2"), ref("5"))) + sum(range(ref("A2"), ref("A")))  [A 2 5 A2]
+=LET(x,A1,y,x*2,x+y)  ->  let(x, ref("A1"), y, x * 2, x + y)  [A1]
+=IF(A1,,2)  ->  if(ref("A1"), , 2)  [A1]
+={1,2;3,-4}  ->  array_(2, 1, 2, 3, -4)  []
+=A1#  ->  spill_(ref("A1"))  [A1]
+=#REF!+Costs!#REF!  ->  error_("#REF!") + error_("#REF!")  ->  =#REF!+#REF!
+=Guests[Cost]  ->  ref("Guests[Cost]")  [Guests[Cost]]
+=SUM(Guests[[#All],[Cost]])  ->  sum(ref("Guests[[#All],[Cost]]"))  [Guests[[#All],[Cost]]]
+=TaxRate*2  ->  ref("@TaxRate") * 2  [@TaxRate]
+=_xlfn.F.DIST.RT(1,2,3)  ->  f_dist_rt(1, 2, 3)  ->  =F.DIST.RT(1,2,3)
+="a""b"&A1  ->  "a\"b" & ref("A1")  [A1]
+=(A1+B1)^(2)  ->  hat_((ref("A1") + ref("B1")), (2))  [A1 B1]
+=--(A1:A5>1)  ->  --(range(ref("A1"), ref("A5")) > 1)  [A1 A5]
+=[1]Sheet!A1  !E_FORMULA_SYNTAX 1 4 a cell of another file cannot be read
+=Jan:Mar!A1  !E_FORMULA_SHEET_REF 1 11 cells of several sheets at once cannot be read
+=FOO(1)  !E_FORMULA_FUNCTION 1 4 there is no function named FOO
+=SUM(1  !E_FORMULA_SYNTAX 4 5 this ( is never closed
+=1+  !E_FORMULA_SYNTAX 3 3 the formula ends here, and something is missing
+=LEFT()  !E_FORMULA_ARITY 1 7 LEFT takes at least 1 argument
+=2024!A1  ->  ref("2024!A1")  ->  ='2024'!A1
+=TRUE()  ->  true()  []
+=A1:B2:C3  !E_FORMULA_SYNTAX 6 7 a range has two ends
+=1,5  !E_FORMULA_SYNTAX 2 3 an operator is expected here
+=-(2^2)  ->  -(hat_(2, 2))  []
+=2^-1  ->  hat_(2, -1)  []
+=(2^3)^2  ->  hat_((hat_(2, 3)), 2)  []
+=2^(3^2)  ->  hat_(2, (hat_(3, 2)))  []
+=Été*2  ->  ref("@Été") * 2  [@Été]
+=IFERROR(A1/0,"")  ->  iferror(ref("A1") / 0, "")  [A1]
+=A1.5  ->  ref("@A1.5")  [@A1.5]
+=IF(A1,,)  ->  if(ref("A1"), , )  [A1]
+=NOW( )  ->  now()  ->  =NOW()
+='It''s'!A1  ->  ref("It's!A1")  [It's!A1]
+='[a.xlsx]S'!A1  !E_FORMULA_SYNTAX 1 12 a cell of another file cannot be read
+=Costs!  !E_FORMULA_SYNTAX 1 7 a cell is expected after a sheet's name
+={1,2;3}  !E_FORMULA_SYNTAX 1 8 every row between { and } has as many values as the first
+={1,A1}  !E_FORMULA_SYNTAX 4 6 only numbers, texts, TRUE and FALSE stand between { and }
+=A1:TODAY()  !E_FORMULA_SYNTAX 4 9 a range ends with a cell, such as B9
+=$A  !E_FORMULA_SYNTAX 1 2 a cell is expected after $
+=A1 B1  !E_FORMULA_SYNTAX 4 6 an operator is expected here
+="a  !E_FORMULA_SYNTAX 1 3 a text is missing its closing quote
+=SUM(1))  !E_FORMULA_SYNTAX 7 8 an operator is expected here
+=ref(1)  !E_FORMULA_FUNCTION 1 4 there is no function named REF
+=ARRAY_(1,2)  !E_FORMULA_FUNCTION 1 7 there is no function named ARRAY_
+=LET(a,1)  !E_FORMULA_ARITY 1 9 LET takes at least 3 arguments
+=LET(a.b,1,a.b)  !E_FORMULA_SYNTAX 5 8 a name inside LET has letters from a to z, digits and _ only
+=1e999999  !E_FORMULA_SYNTAX 1 9 this number is too large or too small
+SUM(1)  !E_FORMULA_SYNTAX 0 3 a formula starts with =
+=  !E_FORMULA_SYNTAX 1 1 the formula ends here, and something is missing
+=5#  !E_FORMULA_SYNTAX 2 3 this is not an error value
+=A1:B2*3>1&"x"  ->  range(ref("A1"), ref("B2")) * 3 > 1 & "x"  [A1 B2]
+=@A1  ->  ref("A1")  ->  =A1
+=[@Cost]*2  ->  ref("[@Cost]") * 2  [[@Cost]]
+=+-+3  ->  -3  ->  =-3
+=A1%%  ->  percent_(percent_(ref("A1")))  [A1]
+=""  ->  ""  []
+=a1:b2  ->  range(ref("a1"), ref("b2"))  [a1 b2]
+=PERCENTILE.INC(A1:A3,.5)  ->  percentile_inc(range(ref("A1"), ref("A3")), 0.5)  ->  =PERCENTILE.INC(A1:A3,0.5)
+=1;2  !E_FORMULA_SYNTAX 2 3 this sign does not separate anything here
+sum(1.5, array_(2, 1, 2, 3, 4), ref("A1"))
+=SUM(1,5;{1\2;3\4};'Costs 1'!B2)
+=(1+2)^(2*3)+(4/5)%--(2^2)
+=Costs!B2:B9&Rate
+=SUM(#REF!)
+sum(range(ref("x"), ref("y"))) * ref("0.0") + sum(range(ref("0.0"), ref("1.0")))
+---- values
+ref("usd") + ref("usd2")  =  money 13.75USD
+ref("usd") + ref("eur")  =  #VALUE! R_FORMULA_CURRENCY
+ref("usd") + 1  =  money 11.5USD
+ref("usd") * 2  =  money 21USD
+ref("usd") / 4  =  money 2.62USD
+ref("usd") / ref("usd2")  =  number 3.230769230769230769230769230769231
+ref("usd") / 0  =  #DIV/0! R_DIV_ZERO
+ref("usd") & ""  =  text 10.5
+ref("usd") > 10  =  true
+-ref("usd")  =  money -10.5USD
+percent_(ref("usd"))  =  money 0.1USD
+round(ref("usd"), 0)  =  money 11USD
+sum(range(ref("p"), ref("q")))  =  money 3.75USD
+average(range(ref("p"), ref("q")))  =  money 1.88USD
+max(ref("usd"), ref("usd2"))  =  money 10.5USD
+sum(ref("usd"), ref("eur"))  =  #VALUE! R_FORMULA_CURRENCY
+sumproduct(range(ref("p"), ref("q")), {}, 2)  !E_FORMULA_SYNTAX 38 39 this character is not part of the formula language
+ref("usd") * percent_(20)  =  money 2.1USD
+pmt(0.01, 12, ref("usd"))  =  money -0.93USD
+text(ref("usd"), "0.0")  =  text 10.5
+dollar(ref("eur"))  =  text €4.00
+ref("day") + 1  =  date 20001
+ref("day") + ref("noon")  =  date 20000.5
+ref("day") - 1 - ref("day")  =  number -1
+ref("day") & ""  =  text 2024-10-04
+ref("noon") + ref("late")  =  time 1.25
+ref("late") - ref("noon")  =  time 0.25
+(ref("late") - ref("noon")) * 24  =  number 6
+(ref("late") - ref("noon")) * 24 * ref("usd")  =  money 63USD
+ref("noon") * 1  =  time 0.5
+ref("noon") / 2  =  time 0.25
+ref("noon") & ""  =  text 12:00
+ref("noon") > ref("late")  =  false
+sum(ref("noon"), ref("late"))  =  time 1.25
+hour(ref("late"))  =  number 18
+text(ref("late"), "h:mm AM/PM")  =  text 6:00 PM
+ref("day") = 1  !E_FORMULA_SYNTAX 11 12 this character is not part of the formula language
+ref("day") == date(2024, 10, 4)  =  true
+"9:30 PM" + 0  =  time 0.8958333333333333333333333333333333
+"2024-10-04" + 1  =  date 20001
+ref("noon") == 0.5  =  true
+year(ref("day") + 0.5)  =  number 2024
+ref("t") + 1  =  number 8
+sum(ref("t"), 1)  =  number 1
+sum("7", 1)  =  number 8
+ref("x") + 1  =  #VALUE! R_FORMULA_TYPE
+ref("b") + ref("b")  =  number 2
+sum(ref("b"), 1)  =  number 1
+ref("e") + 1  =  number 1
+ref("e") & ""  =  text 
+ref("e")  =  empty 0
+ref("none")  =  #REF! R_FORMULA_REF
+and(ref("x"), true)  =  true
+and(ref("e"), true)  =  true
+if(ref("n") > 2, ref("none2"), 1)  =  #REF! R_FORMULA_REF
+if(ref("n") > 5, ref("none2"), 1)  =  number 1
+counta(ref("e"), ref("x"))  =  number 1
+10 / 3 * 3 == 10  =  true
+1 / 3 + 1 / 3 + 1 / 3  =  number 1
+---- asks
+row()  =  number 5 place(,)
+column()  =  number 3 place(,)
+row(ref("n"))  =  number 5 place(n,n)
+sheet()  =  number 2 sheet(,)
+sheets()  =  number 2 sheets(,)
+sheet(ref("n"))  =  number 2 sheet(n,n)
+formulatext(ref("n"))  =  text =1+1 formula(n,n)
+isformula(ref("n"))  =  number 2 formulas(n,n)
+subtotal(9, range(ref("p"), ref("q")))  =  money 2.5USD skip(p,q)
+isref(ref("n"))  =  true place(n,n)
+isref(5)  =  false
+offset(ref("n"), 1, 2)  =  need at|5|4|5|4|s1 several dynamic place(n,n)
+offset(ref("n"), -9, 0)  =  #REF! R_FORMULA_REF several dynamic place(n,n)
+offset(ref("n"), 0, 0, 2, 3)  =  need at|4|2|5|4|s1 several dynamic place(n,n)
+row(offset(ref("n"), 1, 0))  =  number 6 several dynamic place(n,n)
+indirect("A" & 1)  =  need text|A1 several dynamic
+row(indirect("A1"))  =  need where text|A1 several dynamic
+indirect("R1C1", false)  =  need rc|R1C1 several dynamic
+spill_(ref("n"))  =  need fill|4|2|4|2|s1 several dynamic place(n,n)
+sum(spill_(ref("n")))  =  need fill|4|2|4|2|s1 dynamic place(n,n)
+rand() < 1  =  true changes
+today()  =  date 20454 changes
+now() - today()  =  number 0 changes
+range(ref("p"), ref("q"))  =  [money 1.25USD][money 2.5USD][empty 0][text note] several
+let(a, 2, A * a)  =  number 4
+let(a, 1, b, a + 1, let(a, 10, a + b) + a)  =  number 13
+x + 1  !E_FORMULA_SYNTAX 0 1 there is nothing named x
+sum(1, , 2)  =  number 3
+sum(,)  =  number 0
+array_(2, 1, 2, 3, 4) * 2  =  [number 2][number 4][number 6][number 8] several
+error_("#N/A")  =  #N/A R_FORMULA_NA
+nothing(1)  !E_FORMULA_FUNCTION 0 7 there is no function named nothing
+round(1.5, 1, 2)  !E_FORMULA_ARITY 0 16 round takes at most 2 arguments
+if(range(ref("p"), ref("q")) > 1, 1, 0)  =  [number 1][number 1][number 0][number 1] several
+ref("n"  !E_FORMULA_SYNTAX 0 3 ref is written ref("key")
+1 +  !E_FORMULA_SYNTAX 3 3 the formula ends where an expression is expected
+range(1, 2)  !E_FORMULA_RANGE 0 5 a range is range(ref("a"), ref("b"))
+1 // 2  !E_FORMULA_SYNTAX 2 4 an operator, a comma or a closing parenthesis is expected here
+true and false  !E_FORMULA_SYNTAX 5 8 an operator, a comma or a closing parenthesis is expected here
+---- as text and read
+12  =  number 12
+1,234.5  =  number 1234.5
+$5  =  number 5
+5%  =  number 0.05
+2024-10-04  =  date 20000
+10/4/2024  =  date 20000
+4 October 2024  =  date 20000
+9:30  =  time 0.3958333333333333333333333333333333
+9:30 pm  =  time 0.8958333333333333333333333333333333
+1.5e3  =  number 1500
+abc  =  #VALUE! R_FORMULA_TYPE
+  =  #VALUE! R_FORMULA_TYPE
+€3.20  =  #VALUE! R_FORMULA_TYPE
+2024-10-04 09:30  =  date 20000.39583333333333333333333333333
+-7  =  number -7
+(5)  =  #VALUE! R_FORMULA_TYPE
+0  =  -1235  0  0
+0.00  =  -1234.57  0.38  0.00
+#,##0.00  =  -1,234.57  0.38  0.00
+0%  =  -123457%  38%  0%
+0.0E+0  =  -1.2E+3  3.8E-1  0.0E+0
+# ??/??  =  -1234 13/23    3/8   0      
+# ?/8  =  -1234 5/8   3/8  0    
+$#,##0;[Red]-$#,##0  =  -$1,235  $0  $0
+0.00_);(0.00)  =  (1234.57)  0.38   0.00 
+yyyy  =  R_FORMULA_TYPE  1899  1899
+General  =  -1234.565  0.375  0
+"n: "0  =  -n: 1235  n: 0  n: 0
+00-00  =  -12-35  00-00  00-00
+@  =  -1234.565  0.375  0
+417 functions, versions [1, 2]
+---- version 1 as it was
+number 11

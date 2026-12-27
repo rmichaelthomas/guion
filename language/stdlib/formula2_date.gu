@@ -1,0 +1,322 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula_fn_date"
+import "std:formula2_base"
+
+# std:formula2_date: the date and time functions of std:formula version 2 (ids 650 to 699). A day comes
+# in as a number of days since 1970-01-01, with its time as a fraction. The working-day functions take
+# a weekend as a number (1 Saturday and Sunday, 2 Sunday and Monday, .. 7; 11 Sunday alone, .. 17) or as
+# seven signs from Monday, 1 for a day off.
+
+fn y2_day(args: List[FValue], i: Int) -> Int:
+    return q_floor(a2_num(args, i, Decimal(-25569, 0)))
+
+fn y2_far(day: Int) -> Bool:
+    return day > 400000000 or day < -400000000
+
+fn y2_moved(day: Int, months: Int, last: Bool) -> Int:
+    let ymd = fu_civil_from_days(day)
+    let m = ymd[0] * 12 + ymd[1] - 1 + months
+    let year = m // 12
+    let month = m % 12 + 1
+    let most = fu_days_in_month(year, month)
+    var d = ymd[2]
+    if last or d > most:
+        set d = most
+    return fu_days_from_civil(year, month, d)
+
+# The days between two dates in a year of twelve 30-day months: the American way, or the European.
+fn y2_days360(from: Int, to: Int, europe: Bool) -> Int:
+    let a = fu_civil_from_days(from)
+    let b = fu_civil_from_days(to)
+    var d1 = a[2]
+    var d2 = b[2]
+    if europe:
+        if d1 == 31:
+            set d1 = 30
+        if d2 == 31:
+            set d2 = 30
+    else:
+        if d1 == fu_days_in_month(a[0], a[1]) and (a[1] == 2 or d1 == 31):
+            set d1 = 30
+        if d2 == 31 and d1 >= 30:
+            set d2 = 30
+    return (b[0] - a[0]) * 360 + (b[1] - a[1]) * 30 + d2 - d1
+
+fn y2_yearfrac(from0: Int, to0: Int, basis: Int) -> FValue:
+    var from = from0
+    var to = to0
+    if from > to:
+        set from = to0
+        set to = from0
+    let days = to - from
+    match basis:
+        0:
+            return q_out(q_div(q_int(y2_frac360(from, to)), q_int(360)))
+        2:
+            return q_out(q_div(q_int(days), q_int(360)))
+        3:
+            return q_out(q_div(q_int(days), q_int(365)))
+        4:
+            return q_out(q_div(q_int(y2_days360(from, to, true)), q_int(360)))
+        1:
+            let a = fu_civil_from_days(from)
+            let b = fu_civil_from_days(to)
+            let within = a[0] == b[0] or (a[0] + 1 == b[0] and (a[1] > b[1] or (a[1] == b[1] and a[2] >= b[2])))
+            if within:
+                var year = 365
+                if a[0] == b[0]:
+                    if fu_is_leap(a[0]):
+                        set year = 366
+                else if fu_is_leap(a[0]) and from <= fu_days_from_civil(a[0], 2, 29):
+                    set year = 366
+                else if fu_is_leap(b[0]) and to >= fu_days_from_civil(b[0], 2, 29):
+                    set year = 366
+                return q_out(q_div(q_int(days), q_int(year)))
+            let years = b[0] - a[0] + 1
+            let all = fu_days_from_civil(b[0] + 1, 1, 1) - fu_days_from_civil(a[0], 1, 1)
+            return q_out(q_div(q_mul(q_int(days), q_int(years)), q_int(all)))
+        _:
+            return f2_num_error()
+
+# YEARFRAC's American count: both ends at the end of February are the 30th.
+fn y2_frac360(from: Int, to: Int) -> Int:
+    let a = fu_civil_from_days(from)
+    let b = fu_civil_from_days(to)
+    var d1 = a[2]
+    var d2 = b[2]
+    let a_end = a[1] == 2 and d1 == fu_days_in_month(a[0], 2)
+    let b_end = b[1] == 2 and d2 == fu_days_in_month(b[0], 2)
+    if a_end and b_end:
+        set d2 = 30
+    if a_end:
+        set d1 = 30
+    if d2 == 31 and d1 >= 30:
+        set d2 = 30
+    if d1 == 31:
+        set d1 = 30
+    return (b[0] - a[0]) * 360 + (b[1] - a[1]) * 30 + d2 - d1
+
+fn y2_datedif(from: Int, to: Int, unit: Text) -> FValue:
+    if from > to:
+        return f2_num_error()
+    let a = fu_civil_from_days(from)
+    let b = fu_civil_from_days(to)
+    var months = (b[0] - a[0]) * 12 + b[1] - a[1]
+    if b[2] < a[2]:
+        set months = months - 1
+    match text_upper_native(unit):
+        "D":
+            return fu_int_value(to - from)
+        "M":
+            return fu_int_value(months)
+        "Y":
+            return fu_int_value(months // 12)
+        "YM":
+            return fu_int_value(months % 12)
+        "MD":
+            if b[2] >= a[2]:
+                return fu_int_value(b[2] - a[2])
+            # From the same day of the month before.
+            let m = b[0] * 12 + b[1] - 2
+            return fu_int_value(to - (fu_days_from_civil(m // 12, m % 12 + 1, 1) + a[2] - 1))
+        "YD":
+            var start = y2_moved(from, (b[0] - a[0]) * 12, false)
+            if start > to:
+                set start = y2_moved(from, (b[0] - a[0] - 1) * 12, false)
+            return fu_int_value(to - start)
+        _:
+            return f2_num_error()
+
+# Which days are off, from Monday; an empty list for a weekend that is not one.
+fn y2_weekend(v: FValue) -> List[Bool]:
+    var off: List[Bool] = [false, false, false, false, false, true, true]
+    if v.kind == "missing" or v.kind == "empty":
+        return off
+    if v.kind == "text" and len(v.text) == 7:
+        var i = 0
+        for c in text_chars(v.text):
+            if c != "0" and c != "1":
+                return []
+            set off = list_set(off, i, c == "1")
+            set i = i + 1
+        return off
+    let n = f2_number(v)
+    if n.kind == "error":
+        return []
+    let k = q_floor(n.number)
+    set off = [false, false, false, false, false, false, false]
+    if k >= 1 and k <= 7:
+        set off = list_set(off, (k + 4) % 7, true)
+        return list_set(off, (k + 5) % 7, true)
+    if k >= 11 and k <= 17:
+        return list_set(off, (k - 5) % 7, true)
+    return []
+
+# The day of the week from Monday, 0 to 6.
+fn y2_weekday(day: Int) -> Int:
+    return (day + 3) % 7
+
+# The holidays that fall on working days, each once; none when one of them is not a day.
+fn y2_holidays(args: List[FValue], blocks: List[List[List[FValue]]], i: Int, off: List[Bool]) -> Option[Map[Int, Bool]]:
+    var out: Map[Int, Bool] = {}
+    if not a2_has(args, i):
+        return Some(out)
+    for x in a2_cells(args, blocks, i):
+        if x.kind != "empty":
+            let d = f2_day(x)
+            if d.kind == "error":
+                return None
+            let day = q_floor(d.number)
+            if not off[y2_weekday(day)]:
+                set out = map_set(out, day, true)
+    return Some(out)
+
+fn y2_networkdays(from0: Int, to0: Int, off: List[Bool], holidays: Map[Int, Bool]) -> Int:
+    var from = from0
+    var to = to0
+    var sign = 1
+    if from > to:
+        set from = to0
+        set to = from0
+        set sign = -1
+    var working = 0
+    for o in off:
+        if not o:
+            set working = working + 1
+    let weeks = (to - from + 1) // 7
+    var n = weeks * working
+    var d = from + weeks * 7
+    while d <= to:
+        if not off[y2_weekday(d)]:
+            set n = n + 1
+        set d = d + 1
+    for h in holidays:
+        if h >= from and h <= to:
+            set n = n - 1
+    return sign * n
+
+fn y2_workday(from: Int, days: Int, off: List[Bool], holidays: Map[Int, Bool]) -> FValue:
+    var all = true
+    for o in off:
+        if not o:
+            set all = false
+    if all:
+        return f2_bad()
+    if days > 2000000 or days < -2000000:
+        return f2_num_error()
+    var step = 1
+    var left = days
+    if days < 0:
+        set step = -1
+        set left = -days
+    var d = from
+    while left > 0:
+        set d = d + step
+        if not off[y2_weekday(d)] and not map_has(holidays, d):
+            set left = left - 1
+    return fv_date(d)
+
+# The ISO week: the one with the year's first Thursday is number 1.
+fn y2_isoweek(day: Int) -> Int:
+    let thursday = day - y2_weekday(day) + 3
+    let year = fu_civil_from_days(thursday)[0]
+    return (thursday - fu_days_from_civil(year, 1, 1)) // 7 + 1
+
+pub fn y2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue:
+    if id == 650:
+        return fd_call(108, [], now_ms, zone)
+    if id == 651:
+        let v = fd_call(106, [], now_ms, zone)
+        if v.kind == "error":
+            return v
+        return fv_moment(q_digits(v.number, 15))
+    if id == 652:
+        var year = q_floor(a2_num(args, 0, q_int(0)))
+        if year >= 0 and year < 1900:
+            set year = year + 1900
+        if year < 0 or year > 9999:
+            return f2_num_error()
+        return fd_call(100, [fu_int_value(year), fu_int_value(a2_int(args, 1, 0)), fu_int_value(a2_int(args, 2, 0))], now_ms, zone)
+    if id == 653:
+        let s = q_add(q_add(q_mul(q_int(a2_int(args, 0, 0)), q_int(3600)), q_mul(q_int(a2_int(args, 1, 0)), q_int(60))), q_int(a2_int(args, 2, 0)))
+        if s.coefficient < 0 or q_size(s) > 20:
+            return f2_num_error()
+        let v = q_div(q_int(fu_to_int(s) % 86400), q_int(86400))
+        return fv_time(v)
+    if id == 656 or id == 657:
+        let v = f2_read(a2_text(args, 0, ""))
+        if id == 656:
+            if v.kind != "date":
+                return f2_bad()
+            return fv_date(q_floor(v.number))
+        if v.kind != "date" and v.kind != "time":
+            return f2_bad()
+        return fv_time(q_sub(v.number, q_int(q_floor(v.number))))
+    let from = y2_day(args, 0)
+    if y2_far(from):
+        return f2_num_error()
+    if id == 654:
+        let kind = a2_int(args, 1, 1)
+        if kind == 21:
+            return fu_int_value(y2_isoweek(from))
+        # The day a week starts on, from Monday.
+        var first = 6
+        if kind == 2:
+            set first = 0
+        else if kind >= 11 and kind <= 17:
+            set first = kind - 11
+        else if kind != 1:
+            return f2_num_error()
+        let start = fu_days_from_civil(fu_civil_from_days(from)[0], 1, 1)
+        return fu_int_value((from - start + (y2_weekday(start) - first + 7) % 7) // 7 + 1)
+    if id == 655:
+        return fu_int_value(y2_isoweek(from))
+    if id == 661 or id == 662:
+        let months = fu_to_int(q_round(a2_num(args, 1, q_int(0)), 0, "down"))
+        if months > 1000000 or months < -1000000:
+            return f2_num_error()
+        return fv_date(y2_moved(from, months, id == 662))
+    if id == 665 or id == 666:
+        var off = y2_weekend(FValue("missing", Decimal(0, 0), "", false))
+        var at = 2
+        if id == 666:
+            set at = 3
+            if len(args) > 2:
+                set off = y2_weekend(args[2])
+        if len(off) == 0:
+            return f2_num_error()
+        match y2_holidays(args, blocks, at, off):
+            None:
+                return f2_bad()
+            Some(h):
+                return y2_workday(from, fu_to_int(q_round(a2_num(args, 1, q_int(0)), 0, "down")), off, h)
+    let to = y2_day(args, 1)
+    if y2_far(to):
+        return f2_num_error()
+    match id:
+        658:
+            return fu_int_value(from - to)
+        659:
+            return fu_int_value(y2_days360(from, to, a2_flag(args, 2, false)))
+        660:
+            return y2_datedif(from, to, a2_text(args, 2, ""))
+        667:
+            return y2_yearfrac(from, to, a2_int(args, 2, 0))
+        _:
+            pass
+    var off = y2_weekend(FValue("missing", Decimal(0, 0), "", false))
+    var at = 2
+    if id == 664:
+        set at = 3
+        if len(args) > 2:
+            set off = y2_weekend(args[2])
+    if len(off) == 0:
+        return f2_num_error()
+    match y2_holidays(args, blocks, at, off):
+        None:
+            return f2_bad()
+        Some(h):
+            return fu_int_value(y2_networkdays(from, to, off, h))

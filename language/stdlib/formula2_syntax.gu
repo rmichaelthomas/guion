@@ -1,0 +1,565 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_syntax"
+import "std:formula2_registry"
+
+# std:formula2_syntax: compiles the sources of std:formula version 2 to a flat instruction list, which
+# formula2_eval runs. The language is in formula.gu's header; the tokens are formula_syntax.gu's, with
+# 35 for "&". There are no kinds to check: version 2 converts values when it runs.
+#
+# Operations (operation, destination, a, b, c): 1 + 2 - 3 * 4 / 5 & 7 == 8 != 9 < 10 <= 11 > 12 >=
+# (left, right); 13 negate; 15 move; 16 jump (a: target); 17 if-jump (a: condition, b: else target, c:
+# end target); 22 sum (a: first argument in args, b: how many); 23 power (base, exponent); 30 percent;
+# 100 + n: the call of the n-th entry of `infos` (a: first argument in args, b: how many).
+#
+# Slots while compiling are formula_syntax.gu's: constants, 100000 and up the reference keys, 200000 and
+# up the temporaries.
+
+record Range2:
+    ok: Bool
+    first: Text
+    last: Text
+    next: Int
+
+# What starts at token i when it is ref("a") or range(ref("a"), ref("b")): its keys and the token after.
+fn c2_cells(kinds: List[Int], texts: List[Text], i: Int) -> Range2:
+    let n = len(kinds)
+    if i + 3 < n and kinds[i] == 3 and texts[i] == "ref" and kinds[i + 1] == 10 and kinds[i + 2] == 2 and kinds[i + 3] == 11:
+        return Range2(true, texts[i + 2], texts[i + 2], i + 4)
+    if i + 11 < n and kinds[i] == 3 and texts[i] == "range" and kinds[i + 1] == 10:
+        let a = c2_cells(kinds, texts, i + 2)
+        if a.ok and a.next == i + 6 and kinds[i + 6] == 12:
+            let b = c2_cells(kinds, texts, i + 7)
+            if b.ok and b.next == i + 11 and kinds[i + 11] == 11:
+                return Range2(true, a.first, b.first, i + 12)
+    return Range2(false, "", "", i)
+
+fn c2_prec(k: Int) -> Int:
+    if k >= 26 and k <= 31:
+        return 1
+    if k == 35:
+        return 2
+    if k <= 21:
+        return 3
+    return 4
+
+fn c2_op(k: Int) -> Int:
+    if k == 35:
+        return 5
+    return k - 19
+
+# Whether a number of arguments suits a function; "" when it does, else what is wrong.
+pub fn f2_arity(name: Text, info: F2Info, count: Int) -> Text:
+    if count < info.low:
+        return f"{name} takes at least {info.low} {fs_plural(info.low)}"
+    if info.high >= 0 and count > info.high:
+        return f"{name} takes at most {info.high} {fs_plural(info.high)}"
+    return ""
+
+# The code of parameter i.
+pub fn f2_param(info: F2Info, i: Int) -> Int:
+    let n = len(info.params)
+    if n == 0:
+        return 5
+    if i < n:
+        return info.params[i]
+    if info.repeats == 0:
+        return info.params[n - 1]
+    return info.params[n - info.repeats + (i - n) % info.repeats]
+
+# What the first argument of a function with a form of its own asks, when it is a cell or a range.
+fn c2_ask_of(id: Int) -> Text:
+    if id == 751:
+        return "formula"
+    if id == 756:
+        return "formulas"
+    if id == 754:
+        return "sheet"
+    if (id >= 744 and id <= 747) or id == 749 or id == 757 or id == 954:
+        return "place"
+    return ""
+
+# Whether a single cell given to this parameter is read as a range of one cell, whose text is not a
+# number: SUM(A1) leaves out a text, where SUM("5") reads it.
+fn c2_as_range(id: Int, code: Int) -> Bool:
+    if code == 10 or code == 12:
+        return true
+    return code == 11 and ((id >= 400 and id < 500) or (id >= 784 and id <= 786))
+
+fn c2_same_name(a: Text, b: Text) -> Bool:
+    return text_lower_native(a) == text_lower_native(b)
+
+pub fn f2_compile(source: Text) -> Result[Formula, FormulaError]:
+    let bytes = bytes_from_text(source)
+    if len(bytes) > 8192:
+        return Err(fs_size_error(source, bytes))
+    let ascii = len(source) == len(bytes)
+    let lexed = fs_lex_in(bytes, ascii, 2)?
+    let kinds = lexed.kinds
+    let starts = lexed.starts
+    let ends = lexed.ends
+    let texts = lexed.texts
+
+    # The first constants: true, false, and an argument that was left out.
+    var consts: List[FValue] = [fv_bool(true), fv_bool(false), FValue("missing", Decimal(0, 0), "", false)]
+    var code: List[Int] = []
+    var argtab: List[Int] = []
+    var ref_keys: List[Text] = []
+    var refmap: Map[Text, Int] = {}
+    var ranges: List[FRange] = []
+    var rangemap: Map[Text, Int] = {}
+    var asks: List[FAsk] = []
+    var ask_slots: List[Int] = []
+    var askmap: Map[Text, Int] = {}
+    var infos: List[F2Info] = []
+    var changes = false
+    var dynamic = false
+    # The operands: a slot each, whether it may be several values, and the slot of what a subtotal
+    # leaves out of it (-1: nothing).
+    var os: List[Int] = []
+    var oa: List[Bool] = []
+    var om: List[Int] = []
+    # The operators: a token kind 20 to 35, 50 negate, 60 a group, 61 a call; and their tokens.
+    var opk: List[Int] = []
+    var opt: List[Int] = []
+    # The open calls: the entry of infos, arguments done, operands below, the if-jump (-1: none), the
+    # jump over the last part, the names of a LET before it, and its name waiting for a value.
+    var fi: List[Int] = []
+    var fc: List[Int] = []
+    var fb: List[Int] = []
+    var fj: List[Int] = []
+    var fe: List[Int] = []
+    var fl: List[Int] = []
+    var fw: List[Text] = []
+    var names: List[Text] = []
+    var nslots: List[Int] = []
+    var narrs: List[Bool] = []
+    # The token where an argument stands that is asked about instead of read.
+    var ask_at = -1
+    var ask_what = ""
+    var high = 0
+    var uses = 0
+    var i = 0
+    var expect = true
+    var completed = false
+    var closing = false
+
+    while true:
+        let kind = kinds[i]
+        set completed = false
+        set closing = false
+        if expect:
+            if kind == 1:
+                match fs_number_const(texts[i]):
+                    Ok(v):
+                        set consts = list_push(consts, v)
+                    Err(e):
+                        return Err(fs_err("E_FORMULA_LIMIT", "this number is outside the range of a Decimal", bytes, ascii, starts[i], ends[i]))
+                set os = list_push(os, len(consts) - 1)
+                set oa = list_push(oa, false)
+                set om = list_push(om, -1)
+                set i = i + 1
+                set expect = false
+                set completed = true
+            else if kind == 2:
+                set consts = list_push(consts, fv_text(texts[i]))
+                set os = list_push(os, len(consts) - 1)
+                set oa = list_push(oa, false)
+                set om = list_push(om, -1)
+                set i = i + 1
+                set expect = false
+                set completed = true
+            else if kind == 21 or kind == 10:
+                if len(opk) >= 200:
+                    return Err(fs_err("E_FORMULA_LIMIT", "the formula is nested too deeply", bytes, ascii, starts[i], ends[i]))
+                if kind == 21:
+                    set opk = list_push(opk, 50)
+                else:
+                    set opk = list_push(opk, 60)
+                set opt = list_push(opt, i)
+                set i = i + 1
+            else if (kind == 12 or (kind == 11 and kinds[i - 1] == 12)) and len(opk) > 0 and opk[len(opk) - 1] == 61:
+                # An argument that was left out.
+                set os = list_push(os, 2)
+                set oa = list_push(oa, false)
+                set om = list_push(om, -1)
+                set expect = false
+            else if kind == 11 and len(opk) > 0 and i > 0 and kinds[i - 1] == 10 and opk[len(opk) - 1] == 61:
+                set closing = true
+            else if kind == 3 or kind == 32 or kind == 33 or kind == 34:
+                let name = texts[i]
+                let called = kinds[i + 1] == 10
+                let cells = c2_cells(kinds, texts, i)
+                if cells.ok:
+                    set uses = uses + 1
+                    if uses > 1024:
+                        return Err(fs_err("E_FORMULA_LIMIT", "a formula may use ref and range at most 1024 times", bytes, ascii, starts[i], ends[cells.next - 1]))
+                    let after = kinds[cells.next]
+                    let whole = after == 11 or after == 12
+                    var slot = -1
+                    var mask = -1
+                    var several = false
+                    var what = ""
+                    var ranged = name == "range"
+                    if i == ask_at and whole:
+                        set what = ask_what
+                    else if whole and len(opk) > 0 and opk[len(opk) - 1] == 61 and i > 0 and (kinds[i - 1] == 10 or kinds[i - 1] == 12):
+                        let top = len(fi) - 1
+                        let info = infos[fi[top]]
+                        if c2_as_range(info.id, f2_param(info, fc[top])):
+                            set ranged = true
+                        if info.id == 403 and fc[top] > 0:
+                            set what = "skip"
+                    let rkey = f"{len(cells.first)}:{cells.first}{cells.last}"
+                    if what != "":
+                        let akey = what + " " + rkey
+                        match map_get(askmap, akey):
+                            Some(found):
+                                set slot = found
+                            None:
+                                set consts = list_push(consts, fv_empty())
+                                set slot = len(consts) - 1
+                                set askmap = map_set(askmap, akey, slot)
+                                set asks = list_push(asks, FAsk(what, cells.first, cells.last))
+                                set ask_slots = list_push(ask_slots, slot)
+                        set several = what == "formulas" and name == "range"
+                        if what == "skip":
+                            set mask = slot
+                            set slot = -1
+                    if slot < 0:
+                        if ranged:
+                            match map_get(rangemap, rkey):
+                                Some(found):
+                                    set slot = found
+                                None:
+                                    set consts = list_push(consts, FValue("block", Decimal(len(ranges), 0), "", false))
+                                    set slot = len(consts) - 1
+                                    set rangemap = map_set(rangemap, rkey, slot)
+                                    set ranges = list_push(ranges, FRange(cells.first, cells.last))
+                            set several = name == "range"
+                        else:
+                            match map_get(refmap, cells.first):
+                                Some(found):
+                                    set slot = 100000 + found
+                                None:
+                                    set slot = 100000 + len(ref_keys)
+                                    set refmap = map_set(refmap, cells.first, len(ref_keys))
+                                    set ref_keys = list_push(ref_keys, cells.first)
+                    set os = list_push(os, slot)
+                    set oa = list_push(oa, several)
+                    set om = list_push(om, mask)
+                    set i = cells.next
+                    set expect = false
+                    set completed = true
+                else if called and name == "ref":
+                    return Err(fs_err("E_FORMULA_SYNTAX", "ref is written ref(\"key\")", bytes, ascii, starts[i], ends[i]))
+                else if called and name == "range":
+                    return Err(fs_err("E_FORMULA_RANGE", "a range is range(ref(\"a\"), ref(\"b\"))", bytes, ascii, starts[i], ends[i]))
+                else if not called and (name == "true" or name == "false"):
+                    var slot = 0
+                    if name == "false":
+                        set slot = 1
+                    set os = list_push(os, slot)
+                    set oa = list_push(oa, false)
+                    set om = list_push(om, -1)
+                    set i = i + 1
+                    set expect = false
+                    set completed = true
+                else if not called:
+                    let top = len(fi) - 1
+                    if kinds[i + 1] == 12 and top >= 0 and opk[len(opk) - 1] == 61 and infos[fi[top]].id == 790 and fc[top] % 2 == 0 and (kinds[i - 1] == 10 or kinds[i - 1] == 12):
+                        # A name of LET: its value is the next argument.
+                        set fw = list_set(fw, top, name)
+                        set fc = list_set(fc, top, fc[top] + 1)
+                        set os = list_push(os, 2)
+                        set oa = list_push(oa, false)
+                        set om = list_push(om, -1)
+                        set i = i + 2
+                    else:
+                        var at = len(names) - 1
+                        while at >= 0 and not c2_same_name(names[at], name):
+                            set at = at - 1
+                        if at < 0:
+                            return Err(fs_err("E_FORMULA_SYNTAX", f"there is nothing named {name}", bytes, ascii, starts[i], ends[i]))
+                        set os = list_push(os, nslots[at])
+                        set oa = list_push(oa, narrs[at])
+                        set om = list_push(om, -1)
+                        set i = i + 1
+                        set expect = false
+                        set completed = true
+                else:
+                    match f2_lookup(name):
+                        None:
+                            return Err(fs_err("E_FORMULA_FUNCTION", f"there is no function named {name}", bytes, ascii, starts[i], ends[i]))
+                        Some(info):
+                            if len(opk) >= 200:
+                                return Err(fs_err("E_FORMULA_LIMIT", "the formula is nested too deeply", bytes, ascii, starts[i], ends[i]))
+                            if info.changes:
+                                set changes = true
+                            if info.id == 749 or info.id == 750 or info.id == 954:
+                                set dynamic = true
+                            set infos = list_push(infos, info)
+                            set opk = list_push(opk, 61)
+                            set opt = list_push(opt, i + 1)
+                            set fi = list_push(fi, len(infos) - 1)
+                            set fc = list_push(fc, 0)
+                            set fb = list_push(fb, len(os))
+                            set fj = list_push(fj, -1)
+                            set fe = list_push(fe, -1)
+                            set fl = list_push(fl, len(names))
+                            set fw = list_push(fw, "")
+                            if info.special:
+                                set ask_what = c2_ask_of(info.id)
+                                if ask_what != "":
+                                    set ask_at = i + 2
+                            set i = i + 2
+            else:
+                var message = "an expression is expected here"
+                if kind == 40:
+                    set message = "the formula ends where an expression is expected"
+                return Err(fs_err("E_FORMULA_SYNTAX", message, bytes, ascii, starts[i], ends[i]))
+        else:
+            var rp = 0
+            if (kind >= 20 and kind <= 23) or (kind >= 26 and kind <= 31) or kind == 35:
+                set rp = c2_prec(kind)
+            else if kind != 12 and kind != 11 and kind != 40:
+                return Err(fs_err("E_FORMULA_SYNTAX", "an operator, a comma or a closing parenthesis is expected here", bytes, ascii, starts[i], ends[i]))
+            while len(opk) > 0 and opk[len(opk) - 1] < 50 and c2_prec(opk[len(opk) - 1]) >= rp:
+                let tk = opk[len(opk) - 1]
+                set opk = list_slice(opk, 0, len(opk) - 1)
+                set opt = list_slice(opt, 0, len(opt) - 1)
+                let p = len(os) - 2
+                set code = fs_push5(code, c2_op(tk), 200000 + p, os[p], os[p + 1], 0)
+                let several = oa[p] or oa[p + 1]
+                set os = list_push(list_slice(os, 0, p), 200000 + p)
+                set oa = list_push(list_slice(oa, 0, p), several)
+                set om = list_push(list_slice(om, 0, p), -1)
+            if rp > 0:
+                set opk = list_push(opk, kind)
+                set opt = list_push(opt, i)
+                set i = i + 1
+                set expect = true
+            else if kind == 40:
+                if len(opk) > 0:
+                    let open = opt[len(opt) - 1]
+                    return Err(fs_err("E_FORMULA_SYNTAX", "this ( is never closed", bytes, ascii, starts[open], ends[open]))
+                break
+            else:
+                if len(opk) == 0:
+                    return Err(fs_err("E_FORMULA_SYNTAX", "this character has nothing to close or separate", bytes, ascii, starts[i], ends[i]))
+                if opk[len(opk) - 1] == 60:
+                    if kind == 12:
+                        return Err(fs_err("E_FORMULA_SYNTAX", "a comma is only used between the arguments of a call", bytes, ascii, starts[i], ends[i]))
+                    set opk = list_slice(opk, 0, len(opk) - 1)
+                    set opt = list_slice(opt, 0, len(opt) - 1)
+                    set i = i + 1
+                    set completed = true
+                else:
+                    let top = len(fi) - 1
+                    let info = infos[fi[top]]
+                    let k = fc[top]
+                    let base = fb[top]
+                    let dst = 200000 + base
+                    if info.id == 2 and k == 0 and not oa[len(oa) - 1] and kind == 12:
+                        # One condition: only the part it picks is worked out.
+                        set fj = list_set(fj, top, len(code))
+                        set code = fs_push5(code, 17, dst, os[base], 0, 0)
+                        set os = list_slice(os, 0, base)
+                        set oa = list_slice(oa, 0, base)
+                        set om = list_slice(om, 0, base)
+                    else if info.id == 2 and fj[top] >= 0 and k < 3:
+                        set code = fs_push5(code, 15, dst, os[base], 0, 0)
+                        if oa[base]:
+                            set fw = list_set(fw, top, "several")
+                        if k == 1:
+                            set fe = list_set(fe, top, len(code))
+                            set code = fs_push5(code, 16, 0, 0, 0, 0)
+                            set code = list_set(code, fj[top] + 3, len(code))
+                        set os = list_slice(os, 0, base)
+                        set oa = list_slice(oa, 0, base)
+                        set om = list_slice(om, 0, base)
+                    else if info.id == 790 and k % 2 == 1:
+                        let at = len(os) - 1
+                        set names = list_push(names, fw[top])
+                        set nslots = list_push(nslots, os[at])
+                        set narrs = list_push(narrs, oa[at])
+                    if k == 0 and ((info.id >= 744 and info.id <= 747) or info.id == 749) and len(code) >= 5:
+                        # ROW(INDIRECT(..)) wants the place, not what is in it.
+                        let last = len(code) - 5
+                        if code[last] >= 100 and code[last + 1] == os[len(os) - 1]:
+                            let inner = infos[code[last] - 100].id
+                            if inner == 749 or inner == 750:
+                                set code = list_set(code, last + 4, 1)
+                    set fc = list_set(fc, top, k + 1)
+                    if kind == 12:
+                        set i = i + 1
+                        set expect = true
+                    else:
+                        set closing = true
+        if closing:
+            let top = len(fi) - 1
+            let info = infos[fi[top]]
+            var argc = fc[top]
+            let base = fb[top]
+            let dst = 200000 + base
+            let open = opt[len(opt) - 1]
+            let wrong = f2_arity(texts[open - 1], info, argc)
+            if wrong != "":
+                return Err(fs_err("E_FORMULA_ARITY", wrong, bytes, ascii, starts[open - 1], ends[i]))
+            var several = info.several and info.id != 2 and info.id != 790 and info.id != 746 and info.id != 747
+            if info.id == 2 and fj[top] >= 0:
+                if argc == 2:
+                    set code = fs_push5(code, 15, dst, 1, 0, 0)
+                set code = list_set(code, fj[top] + 4, len(code))
+                set code = list_set(code, fe[top] + 2, len(code))
+                set several = fw[top] == "several"
+            else if info.id == 790:
+                if argc % 2 == 0:
+                    return Err(fs_err("E_FORMULA_ARITY", "let ends with the value to give back", bytes, ascii, starts[open - 1], ends[i]))
+                let at = len(os) - 1
+                set code = fs_push5(code, 15, dst, os[at], 0, 0)
+                set several = oa[at]
+                set names = list_slice(names, 0, fl[top])
+                set nslots = list_slice(nslots, 0, fl[top])
+                set narrs = list_slice(narrs, 0, fl[top])
+            else if info.id == 757:
+                # ISREF: known from the way it is written.
+                var slot = 1
+                if len(asks) > 0 and os[base] < 100000:
+                    for s in ask_slots:
+                        if s == os[base]:
+                            set slot = 0
+                set code = fs_push5(code, 15, dst, slot, 0, 0)
+            else:
+                if argc == 0 and (info.id == 746 or info.id == 747 or info.id == 754 or info.id == 755):
+                    # The formula's own place.
+                    var what = "place"
+                    if info.id == 754:
+                        set what = "sheet"
+                    if info.id == 755:
+                        set what = "sheets"
+                    set consts = list_push(consts, fv_empty())
+                    set asks = list_push(asks, FAsk(what, "", ""))
+                    set ask_slots = list_push(ask_slots, len(consts) - 1)
+                    set os = list_push(os, len(consts) - 1)
+                    set oa = list_push(oa, false)
+                    set om = list_push(om, -1)
+                    set argc = 1
+                let first = len(argtab)
+                var j = 0
+                while j < argc:
+                    set argtab = list_push(argtab, os[base + j])
+                    if oa[base + j]:
+                        let pcode = f2_param(info, j)
+                        if pcode < 10 or info.id == 746 or info.id == 747:
+                            set several = true
+                    set j = j + 1
+                if info.id == 403:
+                    # What each range leaves out follows the arguments; 0 stands for nothing.
+                    set j = 0
+                    while j < argc:
+                        if om[base + j] >= 0:
+                            set argtab = list_push(argtab, om[base + j])
+                        else:
+                            set argtab = list_push(argtab, 2)
+                        set j = j + 1
+                if info.id == 1:
+                    set code = fs_push5(code, 22, dst, first, argc, 0)
+                else if info.id == 3 or info.id == 951:
+                    set code = fs_push5(code, 23, dst, os[base], os[base + 1], 0)
+                else if info.id == 952:
+                    set code = fs_push5(code, 30, dst, os[base], 0, 0)
+                else:
+                    set code = fs_push5(code, 100 + fi[top], dst, first, argc, 0)
+            set os = list_push(list_slice(os, 0, base), dst)
+            set oa = list_push(list_slice(oa, 0, base), several)
+            set om = list_push(list_slice(om, 0, base), -1)
+            set opk = list_slice(opk, 0, len(opk) - 1)
+            set opt = list_slice(opt, 0, len(opt) - 1)
+            set fi = list_slice(fi, 0, top)
+            set fc = list_slice(fc, 0, top)
+            set fb = list_slice(fb, 0, top)
+            set fj = list_slice(fj, 0, top)
+            set fe = list_slice(fe, 0, top)
+            set fl = list_slice(fl, 0, top)
+            set fw = list_slice(fw, 0, top)
+            set i = i + 1
+            set expect = false
+            set completed = true
+        if completed:
+            while len(opk) > 0 and opk[len(opk) - 1] == 50:
+                let p = len(os) - 1
+                set code = fs_push5(code, 13, 200000 + p, os[p], 0, 0)
+                set os = list_set(os, p, 200000 + p)
+                set om = list_set(om, p, -1)
+                set opk = list_slice(opk, 0, len(opk) - 1)
+                set opt = list_slice(opt, 0, len(opt) - 1)
+        if len(os) > high:
+            set high = len(os)
+
+    let nconst = len(consts)
+    let nref = len(ref_keys)
+    var m = 0
+    while m < len(argtab):
+        set argtab = list_set(argtab, m, fs_slot(argtab[m], nconst, nref))
+        set m = m + 1
+    let split = c2_split(code, nconst, nref)
+    let result = fs_slot(os[0], nconst, nref)
+    let start = fs_registers(consts, nref + high + 1)
+    return Ok(Formula(2, source, c2_canonical(bytes, lexed), split[0], split[1], split[2], split[3], split[4], argtab, start, ref_keys, ranges, result, nconst, asks, ask_slots, infos, oa[0], changes, dynamic))
+
+# The instructions with their slots renumbered and their jumps counted in instructions, a list a field.
+fn c2_split(code: List[Int], nconst: Int, nref: Int) -> List[List[Int]]:
+    var ops: List[Int] = []
+    var dsts: List[Int] = []
+    var as_: List[Int] = []
+    var bs: List[Int] = []
+    var cs: List[Int] = []
+    var pc = 0
+    while pc < len(code):
+        let op = code[pc]
+        var a = code[pc + 2]
+        var b = code[pc + 3]
+        var c = code[pc + 4]
+        if op == 16:
+            set a = a // 5
+        else if op == 17:
+            set a = fs_slot(a, nconst, nref)
+            set b = b // 5
+            set c = c // 5
+        else if op != 22 and op < 100:
+            set a = fs_slot(a, nconst, nref)
+            set b = fs_slot(b, nconst, nref)
+        set ops = list_push(ops, op)
+        set dsts = list_push(dsts, fs_slot(code[pc + 1], nconst, nref))
+        set as_ = list_push(as_, a)
+        set bs = list_push(bs, b)
+        set cs = list_push(cs, c)
+        set pc = pc + 5
+    return [ops, dsts, as_, bs, cs]
+
+# The source with one space around each operator and after each comma, and none elsewhere.
+fn c2_canonical(bytes: Bytes, lx: FLex) -> Text:
+    var pieces: List[Text] = []
+    var k = 0
+    while k < len(lx.kinds) - 1:
+        let t = lx.kinds[k]
+        let own = fs_slice(bytes, lx.starts[k], lx.ends[k])
+        if t == 12:
+            set pieces = list_push(pieces, ", ")
+        else if (t >= 20 and t <= 31) or t == 35:
+            var binary = true
+            if t == 21:
+                set binary = false
+                if k > 0:
+                    let p = lx.kinds[k - 1]
+                    set binary = p == 1 or p == 2 or p == 3 or p == 11
+            if binary:
+                set pieces = list_push(pieces, " " + own + " ")
+            else:
+                set pieces = list_push(pieces, own)
+        else:
+            set pieces = list_push(pieces, own)
+        set k = k + 1
+    return text_join_native(pieces, "")
