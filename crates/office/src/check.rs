@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use crate::looks::color;
 use crate::text::{Block, Format, OfficeText, Run, Section};
 use crate::Error;
 
@@ -38,28 +39,19 @@ fn number(value: &str) -> bool {
         .is_ok_and(|v| v.is_finite() && v.abs() <= 100_000.0)
 }
 
-fn color(value: &str) -> bool {
-    value.len() == 7
-        && value.starts_with('#')
-        && value
-            .bytes()
-            .skip(1)
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Whether a value is one this key has; `None` for a key there is not.
 fn fits(key: &str, value: &str) -> Option<bool> {
     let flag = || value == "true" || value == "false";
     Some(match key {
         "bold" | "italic" | "underline" | "strike" | "small_caps" | "all_caps" | "hidden"
-        | "rtl" | "code" | "keep_next" | "keep_together" | "page_break_before" | "header" => flag(),
+        | "rtl" | "code" | "keep_next" | "keep_together" | "page_break_before"
+        | "contextual_spacing" | "header" => flag(),
         "position" => matches!(value, "super" | "sub" | "normal"),
         "color" | "background" => color(value),
         "highlight" => value == "none" || color(value),
         "size" => number(value) && !value.starts_with(['-', '+']),
-        "indent_left" | "indent_right" | "indent_first" | "space_before" | "space_after" => {
-            number(value)
-        }
+        "indent_left" | "indent_right" | "indent_first" | "space_before" | "space_after"
+        | "letter_spacing" => number(value),
         "line_height" => {
             let value = value.trim_start_matches(['>', '=']);
             number(value) && !value.starts_with(['-', '+'])
@@ -67,6 +59,17 @@ fn fits(key: &str, value: &str) -> Option<bool> {
         "align" => matches!(value, "start" | "end" | "center" | "justify"),
         "direction" => matches!(value, "ltr" | "rtl"),
         "borders" => matches!(value, "all" | "none"),
+        "border_top" | "border_left" | "border_bottom" | "border_right" | "border_between"
+        | "border_inside_h" | "border_inside_v" => crate::looks::line(value).is_ok(),
+        "tabs" => crate::looks::tabs(value).is_some_and(|t| t.iter().all(|t| t.kind != "clear")),
+        "padding_top" | "padding_left" | "padding_bottom" | "padding_right" | "tab_distance" => {
+            number(value) && !value.starts_with(['-', '+'])
+        }
+        "height" => {
+            let least = value.strip_prefix('=').or_else(|| value.strip_prefix(">="));
+            least.is_some_and(|v| number(v) && !v.starts_with(['-', '+']))
+        }
+        "width" => crate::looks::share(value).is_some_and(|v| v <= 100.0),
         "wrap" => matches!(value, "left" | "right"),
         "outline" => matches!(value.as_bytes(), [b'1'..=b'9']),
         "language" => crate::text::language(value),
@@ -89,6 +92,7 @@ const LETTERS: &[&str] = &[
     "color",
     "highlight",
     "size",
+    "letter_spacing",
     "font",
     "language",
     "code",
@@ -106,7 +110,39 @@ const PARAGRAPH: &[&str] = &[
     "keep_next",
     "keep_together",
     "page_break_before",
+    "contextual_spacing",
     "background",
+    "border_top",
+    "border_left",
+    "border_bottom",
+    "border_right",
+    "border_between",
+    "tabs",
+];
+const TABLE: &[&str] = &[
+    "borders",
+    "border_top",
+    "border_left",
+    "border_bottom",
+    "border_right",
+    "border_inside_h",
+    "border_inside_v",
+    "padding_top",
+    "padding_left",
+    "padding_bottom",
+    "padding_right",
+];
+const CELL: &[&str] = &[
+    "background",
+    "borders",
+    "border_top",
+    "border_left",
+    "border_bottom",
+    "border_right",
+    "padding_top",
+    "padding_left",
+    "padding_bottom",
+    "padding_right",
 ];
 
 fn format(what: &str, format: &Format, keys: &[&[&str]]) -> Result<(), Error> {
@@ -232,7 +268,10 @@ impl Check<'_> {
                 ],
             )?;
             match block.kind.as_str() {
-                "table" => format("a table", &block.format, &[&["align", "borders"]])?,
+                "table" => {
+                    let own = &["align", "indent_left", "width"];
+                    format("a table", &block.format, &[own, TABLE])?;
+                }
                 "contents" => format("a contents list", &block.format, &[&["levels"]])?,
                 _ => format("a paragraph", &block.format, &[PARAGRAPH])?,
             }
@@ -246,7 +285,11 @@ impl Check<'_> {
             self.change(&block.deleted, "delete")?;
             block.runs.iter().try_for_each(|run| self.run(run, body))?;
             for row in &block.rows {
-                format("a row", &row.format, &[&["header", "inserted", "deleted"]])?;
+                format(
+                    "a row",
+                    &row.format,
+                    &[&["header", "inserted", "deleted", "height", "keep_together"]],
+                )?;
                 for (key, kind) in [("inserted", "insert"), ("deleted", "delete")] {
                     self.change(row.format.get(key).map_or("", String::as_str), kind)?;
                 }
@@ -259,7 +302,7 @@ impl Check<'_> {
                             &["top", "middle", "bottom"],
                         )?;
                     }
-                    format("a cell", &said, &[&["background", "borders"]])?;
+                    format("a cell", &said, &[CELL])?;
                     if cell.column_span > 1000 || cell.row_span > 1_000_000 {
                         return Err(Error::limit("cells joined"));
                     }
@@ -319,8 +362,11 @@ pub(crate) fn check(text: &OfficeText) -> Result<(), Error> {
             .collect(),
         lists: text.lists.iter().map(|l| l.id.as_str()).collect(),
     };
-    let look = &[LETTERS, PARAGRAPH];
-    format("its defaults", &text.defaults, look)?;
+    format(
+        "its defaults",
+        &text.defaults,
+        &[LETTERS, PARAGRAPH, &["tab_distance"]],
+    )?;
     let mut ids = HashSet::new();
     for style in &text.styles {
         one_of(
@@ -335,7 +381,7 @@ pub(crate) fn check(text: &OfficeText) -> Result<(), Error> {
             )));
         }
         let keys: &[&[&str]] = if style.kind == "table" {
-            &[LETTERS, PARAGRAPH, &["borders"]]
+            &[LETTERS, PARAGRAPH, TABLE]
         } else {
             &[LETTERS, PARAGRAPH, &["outline"]]
         };

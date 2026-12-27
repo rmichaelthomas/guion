@@ -97,6 +97,9 @@ fn text_properties(format: &Format) -> String {
     if let Some(size) = number(format, "size").filter(|s| *s > 0.0) {
         add("fo:font-size", &pt(size));
     }
+    if let Some(value) = number(format, "letter_spacing") {
+        add("fo:letter-spacing", &pt(value));
+    }
     if let Some(value) = yes("italic") {
         add("fo:font-style", if value { "italic" } else { "normal" });
     }
@@ -191,6 +194,9 @@ fn paragraph_properties(format: &Format) -> String {
             add(name, if value == "true" { on } else { "auto" });
         }
     }
+    if let Some(value) = get("contextual_spacing") {
+        add("style:contextual-spacing", value);
+    }
     if let Some(color) = get("background") {
         add("fo:background-color", color);
     }
@@ -198,7 +204,99 @@ fn paragraph_properties(format: &Format) -> String {
         let mode = if direction == "rtl" { "rl-tb" } else { "lr-tb" };
         add("style:writing-mode", mode);
     }
+    if let Some(value) = number(format, "tab_distance") {
+        add("style:tab-stop-distance", &pt(value));
+    }
+    if let Some(between) = get("border_between") {
+        let joined = if between == "none" { "true" } else { "false" };
+        add("style:join-border", joined);
+    }
+    for side in SIDES {
+        if let Some(value) = get(&format!("border_{side}")) {
+            line_attributes(&mut out, side, value);
+            if let Ok(Some(line)) = crate::looks::line(value) {
+                let _ = write!(out, " fo:padding-{side}=\"{}\"", pt(line.space));
+            }
+        }
+    }
     out
+}
+
+const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+
+fn line_attributes(out: &mut String, side: &str, value: &str) {
+    match crate::looks::line(value) {
+        Ok(Some(line)) => {
+            let width = line.eighths() as f64 / 8.0;
+            let style = if line.style == "single" {
+                "solid"
+            } else {
+                &line.style
+            };
+            let whole = if style == "double" {
+                width * 3.0
+            } else {
+                width
+            };
+            let _ = write!(
+                out,
+                " fo:border-{side}=\"{} {style} {}\"",
+                pt(whole),
+                line.color
+            );
+            if style == "double" {
+                let each = pt(width);
+                let _ = write!(
+                    out,
+                    " style:border-line-width-{side}=\"{each} {each} {each}\""
+                );
+            }
+        }
+        Ok(None) => {
+            let _ = write!(out, " fo:border-{side}=\"none\"");
+        }
+        Err(()) => {}
+    }
+}
+
+/// The places tabs go to, which stand inside a paragraph's properties.
+fn tab_stops(format: &Format) -> String {
+    let Some(stops) = format.get("tabs").and_then(|v| crate::looks::tabs(v)) else {
+        return String::new();
+    };
+    let mut out = String::from("<style:tab-stops>");
+    for stop in &stops {
+        let kind = match stop.kind.as_str() {
+            "center" => " style:type=\"center\"",
+            "right" => " style:type=\"right\"",
+            "decimal" => " style:type=\"char\" style:char=\".\"",
+            _ => "",
+        };
+        let fill = match stop.fill.as_str() {
+            "dots" => " style:leader-style=\"dotted\" style:leader-text=\".\"",
+            "dashes" => " style:leader-style=\"dash\" style:leader-text=\"-\"",
+            "line" => " style:leader-style=\"solid\" style:leader-text=\"_\"",
+            _ => "",
+        };
+        let _ = write!(
+            out,
+            "<style:tab-stop style:position=\"{}\"{kind}{fill}/>",
+            pt(stop.at)
+        );
+    }
+    out.push_str("</style:tab-stops>");
+    out
+}
+
+/// A paragraph's properties as an element, or nothing where nothing is said.
+fn paragraph_element(attributes: &str, stops: &str) -> String {
+    match (attributes.is_empty(), stops.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("<style:paragraph-properties{attributes}/>"),
+        _ => {
+            format!("<style:paragraph-properties{attributes}>{stops}</style:paragraph-properties>")
+        }
+    }
 }
 
 /// A page a paragraph or table is to begin: its master, and the number it starts from.
@@ -342,9 +440,11 @@ impl<'a> Writing<'a> {
             inner.push_str(&page.number());
             let _ = write!(open, " style:master-page-name=\"{}\"", page.master);
         }
-        if inner.is_empty() && page.is_none() {
+        let stops = tab_stops(format);
+        if inner.is_empty() && stops.is_empty() && page.is_none() {
             return named;
         }
+        let inner = paragraph_element(&inner, &stops);
         let parent = if named.is_empty() {
             String::new()
         } else {
@@ -353,7 +453,7 @@ impl<'a> Writing<'a> {
         self.automatic.style(
             "AP",
             "paragraph",
-            &format!("{parent}{open}><style:paragraph-properties{inner}/></style:style>"),
+            &format!("{parent}{open}>{inner}</style:style>"),
         )
     }
 
@@ -988,6 +1088,15 @@ impl<'a> Writing<'a> {
             _ if total > 0.0 => properties.push_str(" table:align=\"left\""),
             _ => {}
         }
+        if let Some(indent) = number(&block.format, "indent_left") {
+            let _ = write!(properties, " fo:margin-left=\"{}\"", pt(indent));
+            if total <= 0.0 && !block.format.contains_key("align") {
+                properties.push_str(" table:align=\"left\"");
+            }
+        }
+        if let Some(share) = block.format.get("width") {
+            let _ = write!(properties, " style:rel-width=\"{}\"", attribute(share));
+        }
         let mut open = String::new();
         if let Some(page) = &page {
             properties.push_str(&page.number());
@@ -1023,7 +1132,6 @@ impl<'a> Writing<'a> {
                 None => self.out.push_str("<table:table-column/>"),
             }
         }
-        let edges = self.borders(block);
         let mut above: Vec<usize> = vec![0; count];
         let is_header = |at: usize| {
             block
@@ -1035,7 +1143,30 @@ impl<'a> Writing<'a> {
             if is_header(at) && (at == 0 || !is_header(at - 1)) {
                 self.out.push_str("<table:table-header-rows>");
             }
-            self.out.push_str("<table:table-row>");
+            let mut properties = String::new();
+            if let Some(height) = row.format.get("height") {
+                let name = if height.starts_with('>') {
+                    "min-row-height"
+                } else {
+                    "row-height"
+                };
+                if let Ok(points) = height.trim_start_matches(['>', '=']).parse::<f64>() {
+                    let _ = write!(properties, " style:{name}=\"{}\"", pt(points));
+                }
+            }
+            if row.format.get("keep_together").is_some_and(|k| k == "true") {
+                properties.push_str(" fo:keep-together=\"always\"");
+            }
+            if properties.is_empty() {
+                self.out.push_str("<table:table-row>");
+            } else {
+                let style = self.automatic.style(
+                    "AR",
+                    "table-row",
+                    &format!("><style:table-row-properties{properties}/></style:style>"),
+                );
+                let _ = write!(self.out, "<table:table-row table:style-name=\"{style}\">");
+            }
             let mut column = 0;
             let mut cells = row.cells.iter();
             loop {
@@ -1053,7 +1184,7 @@ impl<'a> Writing<'a> {
                         None => break,
                     }
                 };
-                self.cell(cell, &edges)?;
+                self.cell(cell, &block.format)?;
                 let wide = cell.column_span.max(1);
                 for _ in 1..wide {
                     self.out.push_str("<table:covered-table-cell/>");
@@ -1079,25 +1210,7 @@ impl<'a> Writing<'a> {
         Ok(())
     }
 
-    /// The borders a table gives its cells: its own, or its named style's.
-    fn borders(&self, block: &Block) -> String {
-        if let Some(own) = block.format.get("borders") {
-            return own.clone();
-        }
-        let mut next = block.style.as_str();
-        for _ in 0..32 {
-            let Some(style) = self.text.style(next) else {
-                break;
-            };
-            if let Some(found) = style.format.get("borders") {
-                return found.clone();
-            }
-            next = &style.based_on;
-        }
-        String::new()
-    }
-
-    fn cell(&mut self, cell: &Cell, edges: &str) -> Result<(), Error> {
+    fn cell(&mut self, cell: &Cell, table: &Format) -> Result<(), Error> {
         let mut properties = String::new();
         if let Some(color) = cell.format.get("background") {
             let _ = write!(properties, " fo:background-color=\"{}\"", attribute(color));
@@ -1107,10 +1220,33 @@ impl<'a> Writing<'a> {
             Some("bottom") => properties.push_str(" style:vertical-align=\"bottom\""),
             _ => {}
         }
-        match cell.format.get("borders").map_or(edges, String::as_str) {
-            "all" => properties.push_str(" fo:padding=\"3pt\" fo:border=\"0.5pt solid #000000\""),
-            "none" => properties.push_str(" fo:border=\"none\""),
-            _ => {}
+        let get = |key: &str| cell.format.get(key).or_else(|| table.get(key));
+        let mut lined = false;
+        match get("borders").map(String::as_str) {
+            Some("none") => properties.push_str(" fo:border=\"none\""),
+            Some(_) => {
+                lined = true;
+                properties.push_str(" fo:border=\"0.5pt solid #000000\"");
+            }
+            None => {
+                for side in SIDES {
+                    if let Some(value) = cell.format.get(&format!("border_{side}")) {
+                        lined |= value != "none";
+                        line_attributes(&mut properties, side, value);
+                    }
+                }
+            }
+        }
+        let mut stands = false;
+        for side in SIDES {
+            let padding = get(&format!("padding_{side}")).and_then(|v| v.parse::<f64>().ok());
+            if let Some(padding) = padding {
+                stands = true;
+                let _ = write!(properties, " fo:padding-{side}=\"{}\"", pt(padding));
+            }
+        }
+        if (lined || cell.format.contains_key("background")) && !stands {
+            properties.push_str(" fo:padding=\"3pt\"");
         }
         self.out.push_str("<table:table-cell");
         if !properties.is_empty() {
@@ -1418,9 +1554,7 @@ fn both_properties(format: &Format, paragraph: bool) -> String {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let inner = paragraph_properties(&kept);
-        if !inner.is_empty() {
-            let _ = write!(out, "<style:paragraph-properties{inner}/>");
-        }
+        out.push_str(&paragraph_element(&inner, &tab_stops(&kept)));
     }
     let inner = text_properties(format);
     if !inner.is_empty() {
@@ -1575,6 +1709,10 @@ fn layout_xml(name: &str, section: &Section) -> String {
 }
 
 pub(crate) fn write(text: &OfficeText) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let mut own = text.clone();
+    crate::looks::flatten_tables(&mut own);
+    crate::looks::shift_tabs(&mut own, -1.0);
+    let text = &own;
     let mut writing = Writing {
         text,
         out: String::new(),

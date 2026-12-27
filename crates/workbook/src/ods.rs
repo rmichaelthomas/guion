@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use super::dates::{self, Shows};
+use super::extras::{joined, tidied, LineLook, Note, Span};
 use super::formula::from_open_formula;
+use super::ods_rules::rules_of;
 use super::table::{by_number, Table};
 use super::xlsx::{Events, Piece};
 use super::{
@@ -16,8 +18,14 @@ use guion_office::xml::{parse, Node};
 use guion_office::Parts;
 use guion_sort::ColdSort as _;
 
-/// A run of styled blank cells longer than this is the padding programs write, and is dropped.
-const BLANK_RUN: u32 = 64;
+/// A run of styled blank cells longer than this is the padding programs write. One that goes on to
+/// where no one works is the look of its whole row.
+const BLANK_RUN: u32 = 256;
+const FAR_COLUMN: u32 = 1_000;
+/// As many styled blank rows that are alike are padding too.
+const BLANK_ROWS: u32 = 4_096;
+/// The look of more rows than this is the look of the sheet, which its columns give as well.
+const LOOK_ROWS: u32 = 65_536;
 
 /// A length such as `2.5cm` in points.
 fn points(value: &str) -> Option<f64> {
@@ -45,7 +53,7 @@ pub(super) fn characters(points: f64) -> f64 {
     hundredths(((points / 72.0 * 96.0 - 5.0) / 7.0).clamp(0.0, 255.0))
 }
 
-fn color(value: Option<&str>) -> String {
+pub(super) fn color(value: Option<&str>) -> String {
     match value {
         Some(v)
             if v.len() == 7
@@ -192,16 +200,68 @@ struct CellStyleSource {
 struct Styles {
     formats: Table<String>,
     cells: Table<CellStyleSource>,
+    /// The name a cell style goes by in the file, by the name people see.
+    shown: Table<String>,
     columns: Table<f64>,
     rows: Table<f64>,
+    /// The heights that follow from what the rows hold, too.
+    any_rows: Table<f64>,
     hidden_tables: Table<bool>,
+    tab_colors: Table<String>,
+    /// The family each font face stands for.
+    faces: Table<String>,
+    /// What a cell style that says nothing is shown in.
+    usual: Vec<(String, String)>,
     made: Table<u32>,
 }
 
 impl Styles {
+    fn take_faces(&mut self, holder: &Node) {
+        for face in holder.all("style:font-face") {
+            let family = face.attr("svg:font-family").unwrap_or("");
+            let family = family.split(',').next().unwrap_or("").trim();
+            let family = family.trim_matches(['\'', '"']);
+            if let (Some(name), false) = (face.attr("style:name"), family.is_empty()) {
+                self.faces.insert(name, family.to_owned());
+            }
+        }
+    }
+
+    fn face(&self, name: Option<&str>) -> String {
+        let name = name.unwrap_or("");
+        self.faces
+            .get(name)
+            .map_or_else(|| name.to_owned(), String::clone)
+    }
+
+    /// The font of the cells that name none, and its size.
+    fn usual_font(&self) -> (String, f64) {
+        let own = self.cells.get("Default").map(|s| s.attributes.as_slice());
+        let find = |key: &str| {
+            own.unwrap_or(&[])
+                .iter()
+                .chain(&self.usual)
+                .find(|(n, _)| n == key)
+                .map(|(_, v)| v.as_str())
+        };
+        let size = find("fo:font-size").and_then(points);
+        (
+            self.face(find("style:font-name")),
+            size.filter(|p| (0.0..=409.0).contains(p))
+                .map_or(0.0, hundredths),
+        )
+    }
+
     /// Takes the styles under an element that holds `style:style` and data styles.
     fn take(&mut self, holder: &Node, budget: &Budget) -> Result<(), Error> {
         for node in &holder.children {
+            if node.name == "style:default-style" && node.attr("style:family") == Some("table-cell")
+            {
+                for properties in &node.children {
+                    let said = properties.attributes.iter().take(64).cloned();
+                    self.usual.extend(said);
+                }
+            }
             let Some(name) = node.attr("style:name") else {
                 continue;
             };
@@ -227,6 +287,11 @@ impl Styles {
                             .attributes
                             .extend(properties.attributes.iter().take(64).cloned());
                     }
+                    // A rule names a style as people see it, which LibreOffice writes apart from the
+                    // name the file uses when that one had to be spelled out.
+                    if let Some(shown) = node.attr("style:display-name") {
+                        self.shown.insert(shown, name.to_owned());
+                    }
                     self.cells.insert(name, source);
                 }
                 Some("table-column") => {
@@ -245,17 +310,21 @@ impl Styles {
                     if let Some(height) = properties
                         .and_then(|p| p.attr("style:row-height"))
                         .and_then(points)
-                        .filter(|h| fixed && (0.0..=409.0).contains(h))
+                        .filter(|h| (0.0..=409.0).contains(h))
                     {
-                        self.rows.insert(name, hundredths(height));
+                        self.any_rows.insert(name, hundredths(height));
+                        if fixed {
+                            self.rows.insert(name, hundredths(height));
+                        }
                     }
                 }
                 Some("table") => {
-                    let hidden = node
-                        .child("style:table-properties")
-                        .and_then(|p| p.attr("table:display"))
-                        == Some("false");
+                    let properties = node.child("style:table-properties");
+                    let hidden = properties.and_then(|p| p.attr("table:display")) == Some("false");
                     self.hidden_tables.insert(name, hidden);
+                    let tab = properties
+                        .and_then(|p| p.attr("table:tab-color").or_else(|| p.attr("tab-color")));
+                    self.tab_colors.insert(name, color(tab));
                 }
                 _ => {}
             }
@@ -311,7 +380,12 @@ impl Styles {
             bold: attribute("fo:font-weight") == Some("bold"),
             italic: attribute("fo:font-style") == Some("italic"),
             underline: attribute("style:text-underline-style").is_some_and(|v| v != "none"),
-            font_name: own("style:font-name").unwrap_or("").to_owned(),
+            strike: attribute("style:text-line-through-style").is_some_and(|v| v != "none"),
+            // LibreOffice takes one step of a spreadsheet for 7.5 points.
+            indent: attribute("fo:margin-left")
+                .and_then(points)
+                .map_or(0, |p| (p / 7.5).round().clamp(0.0, 250.0) as u32),
+            font_name: self.face(own("style:font-name").or_else(|| own("fo:font-family"))),
             font_size: own("fo:font-size")
                 .and_then(points)
                 .filter(|p| (0.0..=409.0).contains(p))
@@ -403,6 +477,7 @@ struct Pending {
     text: String,
     paragraphs: usize,
     covered: bool,
+    note: Option<Note>,
 }
 
 struct RowCell {
@@ -432,8 +507,9 @@ fn database_range(value: &str) -> Option<(String, Range)> {
     Some((sheet, range))
 }
 
-/// The rows and columns frozen for each sheet, from `settings.xml`.
-fn frozen(settings: &Node) -> Table<(u32, u32)> {
+/// The rows and columns frozen for each sheet, and whether its grid is not drawn, from
+/// `settings.xml`.
+fn frozen(settings: &Node) -> Table<(u32, u32, bool)> {
     let mut out = Table::default();
     let mut maps = Vec::new();
     settings.find_all("config:config-item-map-named", &mut maps);
@@ -463,7 +539,12 @@ fn frozen(settings: &Node) -> Table<(u32, u32)> {
             } else {
                 0
             };
-            out.insert(sheet, (rows, columns));
+            let grid = entry
+                .children
+                .iter()
+                .find(|c| c.attr("config:name") == Some("ShowGrid"));
+            let bare = grid.is_some_and(|c| c.text_content() == "false");
+            out.insert(sheet, (rows, columns, bare));
         }
     }
     out
@@ -560,18 +641,27 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
     let mut styles = Styles::default();
     if let Some(data) = budget.part(parts, "styles.xml")? {
         let tree = parse(&data)?;
+        if let Some(holder) = tree.child("office:font-face-decls") {
+            styles.take_faces(holder);
+        }
         for holder in ["office:styles", "office:automatic-styles"] {
             if let Some(holder) = tree.child(holder) {
                 styles.take(holder, budget)?;
             }
         }
     }
+    if let Some(holder) = subtree(&content, "office:font-face-decls")? {
+        styles.take_faces(&holder);
+    }
     if let Some(holder) = subtree(&content, "office:automatic-styles")? {
         styles.take(&holder, budget)?;
     }
 
+    let (font_name, font_size) = styles.usual_font();
     let mut out = Workbook {
         format: "ods".to_owned(),
+        font_name,
+        font_size,
         ..Workbook::default()
     };
     if let Some(settings) = subtree(&content, "table:calculation-settings")? {
@@ -596,6 +686,12 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
     let mut heights: Vec<(u32, f64)> = Vec::new();
     let mut cell: Option<Pending> = None;
     let mut annotation = 0usize;
+    let mut author = false;
+    let mut row_look = 0u32;
+    let mut row_hidden = false;
+    // The rules are read as trees.
+    let mut held: Vec<Node> = Vec::new();
+    let mut nodes = 0usize;
     let mut filters: Vec<(String, Range)> = Vec::new();
     while let Some(piece) = events.next()? {
         match piece {
@@ -604,6 +700,20 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                 namespace,
                 attributes,
             } => {
+                if !held.is_empty() || name == "conditional-format" && namespace.contains("calcext")
+                {
+                    nodes += 1;
+                    if nodes > 1_000_000 {
+                        return Err(Error::limit("rules"));
+                    }
+                    held.push(Node {
+                        name,
+                        attributes: attributes.into_iter().map(|(n, v)| (n.local, v)).collect(),
+                        ..Node::default()
+                    });
+                    continue;
+                }
+                author = annotation > 0 && name == "creator" && namespace.contains("purl.org/dc/");
                 let name = short_name(&namespace, &name);
                 let get = |local: &str| {
                     attributes
@@ -630,6 +740,10 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         sheet = Some(Sheet {
                             name: get("name").unwrap_or("").to_owned(),
                             visibility: if hidden { "hidden" } else { "visible" }.to_owned(),
+                            tab_color: get("style-name")
+                                .and_then(|s| styles.tab_colors.get(s))
+                                .cloned()
+                                .unwrap_or_default(),
                             ..Sheet::default()
                         });
                         row = 0;
@@ -638,20 +752,41 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         widths.clear();
                         heights.clear();
                     }
-                    "table:table-column" if sheet.is_some() => {
+                    "table:table-column" => {
+                        let Some(sheet) = sheet.as_mut() else {
+                            open.push(name);
+                            continue;
+                        };
                         let repeat = count("number-columns-repeated");
                         let end = described.saturating_add(repeat).min(MAX_COLUMNS);
+                        if end > described && get("visibility").is_some_and(|v| v != "visible") {
+                            budget.cells(1)?;
+                            sheet.hidden_columns.push(Span {
+                                first: described,
+                                last: end - 1,
+                            });
+                        }
                         if let Some(&width) = get("style-name").and_then(|s| styles.columns.get(s))
                         {
                             // The padding to the last column of the sheet says nothing.
                             if repeat <= 1024 && widths.len() < MAX_COLUMNS as usize {
                                 widths.extend((described..end).map(|column| (column, width)));
+                            } else if repeat > 1024 {
+                                sheet.usual_width = width;
                             }
                         }
                         if let Some(default) = get("default-cell-style-name") {
                             if default != "Default" && column_defaults.len() < MAX_COLUMNS as usize
                             {
                                 column_defaults.push((described, end, default.to_owned()));
+                                let style = styles.style(default, &mut set);
+                                if style != 0 && end > described {
+                                    sheet.column_looks.push(LineLook {
+                                        first: described,
+                                        last: end - 1,
+                                        style,
+                                    });
+                                }
                             }
                         }
                         described = end;
@@ -660,6 +795,11 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         row_repeat = count("number-rows-repeated");
                         row_style = get("style-name").unwrap_or("").to_owned();
                         column_at = 0;
+                        row_look = match get("default-cell-style-name") {
+                            Some(name) if name != "Default" => styles.style(name, &mut set),
+                            _ => 0,
+                        };
+                        row_hidden = get("visibility").is_some_and(|v| v != "visible");
                         row_cells.clear();
                     }
                     "table:table-cell" | "table:covered-table-cell" if sheet.is_some() => {
@@ -711,6 +851,7 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                             text: String::new(),
                             paragraphs: 0,
                             covered: name == "table:covered-table-cell",
+                            note: None,
                         });
                     }
                     "table:named-range" | "table:named-expression" => {
@@ -738,7 +879,27 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                             }
                         }
                     }
-                    "office:annotation" => annotation += 1,
+                    "office:annotation" => {
+                        annotation += 1;
+                        if let Some(cell) = cell.as_mut() {
+                            cell.note = Some(Note::default());
+                        }
+                    }
+                    // A paragraph of a note, or the space, tab or line break inside one.
+                    "text:p" | "text:s" | "text:tab" | "text:line-break" if annotation > 0 => {
+                        if let Some(note) = cell.as_mut().and_then(|c| c.note.as_mut()) {
+                            let (c, times) = match name.as_str() {
+                                "text:s" => (' ', count("c")),
+                                "text:tab" => ('\t', 1),
+                                "text:p" => ('\n', u32::from(!note.text.is_empty())),
+                                _ => ('\n', 1),
+                            };
+                            if note.text.len() + times as usize > super::MAX_CELL_CHARS * 4 {
+                                return Err(Error::limit("text (max_text_bytes)"));
+                            }
+                            note.text.extend(std::iter::repeat_n(c, times as usize));
+                        }
+                    }
                     "text:p" if annotation == 0 => {
                         if let Some(cell) = cell.as_mut() {
                             if cell.paragraphs > 0 {
@@ -765,6 +926,30 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                 open.push(name);
             }
             Piece::Text(text) => {
+                if !held.is_empty() {
+                    continue;
+                }
+                if annotation > 0 {
+                    if let Some(note) = cell.as_mut().and_then(|c| c.note.as_mut()) {
+                        let words = open
+                            .iter()
+                            .rev()
+                            .take_while(|n| *n != "office:annotation")
+                            .any(|n| n == "text:p");
+                        let target = if author {
+                            &mut note.author
+                        } else if words {
+                            &mut note.text
+                        } else {
+                            continue;
+                        };
+                        if target.len() + text.len() > budget.limits.max_text_bytes {
+                            return Err(Error::limit("text (max_text_bytes)"));
+                        }
+                        target.push_str(&text);
+                    }
+                    continue;
+                }
                 let in_text = annotation == 0
                     && open
                         .iter()
@@ -779,6 +964,25 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                 }
             }
             Piece::End => {
+                author = false;
+                if let Some(done) = held.pop() {
+                    if let Some(parent) = held.last_mut() {
+                        parent.children.push(done);
+                    } else if let Some(sheet) = sheet.as_mut() {
+                        let mut style = |name: &str| {
+                            // The name in the file, the one people see, or as an XML name must be.
+                            if styles.cells.get(name).is_some() {
+                                styles.style(name, &mut set)
+                            } else if let Some(name) = styles.shown.get(name).cloned() {
+                                styles.style(&name, &mut set)
+                            } else {
+                                styles.style(&name.replace(' ', "_20_"), &mut set)
+                            }
+                        };
+                        rules_of(&done, &mut style, budget, &mut sheet.rules)?;
+                    }
+                    continue;
+                }
                 let Some(name) = open.pop() else {
                     continue;
                 };
@@ -815,6 +1019,16 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                                 last_row: (row + found.matrix.0 - 1).min(MAX_ROWS - 1),
                                 last_column: (column + found.matrix.1 - 1).min(MAX_COLUMNS - 1),
                             });
+                        }
+                        if let Some(mut note) = found.note {
+                            if column < MAX_COLUMNS && row < MAX_ROWS {
+                                budget.cells(1)?;
+                                budget.text(note.text.len() + note.author.len())?;
+                                note.text = note.text.chars().take(super::MAX_CELL_CHARS).collect();
+                                note.author = note.author.chars().take(255).collect();
+                                (note.row, note.column) = (row, column);
+                                sheet.notes.push(note);
+                            }
                         }
                         let mut timed = false;
                         let value = match found.kind.as_str() {
@@ -860,6 +1074,9 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         let blank = value == CellValue::Empty && formula.is_empty();
                         let own = !found.style.is_empty() && found.style != "Default";
                         if blank && (!own || found.repeat > BLANK_RUN) {
+                            if own && row_look == 0 && column_at >= FAR_COLUMN {
+                                row_look = styles.style(&found.style, &mut set);
+                            }
                             continue;
                         }
                         let style = if own {
@@ -901,15 +1118,45 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         };
                         let end = row.saturating_add(row_repeat).min(MAX_ROWS);
                         if let Some(&height) = styles.rows.get(&row_style) {
-                            if row_repeat <= BLANK_RUN {
+                            if row_repeat <= BLANK_ROWS {
                                 budget.cells(row_repeat as usize)?;
                                 heights.extend((row..end).map(|r| (r, height)));
                             }
                         }
+                        if row_repeat > BLANK_ROWS {
+                            if let Some(&height) = styles.any_rows.get(&row_style) {
+                                sheet.usual_height = height;
+                            }
+                        }
+                        if end > row {
+                            if row_hidden {
+                                budget.cells(1)?;
+                                sheet.hidden_rows.push(Span {
+                                    first: row,
+                                    last: end - 1,
+                                });
+                            }
+                            if row_look != 0 && row_repeat <= LOOK_ROWS {
+                                budget.cells(1)?;
+                                sheet.row_looks.push(LineLook {
+                                    first: row,
+                                    last: end - 1,
+                                    style: row_look,
+                                });
+                            }
+                        }
+                        if row_look != 0 {
+                            // What the look of the row says already.
+                            row_cells.retain(|c| {
+                                c.style != row_look
+                                    || c.value != CellValue::Empty
+                                    || !c.formula.is_empty()
+                            });
+                        }
                         let blank = row_cells
                             .iter()
                             .all(|c| c.value == CellValue::Empty && c.formula.is_empty());
-                        if !row_cells.is_empty() && !(blank && row_repeat > BLANK_RUN) {
+                        if !row_cells.is_empty() && !(blank && row_repeat > BLANK_ROWS) {
                             let per_row: usize = row_cells.iter().map(|c| c.repeat as usize).sum();
                             let text: usize = row_cells
                                 .iter()
@@ -946,6 +1193,10 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         };
                         done.column_widths = by_number(std::mem::take(&mut widths));
                         done.row_heights = by_number(std::mem::take(&mut heights));
+                        done.hidden_rows = joined(std::mem::take(&mut done.hidden_rows));
+                        done.hidden_columns = joined(std::mem::take(&mut done.hidden_columns));
+                        done.row_looks = tidied(std::mem::take(&mut done.row_looks));
+                        done.column_looks = tidied(std::mem::take(&mut done.column_looks));
                         finish_sheet(&mut done)?;
                         out.sheets.push(done);
                     }
@@ -966,7 +1217,8 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
     if let Some(data) = budget.part(parts, "settings.xml")? {
         let found = frozen(&parse(&data)?);
         for sheet in &mut out.sheets {
-            if let Some(&(rows, columns)) = found.get(&sheet.name) {
+            if let Some(&(rows, columns, bare)) = found.get(&sheet.name) {
+                sheet.no_grid_lines = bare;
                 sheet.frozen_rows = rows;
                 sheet.frozen_columns = columns;
             }

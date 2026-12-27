@@ -6,13 +6,16 @@ use std::sync::Arc;
 use guion_xml::{EventKind, Pull, Reader};
 
 use super::dates::{self, Shows};
+use super::extras::{joined, tidied, LineLook, Note, Rule, Span};
 use super::table::{by_number, Table};
+use super::xlsx_rules::{notes_of, rules_of, threads_into};
 use super::{
     finish_sheet, parse_cell, parse_range, shift_formula, Border, Budget, Cell, CellValue, Error,
     Name, Range, Sheet, Style, StyleSet, Workbook, MAX_COLUMNS, MAX_ROWS,
 };
 use guion_office::xml::{parse, Node};
 use guion_office::Parts;
+use guion_sort::ColdSort as _;
 
 /// The pieces of a part, one at a time.
 pub(super) struct Events {
@@ -309,6 +312,7 @@ fn builtin_format(id: u32) -> &'static str {
 }
 
 struct Font {
+    strike: bool,
     bold: bool,
     italic: bool,
     underline: bool,
@@ -325,6 +329,7 @@ fn on(node: &Node, name: &str) -> bool {
 fn font(node: &Node, theme: &[u32]) -> Font {
     let value = |name: &str| node.child(name).and_then(|c| c.attr("val"));
     Font {
+        strike: on(node, "strike"),
         bold: on(node, "b"),
         italic: on(node, "i"),
         underline: on(node, "u"),
@@ -337,13 +342,73 @@ fn font(node: &Node, theme: &[u32]) -> Font {
     }
 }
 
-/// The style and what its format shows, for each cell format of `styles.xml`.
+fn borders_of(node: &Node, theme: &[u32]) -> [Border; 4] {
+    [
+        ["left", "start"],
+        ["right", "end"],
+        ["top", "top"],
+        ["bottom", "bottom"],
+    ]
+    .map(|[side, other]| {
+        let Some(edge) = node.child(side).or_else(|| node.child(other)) else {
+            return Border::default();
+        };
+        match edge.attr("style") {
+            Some(line) if super::LINES.contains(&line) => Border {
+                line: line.to_owned(),
+                color: color(edge.child("color"), theme),
+            },
+            _ => Border::default(),
+        }
+    })
+}
+
+/// What a differential format changes: what it leaves alone reads as the plain style does.
+fn differential(node: &Node, theme: &[u32]) -> Style {
+    let mut style = Style::default();
+    if let Some(inside) = node.child("font") {
+        let found = font(inside, theme);
+        style.bold = found.bold;
+        style.italic = found.italic;
+        style.underline = found.underline;
+        style.strike = found.strike;
+        style.font_color = found.color;
+    }
+    if let Some(inside) = node.path(&["fill", "patternFill"]) {
+        if inside.attr("patternType") != Some("none") {
+            // Here the background is what a solid fill is filled with.
+            style.fill_color = color(inside.child("bgColor"), theme);
+            if style.fill_color.is_empty() {
+                style.fill_color = color(inside.child("fgColor"), theme);
+            }
+        }
+    }
+    if let Some(inside) = node.child("border") {
+        style.borders = borders_of(inside, theme);
+    }
+    if let Some(code) = node.child("numFmt").and_then(|n| n.attr("formatCode")) {
+        if !code.eq_ignore_ascii_case("general") && code.chars().count() <= 255 {
+            style.number_format = code.to_owned();
+        }
+    }
+    style
+}
+
+/// The style and what its format shows, for each cell format of `styles.xml`, with the styles of
+/// its differential formats and the font everything is set in unless it says otherwise.
+struct Formats {
+    cells: Vec<(u32, Shows)>,
+    differential: Vec<u32>,
+    font_name: String,
+    font_size: f64,
+}
+
 fn cell_formats(
     styles: &Node,
     theme: &[u32],
     set: &mut StyleSet,
     budget: &mut Budget,
-) -> Result<Vec<(u32, Shows)>, Error> {
+) -> Result<Formats, Error> {
     fn items<'a>(styles: &'a Node, list: &str, item: &'a str) -> Vec<&'a Node> {
         match styles.child(list) {
             Some(node) => node.children.iter().filter(|c| c.name == item).collect(),
@@ -370,26 +435,7 @@ fn cell_formats(
         .collect();
     let borders: Vec<[Border; 4]> = items(styles, "borders", "border")
         .into_iter()
-        .map(|n| {
-            [
-                ["left", "start"],
-                ["right", "end"],
-                ["top", "top"],
-                ["bottom", "bottom"],
-            ]
-            .map(|[side, other]| {
-                let Some(edge) = n.child(side).or_else(|| n.child(other)) else {
-                    return Border::default();
-                };
-                match edge.attr("style") {
-                    Some(line) if super::LINES.contains(&line) => Border {
-                        line: line.to_owned(),
-                        color: color(edge.child("color"), theme),
-                    },
-                    _ => Border::default(),
-                }
-            })
-        })
+        .map(|n| borders_of(n, theme))
         .collect();
     let declared = items(styles, "cellXfs", "xf");
     if declared.len() > budget.limits.max_styles {
@@ -421,6 +467,7 @@ fn cell_formats(
             style.bold = font.bold;
             style.italic = font.italic;
             style.underline = font.underline;
+            style.strike = font.strike;
             // What the workbook's default font says is left unsaid.
             if plain.is_none_or(|p| p.name != font.name) {
                 style.font_name = font.name.clone();
@@ -449,10 +496,28 @@ fn cell_formats(
             style.horizontal = pick("horizontal", &super::HORIZONTAL);
             style.vertical = pick("vertical", &super::VERTICAL);
             style.wrap = flag(alignment.attr("wrapText"));
+            style.indent = alignment
+                .attr("indent")
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|n| *n <= 250)
+                .unwrap_or(0);
         }
         out.push((set.insert(style), dates::shows(code)));
     }
-    Ok(out)
+    let changes = items(styles, "dxfs", "dxf");
+    if changes.len() > budget.limits.max_styles {
+        return Err(Error::limit("styles (max_styles)"));
+    }
+    let mut changed = Vec::with_capacity(changes.len());
+    for node in changes {
+        changed.push(set.insert(differential(node, theme)));
+    }
+    Ok(Formats {
+        cells: out,
+        differential: changed,
+        font_name: plain.map_or_else(String::new, |p| p.name.clone()),
+        font_size: plain.map_or(0.0, |p| p.size),
+    })
 }
 
 /// The text of each `si` of the shared string table, its runs joined and phonetic hints left out.
@@ -511,6 +576,8 @@ const MAX_FORMULA: usize = 8_192;
 struct Context<'a> {
     strings: &'a [Arc<str>],
     formats: &'a [(u32, Shows)],
+    differential: &'a [u32],
+    theme: &'a [u32],
     date_1904: bool,
 }
 
@@ -545,6 +612,7 @@ enum Within {
     Text,
     Phonetic,
     Merges,
+    Sheets,
 }
 
 fn finish_cell(
@@ -660,10 +728,22 @@ fn finish_cell(
     })
 }
 
+/// Elements held as a tree while the rest of a sheet is read as events.
+const MAX_HELD: usize = 1_000_000;
+
+fn node_of(name: String, attributes: Vec<(guion_xml::Name, String)>) -> Node {
+    Node {
+        name,
+        attributes: attributes.into_iter().map(|(n, v)| (n.local, v)).collect(),
+        ..Node::default()
+    }
+}
+
 fn sheet(
     data: &[u8],
     sheet: &mut Sheet,
     context: &Context,
+    set: &mut StyleSet,
     budget: &mut Budget,
 ) -> Result<(), Error> {
     let mut events = Events::new(data)?;
@@ -674,17 +754,60 @@ fn sheet(
     let mut widths: Vec<(u32, f64)> = Vec::new();
     let mut heights: Vec<(u32, f64)> = Vec::new();
     let mut expanded = 0usize;
+    // The rules, and an extension that may hold more of them, are read as trees.
+    let mut held: Vec<Node> = Vec::new();
+    let mut nodes = 0usize;
+    let mut rules: Vec<(i64, Rule)> = Vec::new();
+    let mut hides_rows = false;
+    let mut rows_seen: Vec<Span> = Vec::new();
+    let style_at = |at: Option<&str>| {
+        at.and_then(|v| v.parse::<usize>().ok())
+            .and_then(|at| context.formats.get(at))
+            .map_or(0, |f| f.0)
+    };
     while let Some(piece) = events.next()? {
         match piece {
             Piece::Start {
                 name, attributes, ..
             } => {
                 let parent = open.last().copied();
+                let starts = parent == Some(Within::Sheet)
+                    && matches!(name.as_str(), "conditionalFormatting" | "extLst");
+                if starts || !held.is_empty() {
+                    nodes += 1;
+                    if nodes > MAX_HELD {
+                        return Err(Error::limit("rules"));
+                    }
+                    held.push(node_of(name, attributes));
+                    continue;
+                }
                 let get = |local: &str| attr(&attributes, local);
                 let within = match (parent, name.as_str()) {
                     (None, "worksheet") => Within::Sheet,
                     (Some(Within::Sheet), "sheetViews") => Within::Views,
-                    (Some(Within::Views), "sheetView") => Within::View,
+                    (Some(Within::Views), "sheetView") => {
+                        sheet.no_grid_lines =
+                            matches!(get("showGridLines"), Some("0" | "false" | "off"));
+                        Within::View
+                    }
+                    (Some(Within::Sheet), "sheetPr") => Within::Sheets,
+                    (Some(Within::Sheets), "tabColor") => {
+                        let node = node_of(name.clone(), attributes.clone());
+                        sheet.tab_color = color(Some(&node), context.theme);
+                        Within::Other
+                    }
+                    (Some(Within::Sheet), "sheetFormatPr") => {
+                        let size = |local: &str, most: f64| {
+                            get(local)
+                                .and_then(|v| v.parse::<f64>().ok())
+                                .filter(|v| (0.0..=most).contains(v))
+                                .unwrap_or(0.0)
+                        };
+                        sheet.usual_width = size("defaultColWidth", 255.0);
+                        sheet.usual_height = size("defaultRowHeight", 409.0);
+                        hides_rows = flag(get("zeroHeight"));
+                        Within::Other
+                    }
                     (Some(Within::View), "pane") => {
                         if matches!(get("state"), Some("frozen" | "frozenSplit")) {
                             let split = |local: &str, limit: u32| {
@@ -719,6 +842,27 @@ fn sheet(
                                 widths.extend((min - 1..max).map(|column| (column, width)));
                             }
                         }
+                        if let (Some(min), Some(max)) = (number("min"), number("max")) {
+                            let max = max.min(MAX_COLUMNS);
+                            if min >= 1 && min <= max {
+                                if flag(get("hidden")) {
+                                    budget.cells(1)?;
+                                    sheet.hidden_columns.push(Span {
+                                        first: min - 1,
+                                        last: max - 1,
+                                    });
+                                }
+                                let style = style_at(get("style"));
+                                if style != 0 {
+                                    budget.cells(1)?;
+                                    sheet.column_looks.push(LineLook {
+                                        first: min - 1,
+                                        last: max - 1,
+                                        style,
+                                    });
+                                }
+                            }
+                        }
                         Within::Other
                     }
                     (Some(Within::Sheet), "sheetData") => Within::Data,
@@ -730,6 +874,29 @@ fn sheet(
                         };
                         next_row = row + 1;
                         next_column = 0;
+                        let line = Span {
+                            first: row,
+                            last: row,
+                        };
+                        if flag(get("hidden")) {
+                            budget.cells(1)?;
+                            extend(&mut sheet.hidden_rows, line);
+                        }
+                        if hides_rows {
+                            extend(&mut rows_seen, line);
+                        }
+                        let style = match get("customFormat") {
+                            Some(said) if flag(Some(said)) => style_at(get("s")),
+                            _ => 0,
+                        };
+                        if style != 0 {
+                            budget.cells(1)?;
+                            sheet.row_looks.push(LineLook {
+                                first: row,
+                                last: row,
+                                style,
+                            });
+                        }
                         if flag(get("customHeight")) {
                             if let Some(height) = get("ht")
                                 .and_then(|v| v.parse::<f64>().ok())
@@ -799,6 +966,33 @@ fn sheet(
                 open.push(within);
             }
             Piece::End => {
+                if let Some(done) = held.pop() {
+                    if let Some(parent) = held.last_mut() {
+                        parent.children.push(done);
+                        continue;
+                    }
+                    let paint = |node: Option<&Node>| color(node, context.theme);
+                    let mut own = |node: &Node| set.insert(differential(node, context.theme));
+                    let mut found = Vec::new();
+                    let extension = done.name == "extLst";
+                    if extension {
+                        done.find_all("conditionalFormatting", &mut found);
+                    } else {
+                        found.push(&done);
+                    }
+                    for holder in found {
+                        rules_of(
+                            holder,
+                            context.differential,
+                            &paint,
+                            &mut own,
+                            extension,
+                            budget,
+                            &mut rules,
+                        )?;
+                    }
+                    continue;
+                }
                 if open.pop() == Some(Within::Cell) {
                     let array = cell.array.take();
                     let done =
@@ -813,6 +1007,13 @@ fn sheet(
                 }
             }
             Piece::Text(text) => {
+                if let Some(parent) = held.last_mut() {
+                    parent.children.push(Node {
+                        text,
+                        ..Node::default()
+                    });
+                    continue;
+                }
                 let target = match open.last() {
                     Some(Within::Value) => cell.value.as_mut(),
                     Some(Within::Text) => cell.inline.as_mut(),
@@ -830,7 +1031,68 @@ fn sheet(
     }
     sheet.column_widths = by_number(widths);
     sheet.row_heights = by_number(heights);
+    if hides_rows {
+        // Every row the sheet does not speak of is hidden.
+        let mut next = 0;
+        for seen in joined(rows_seen) {
+            if seen.first > next {
+                sheet.hidden_rows.push(Span {
+                    first: next,
+                    last: seen.first - 1,
+                });
+            }
+            next = seen.last + 1;
+        }
+        if next < MAX_ROWS {
+            sheet.hidden_rows.push(Span {
+                first: next,
+                last: MAX_ROWS - 1,
+            });
+        }
+    }
+    sheet.hidden_rows = joined(std::mem::take(&mut sheet.hidden_rows));
+    sheet.hidden_columns = joined(std::mem::take(&mut sheet.hidden_columns));
+    sheet.row_looks = tidied(std::mem::take(&mut sheet.row_looks));
+    sheet.column_looks = tidied(std::mem::take(&mut sheet.column_looks));
+    rules.cold_sort_by_key(|rule| rule.0);
+    sheet.rules = rules.into_iter().map(|rule| rule.1).collect();
     finish_sheet(sheet)
+}
+
+/// Adds a line to spans that mostly come in order.
+fn extend(spans: &mut Vec<Span>, line: Span) {
+    match spans.last_mut() {
+        Some(last) if last.last + 1 == line.first => last.last = line.last,
+        _ => spans.push(line),
+    }
+}
+
+/// The notes of the sheet in `part`, and the threads of comments that replace some of them.
+fn notes(
+    parts: &mut dyn Parts,
+    budget: &mut Budget,
+    part: &str,
+    people: &Table<String>,
+) -> Result<Vec<Note>, Error> {
+    let rels = relationships(parts, budget, part)?;
+    let mut out: Vec<Note> = Vec::new();
+    for kind in ["comments", "threadedComment"] {
+        let Some((_, target)) = rels.values().iter().find(|(k, _)| k == kind) else {
+            continue;
+        };
+        let Some(data) = budget.part(parts, target)? else {
+            continue;
+        };
+        let tree = parse(&data)?;
+        if kind == "comments" {
+            out = notes_of(&tree, budget)?;
+        } else {
+            threads_into(&mut out, &tree, people, budget)?;
+        }
+    }
+    out.cold_sort_by_key(|n| super::place(n.row, n.column));
+    out.dedup_by_key(|n| super::place(n.row, n.column));
+    Ok(out)
 }
 
 /// `docProps/core.xml`.
@@ -883,11 +1145,29 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
     let mut set = StyleSet::new();
     let formats = match related("styles") {
         Some(part) => match budget.part(parts, &part)? {
-            Some(data) => cell_formats(&parse(&data)?, &theme, &mut set, budget)?,
-            None => Vec::new(),
+            Some(data) => Some(cell_formats(&parse(&data)?, &theme, &mut set, budget)?),
+            None => None,
         },
-        None => Vec::new(),
+        None => None,
     };
+    let formats = formats.unwrap_or(Formats {
+        cells: Vec::new(),
+        differential: Vec::new(),
+        font_name: String::new(),
+        font_size: 0.0,
+    });
+    out.font_name = formats.font_name;
+    out.font_size = formats.font_size;
+    let mut people: Table<String> = Table::default();
+    if let Some(part) = related("person") {
+        if let Some(data) = budget.part(parts, &part)? {
+            for person in parse(&data)?.all("person") {
+                if let (Some(id), Some(name)) = (person.attr("id"), person.attr("displayName")) {
+                    people.insert(id, name.to_owned());
+                }
+            }
+        }
+    }
     let strings = match related("sharedStrings") {
         Some(part) => match budget.part(parts, &part)? {
             Some(data) => shared_strings(&data, budget)?,
@@ -897,7 +1177,9 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
     };
     let context = Context {
         strings: &strings,
-        formats: &formats,
+        formats: &formats.cells,
+        differential: &formats.differential,
+        theme: &theme,
         date_1904: out.date_1904,
     };
 
@@ -934,7 +1216,8 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
             .to_owned(),
             ..Sheet::default()
         };
-        sheet(&data, &mut found, &context, budget)?;
+        sheet(&data, &mut found, &context, &mut set, budget)?;
+        found.notes = notes(parts, budget, target, &people)?;
         out.sheets.push(found);
         kept.push(name);
     }

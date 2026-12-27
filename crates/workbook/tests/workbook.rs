@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use guion_office::{Error, Parts};
 use guion_workbook::dates::{self, Shows};
 use guion_workbook::{
-    self as workbook, Border, Cell, CellValue, Limits, Name, Range, Sheet, Style, StyleSet,
-    Workbook,
+    self as workbook, Border, Cell, CellValue, Limits, LineLook, Name, Note, Point, Range, Rule,
+    Sheet, Span, Style, StyleSet, Workbook,
 };
 
 struct Package(HashMap<String, Vec<u8>>);
@@ -286,6 +286,12 @@ fn styled(mut workbook: Workbook) -> (Workbook, Vec<Style>) {
     }
     workbook.styles = Vec::new();
     workbook.format = String::new();
+    // A file always names the font it is set in, and the usual height of a row.
+    workbook.font_name = String::new();
+    workbook.font_size = 0.0;
+    for sheet in &mut workbook.sheets {
+        sheet.usual_height = 0.0;
+    }
     (workbook, styles)
 }
 
@@ -694,4 +700,334 @@ fn the_cells_one_formula_fills_are_kept_in_both_formats() {
         let error = workbook::write(&bad, "xlsx").unwrap_err();
         assert_eq!(error.code, "E_WORKBOOK_INVALID");
     }
+}
+
+/// A rule of each kind over cells that start at B3.
+fn rules() -> Vec<Rule> {
+    let range = |first_column| Range {
+        first_row: 2,
+        first_column,
+        last_row: 9,
+        last_column: first_column + 1,
+    };
+    let point = |kind: &str, value: &str, color: &str| Point {
+        kind: kind.to_owned(),
+        value: value.to_owned(),
+        color: color.to_owned(),
+    };
+    let rule = |kind: &str, first: &str, second: &str, rank: u32| Rule {
+        ranges: vec![range(1), range(5)],
+        kind: kind.to_owned(),
+        first: first.to_owned(),
+        second: second.to_owned(),
+        rank,
+        style: 1,
+        ..Rule::default()
+    };
+    let mut out = vec![
+        rule("equal", "\"a, b\"", "", 0),
+        rule("not-equal", "$A$1", "", 0),
+        rule("greater", "10", "", 0),
+        rule("at-least", "A3*2", "", 0),
+        rule("less", "SUM(A$1,B3)", "", 0),
+        rule("at-most", "-0.5", "", 0),
+        rule("between", "1", "MAX(A1,A2)", 0),
+        rule("not-between", "1", "2", 0),
+        rule("contains", "fee \"x\" & <y>", "", 0),
+        rule("not-contains", "fee", "", 0),
+        rule("begins", "fee", "", 0),
+        rule("ends", "fee", "", 0),
+        rule("blank", "", "", 0),
+        rule("not-blank", "", "", 0),
+        rule("error", "", "", 0),
+        rule("not-error", "", "", 0),
+        rule("duplicate", "", "", 0),
+        rule("unique", "", "", 0),
+        rule("above-average", "", "", 0),
+        rule("below-average", "", "", 0),
+        rule("at-or-above-average", "", "", 0),
+        rule("at-or-below-average", "", "", 0),
+        rule("top", "", "", 10),
+        rule("top-percent", "", "", 10),
+        rule("bottom", "", "", 3),
+        rule("bottom-percent", "", "", 25),
+        rule("formula", "AND($A3>1,B3<>\"x\")", "", 0),
+    ];
+    let mut scale = rule("scale", "", "", 0);
+    scale.points = vec![
+        point("min", "", "#ff0000"),
+        point("percentile", "50", "#ffff00"),
+        point("max", "", "#00ff00"),
+    ];
+    let mut bars = rule("bars", "", "", 0);
+    bars.hides_value = true;
+    bars.points = vec![point("number", "0", "#336699"), point("max", "", "")];
+    let mut icons = rule("icons", "3Arrows", "", 0);
+    icons.points = vec![
+        point("percent", "0", ""),
+        point("percent", "33", ""),
+        point("percent", "67", ""),
+    ];
+    for mut found in [scale, bars, icons] {
+        found.style = 0;
+        out.push(found);
+    }
+    out
+}
+
+/// What the sheets of a workbook hold beside their cells, with the styles in place.
+fn details(book: &Workbook) -> Vec<Sheet> {
+    let mut out = book.sheets.clone();
+    for sheet in &mut out {
+        sheet.cells.clear();
+        sheet.visibility.clear();
+    }
+    out
+}
+
+fn looks(book: &Workbook) -> Vec<Style> {
+    let at = |style: u32| book.styles[style as usize].clone();
+    let sheet = &book.sheets[0];
+    let lines = sheet.row_looks.iter().chain(&sheet.column_looks);
+    lines
+        .map(|l| at(l.style))
+        .chain(sheet.rules.iter().map(|r| at(r.style)))
+        .collect()
+}
+
+#[test]
+fn what_a_sheet_holds_beside_its_cells_is_kept_in_both_formats() {
+    let mut red = Style {
+        bold: true,
+        strike: true,
+        font_color: "#990000".to_owned(),
+        fill_color: "#ffeeee".to_owned(),
+        number_format: "0.00".to_owned(),
+        ..Style::default()
+    };
+    red.borders[3] = Border {
+        line: "thin".to_owned(),
+        color: "#112233".to_owned(),
+    };
+    let filled = Style {
+        fill_color: "#eeeeee".to_owned(),
+        font_name: "Georgia".to_owned(),
+        ..Style::default()
+    };
+    let struck = Style {
+        strike: true,
+        indent: 2,
+        horizontal: "left".to_owned(),
+        ..Style::default()
+    };
+    let note = |row, column, author: &str, text: &str| Note {
+        row,
+        column,
+        author: author.to_owned(),
+        text: text.to_owned(),
+    };
+    let book = Workbook {
+        sheets: vec![
+            Sheet {
+                name: "It's one".to_owned(),
+                visibility: "visible".to_owned(),
+                cells: vec![Cell {
+                    row: 4,
+                    column: 3,
+                    value: CellValue::Text("gone".into()),
+                    style: 3,
+                    ..Cell::default()
+                }],
+                column_widths: vec![(1, 20.0), (3, 4.0)],
+                row_heights: vec![(7, 30.0)],
+                notes: vec![
+                    note(0, 0, "A. Clerk", "Ask first.\n  Then & only then <file>."),
+                    note(4, 3, "", "No one said this"),
+                    note(6, 8, "B", "Far"),
+                ],
+                hidden_rows: vec![Span { first: 2, last: 3 }, Span { first: 7, last: 9 }],
+                hidden_columns: vec![Span { first: 3, last: 6 }],
+                row_looks: vec![LineLook {
+                    first: 3,
+                    last: 5,
+                    style: 2,
+                }],
+                column_looks: vec![
+                    LineLook {
+                        first: 0,
+                        last: 1,
+                        style: 1,
+                    },
+                    LineLook {
+                        first: 6,
+                        last: 8,
+                        style: 2,
+                    },
+                ],
+                rules: rules(),
+                usual_width: 12.0,
+                usual_height: 18.0,
+                no_grid_lines: true,
+                tab_color: "#00aa55".to_owned(),
+                ..Sheet::default()
+            },
+            Sheet {
+                name: "Two".to_owned(),
+                visibility: "visible".to_owned(),
+                notes: vec![note(1, 1, "C", "Second drawing")],
+                hidden_rows: vec![Span {
+                    first: 40,
+                    last: 1_048_575,
+                }],
+                ..Sheet::default()
+            },
+        ],
+        names: vec![Name {
+            name: "Local".to_owned(),
+            refers_to: "'It''s one'!$A$1".to_owned(),
+            sheet: "It's one".to_owned(),
+        }],
+        styles: vec![Style::default(), red, filled, struck],
+        font_name: "Arial".to_owned(),
+        font_size: 10.0,
+        ..Workbook::default()
+    };
+    for format in ["xlsx", "ods"] {
+        let parts = workbook::write(&book, format).unwrap();
+        let back = workbook::read(&mut package(parts), Limits::default()).unwrap();
+        assert_eq!(
+            (back.font_name.as_str(), back.font_size),
+            ("Arial", 10.0),
+            "{format}"
+        );
+        assert_eq!(looks(&back), looks(&book), "{format}");
+        let cell = &back.sheets[0].cells[0];
+        assert_eq!(back.styles[cell.style as usize], book.styles[3], "{format}");
+        assert_eq!(back.names, book.names, "{format}");
+        let (mut found, mut made) = (details(&back), details(&book));
+        for sheet in found.iter_mut().chain(&mut made) {
+            // An .ods file gives the usual size at every column and row it speaks of.
+            let (width, height) = (sheet.usual_width, sheet.usual_height);
+            sheet.column_widths.retain(|w| w.1 != width);
+            sheet.row_heights.retain(|h| h.1 != height);
+            for rule in &mut sheet.rules {
+                (rule.style, rule.stop) = (0, false);
+                // A bar has one colour, and icons none.
+                if rule.kind == "bars" {
+                    rule.points[1].color.clear();
+                }
+            }
+            for look in sheet.row_looks.iter_mut().chain(&mut sheet.column_looks) {
+                look.style = 0;
+            }
+        }
+        made[1].usual_height = found[1].usual_height;
+        assert_eq!(found, made, "{format}");
+    }
+}
+
+#[test]
+fn details_that_do_not_fit_are_refused() {
+    let span = |first, last| Span { first, last };
+    let bad: Vec<Sheet> = vec![
+        Sheet {
+            hidden_rows: vec![span(3, 2)],
+            ..Sheet::default()
+        },
+        Sheet {
+            hidden_columns: vec![span(0, 16_384)],
+            ..Sheet::default()
+        },
+        Sheet {
+            notes: vec![Note::default(), Note::default()],
+            ..Sheet::default()
+        },
+        Sheet {
+            tab_color: "red".to_owned(),
+            ..Sheet::default()
+        },
+        Sheet {
+            rules: vec![Rule {
+                kind: "equal".to_owned(),
+                ..Rule::default()
+            }],
+            ..Sheet::default()
+        },
+        Sheet {
+            column_looks: vec![
+                LineLook {
+                    first: 0,
+                    last: 4,
+                    style: 0,
+                },
+                LineLook {
+                    first: 4,
+                    last: 5,
+                    style: 0,
+                },
+            ],
+            ..Sheet::default()
+        },
+    ];
+    for mut sheet in bad {
+        sheet.name = "S".to_owned();
+        let book = Workbook {
+            sheets: vec![sheet],
+            styles: vec![Style::default()],
+            ..Workbook::default()
+        };
+        for format in ["xlsx", "ods"] {
+            let error = workbook::write(&book, format).unwrap_err();
+            assert_eq!(error.code, "E_WORKBOOK_INVALID");
+        }
+    }
+}
+
+/// LibreOffice spells a style's name out for XML and has the rules use the one people see.
+#[test]
+fn an_ods_rule_finds_its_style_by_the_name_people_see() {
+    let book = Workbook {
+        sheets: vec![Sheet {
+            name: "One".to_owned(),
+            visibility: "visible".to_owned(),
+            rules: vec![Rule {
+                style: 1,
+                ..rules()
+                    .into_iter()
+                    .find(|r| r.kind == "greater")
+                    .expect("a rule of its own look")
+            }],
+            ..Sheet::default()
+        }],
+        styles: vec![
+            Style::default(),
+            Style {
+                fill_color: "#ffcccc".to_owned(),
+                ..Style::default()
+            },
+        ],
+        ..Workbook::default()
+    };
+    let mut parts = workbook::write(&book, "ods").unwrap();
+    let find = |parts: &[(String, Vec<u8>)], part: &str| {
+        let found = parts.iter().find(|(n, _)| n == part).unwrap();
+        String::from_utf8(found.1.clone()).unwrap()
+    };
+    let content = find(&parts, "content.xml");
+    let name = content.split("apply-style-name=\"").nth(1).unwrap();
+    let name = name.split('"').next().unwrap().to_owned();
+    let mut renamed = 0;
+    for (_, data) in &mut parts {
+        let Ok(text) = String::from_utf8(data.clone()) else {
+            continue;
+        };
+        let said = format!("style:name=\"{name}\" ");
+        renamed += text.matches(&said).count();
+        let spelled = format!("style:name=\"spelled_20_out\" style:display-name=\"{name}\" ");
+        *data = text.replace(&said, &spelled).into_bytes();
+    }
+    assert_eq!(renamed, 1);
+    let back = workbook::read(&mut package(parts), Limits::default()).unwrap();
+    let style = back.sheets[0].rules[0].style as usize;
+    assert_eq!(back.styles[style].fill_color, "#ffcccc");
 }

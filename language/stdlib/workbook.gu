@@ -120,10 +120,96 @@ pub record Workbook:
     properties: Map[Text, Text]
     has_macros: Bool
 
-# A workbook with its array formulas.
+# Rows or columns, both ends included.
+pub record LineSpan:
+    first: Int
+    last: Int
+
+# A style, and what `CellStyle` has no place for: a line through the text, and how many steps it is
+# set in from its side.
+pub record CellLook:
+    style: CellStyle
+    strike: Bool
+    indent: Int
+
+# The look of whole rows or columns: that of the cells in them that the sheet does not list. A
+# row's goes before a column's.
+pub record LineLook:
+    first: Int
+    last: Int
+    look: CellLook
+
+# Cells of `Sheet.cells` that are struck through or set in.
+pub record CellMark:
+    range: CellRange
+    strike: Bool
+    indent: Int
+
+# A note on a cell. A thread of comments reads as one note, each answer on a line of its own.
+pub record CellNote:
+    row: Int
+    column: Int
+    author: Text
+    text: Text
+
+# An end or the middle of a colour scale, an end of a bar, or where an icon starts. `kind` is
+# "min", "max", "number", "percent", "percentile" or "formula".
+pub record RulePoint:
+    kind: Text
+    value: Text
+    color: Text
+
+# How the cells of `ranges` look when something holds for them (a conditional format). By `kind`:
+#
+# - "equal", "not-equal", "greater", "at-least", "less", "at-most": compared with the formula
+#   `first`; "between" and "not-between": with `first` and `second`; "formula": `first` is true.
+#   Formulas are written for the first cell of the first range, and move with the cell.
+# - "contains", "not-contains", "begins", "ends": the words `first`, as they are.
+# - "blank", "not-blank", "error", "not-error", "duplicate", "unique".
+# - "above-average", "below-average", "at-or-above-average", "at-or-below-average", by `rank`
+#   standard deviations; "top", "bottom": the `rank` highest or lowest; "top-percent",
+#   "bottom-percent": that percentage of them.
+# - "scale": two or three `points` with their colours; "bars": the two ends, the colour with the
+#   first; "icons": the set `first` ("3Arrows"), each icon's start, `second` "reverse" turning
+#   the set round. `hides_value` shows the bar or the icon alone.
+#
+# With `stop`, rules further down leave the cells this one holds for alone.
+pub record CellRule:
+    ranges: List[CellRange]
+    kind: Text
+    first: Text
+    second: Text
+    rank: Int
+    look: CellLook
+    stop: Bool
+    hides_value: Bool
+    points: List[RulePoint]
+
+# What the sheet named `sheet` holds beside its cells. Of `rules`, the first has the last word. The
+# usual width (in characters) and height (in points) are those of columns and rows without their own,
+# and 0.0 where the file does not say. `tab_color` is "" for none.
+pub record SheetDetail:
+    sheet: Text
+    notes: List[CellNote]
+    hidden_rows: List[LineSpan]
+    hidden_columns: List[LineSpan]
+    row_looks: List[LineLook]
+    column_looks: List[LineLook]
+    marks: List[CellMark]
+    rules: List[CellRule]
+    usual_width: Float64
+    usual_height: Float64
+    grid_lines: Bool
+    tab_color: Text
+
+# A workbook with its array formulas, what its sheets hold beside their cells, and the font and size
+# (in points) of the styles that name none, "" and 0.0 for Calibri at 11 points.
 pub record WorkbookFile:
     workbook: Workbook
     arrays: List[ArrayFormula]
+    details: List[SheetDetail]
+    font_name: Text
+    font_size: Float64
 
 pub record WorkbookLimits:
     max_bytes: Int
@@ -156,8 +242,9 @@ pub fn workbook_write(workbook: Workbook) -> Result[Bytes, StdError]:
 pub fn workbook_write_ods(workbook: Workbook) -> Result[Bytes, StdError]:
     return native_workbook_write(workbook, "ods")
 
-# The same with array formulas: workbook_read does not say which formulas fill more than their own
-# cell, and workbook_write writes each as its own cell's.
+# The same with all that a `WorkbookFile` holds: workbook_read does not say which formulas fill more
+# than their own cell, and leaves notes, hidden rows and columns, the looks of whole rows and columns
+# and rules out.
 pub fn workbook_file_read(data: Bytes) -> Result[WorkbookFile, StdError]:
     return workbook_file_read_limited(data, workbook_limits_default())
 
@@ -191,6 +278,16 @@ pub fn sheet_new(name: Text, cells: List[Cell] = []) -> Sheet:
 pub fn workbook_new(sheets: List[Sheet]) -> Workbook:
     let properties: Map[Text, Text] = {}
     return Workbook("", sheets, [], false, properties, false)
+
+# A file of the workbook with nothing beside its cells.
+pub fn workbook_file_new(workbook: Workbook) -> WorkbookFile:
+    return WorkbookFile(workbook, [], [], "", 0.0)
+
+pub fn sheet_detail_new(sheet: Text) -> SheetDetail:
+    return SheetDetail(sheet, [], [], [], [], [], [], [], 0.0, 0.0, true, "")
+
+pub fn cell_look(style: CellStyle, strike: Bool = false, indent: Int = 0) -> CellLook:
+    return CellLook(style, strike, indent)
 
 # ---- Addresses -----------------------------------------------------------------------------------
 

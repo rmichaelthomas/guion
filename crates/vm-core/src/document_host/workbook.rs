@@ -50,14 +50,18 @@ pub(super) fn read(
         Ok(found) => found,
         Err(error) => return Ok(refused(error)),
     };
-    let mut size = found.styles.len() * 640;
+    let mut size = found.styles.len() * 960;
     for sheet in &found.sheets {
         let longest = sheet
             .cells
             .len()
             .max(sheet.merged.len())
             .max(sheet.row_heights.len())
-            .max(sheet.arrays.len());
+            .max(sheet.arrays.len())
+            .max(sheet.notes.len())
+            .max(sheet.rules.len())
+            .max(sheet.hidden_rows.len())
+            .max(sheet.row_looks.len());
         if longest > vm.max_collection_items {
             return Ok(refused(Error::limit(
                 "cells in one sheet than the runtime's largest list",
@@ -79,8 +83,27 @@ pub(super) fn read(
             256 * (sheet.merged.len()
                 + sheet.column_widths.len()
                 + sheet.row_heights.len()
-                + sheet.arrays.len()),
+                + sheet.arrays.len()
+                + sheet.hidden_rows.len()
+                + sheet.hidden_columns.len()
+                + sheet.row_looks.len()
+                + sheet.column_looks.len()),
         );
+        for note in &sheet.notes {
+            if note.text.len().max(note.author.len()) > vm.max_text_bytes {
+                return Ok(refused(Error::limit(
+                    "bytes in one note than the runtime's largest text",
+                )));
+            }
+            size = size.saturating_add(256 + note.text.len() + note.author.len());
+        }
+        for rule in &sheet.rules {
+            size = size.saturating_add(
+                512 + 256 * (rule.ranges.len() + rule.points.len())
+                    + rule.first.len()
+                    + rule.second.len(),
+            );
+        }
     }
     if !budget.allocate(size) {
         return Ok(too_large("E_WORKBOOK_LIMIT"));

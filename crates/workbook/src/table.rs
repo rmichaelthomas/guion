@@ -70,6 +70,10 @@ impl<T> Table<T> {
         at
     }
 
+    pub fn at_mut(&mut self, at: usize) -> &mut T {
+        &mut self.values[at]
+    }
+
     pub fn len(&self) -> usize {
         self.values.len()
     }

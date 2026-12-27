@@ -14,23 +14,38 @@ equation 0 [] <equation <math xmlns="http://www.w3.org/1998/Math/MathML" display
 figure 0 [] <image |>
   paragraph 0 [Caption] Figure <field =SEQ Figure \* ARABIC|1>: squares
 table 0 [] 
+  padding_left 5.4
+  height >=24
   cell 1 by 1
+    border_bottom double 0.75 #1f4e79
+    border_left single 0.5 #000000
+    border_right single 0.5 #000000
+    border_top single 0.5 #000000
     paragraph 0 [] Month
   cell 2 by 1
+    borders all
     paragraph 0 [] Rent
   cell 1 by 2
+    borders all
     paragraph 0 [] May
   cell 1 by 1
+    borders all
     paragraph 0 [] 900
   cell 1 by 1
+    borders all
   cell 1 by 1
+    borders all
     paragraph 0 [] 950
   cell 1 by 1
+    borders all
 page-break 0 [] 
 paragraph 0 [Aside] An aside, over two columns.
+paragraph 0 [] Signed		dated
+  border_top single 0.5 #808080 4
+  tabs 300 right line; 310 left
 section-break 0 [] 
 paragraph 0 [Aside] An aside, over two columns.
-blocks: 23
+blocks: 24
 ==== made as odt
 the same bytes again: true
 heading 1 [Heading1] The lease
@@ -47,21 +62,36 @@ equation 0 [] <equation <math xmlns="http://www.w3.org/1998/Math/MathML" display
 figure 0 [] <image |>
   paragraph 0 [Caption] Figure <field =SEQ Figure \* ARABIC|1>: squares
 table 0 [] 
+  padding_left 5.4
+  height >=24
   cell 1 by 1
+    border_bottom double 0.75 #1f4e79
+    border_left single 0.5 #000000
+    border_right single 0.5 #000000
+    border_top single 0.5 #000000
     paragraph 0 [] Month
   cell 2 by 1
+    borders all
     paragraph 0 [] Rent
   cell 1 by 2
+    borders all
     paragraph 0 [] May
   cell 1 by 1
+    borders all
     paragraph 0 [] 900
   cell 1 by 1
+    borders all
   cell 1 by 1
+    borders all
     paragraph 0 [] 950
   cell 1 by 1
+    borders all
 page-break 0 [] 
 paragraph 0 [Aside] An aside, over two columns.
+paragraph 0 [] Signed		dated
+  border_top single 0.5 #808080 4
+  tabs 300 right line; 310 left
 section-break 0 [] 
 paragraph 0 [Aside] An aside, over two columns.
-blocks: 23
+blocks: 24
 E_DOCUMENT_VALUE the document has a block of the kind "riddle", which is not one of paragraph, heading, list-item, table, page-break, section-break, contents, equation, figure, kept

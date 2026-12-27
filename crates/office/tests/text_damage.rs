@@ -233,6 +233,39 @@ fn files_made_to_harm_are_refused_or_bounded() {
 }
 
 #[test]
+fn comments_that_share_an_id_are_all_kept() {
+    let comment = |parent: &str, words: &str| {
+        format!("<office:annotation xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:name=\"same\"{parent}><text:p>{words}</text:p></office:annotation>")
+    };
+    let answers = " loext:parent-name=\"same\"";
+    let body = format!(
+        "<text:p>a{}b{}c{}</text:p>",
+        comment("", "one"),
+        comment(answers, "two"),
+        comment(answers, "three")
+    );
+    let found = read(&with("odt", &body)).unwrap();
+    let said: Vec<(&str, &str, &str)> = found
+        .comments
+        .iter()
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.parent.as_str(),
+                c.blocks[0].runs[0].text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [("1", "", "one"), ("2", "1", "two"), ("3", "1", "three")]
+    );
+    for format in ["docx", "odt"] {
+        assert_eq!(read(&package(&found, format)).unwrap(), found, "{format}");
+    }
+}
+
+#[test]
 fn documents_that_say_what_there_is_no_word_for_are_refused() {
     type Slip = fn(&mut OfficeText);
     let slips: [(&str, Slip); 9] = [
