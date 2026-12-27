@@ -133,7 +133,11 @@ printed "$BEFORE/guion" "$OUT/printed-before" &
 printed "$GUION" "$OUT/printed-after" &
 wait
 count=$(ls "$OUT/printed-after" | wc -l | tr -d ' ')
-if [ "$count" -gt 100 ] && diff -r "$OUT/printed-before" "$OUT/printed-after" > "$OUT/printed.txt" 2>&1; then
+# Every program against every terms file, twice (--json), and every file on its own.
+files() { ls $1 | wc -l | tr -d ' '; }
+programs=$(files 'crates/cli/tests/fixtures/terms/*.gu') given=$(files 'crates/cli/tests/fixtures/terms/*.toml')
+expected=$((programs * given * 2 + programs * 2 + given * 2 + $(files 'crates/cli/tests/fixtures/flows/*.gu') + $(files 'language/examples/*.gu')))
+if [ "$count" = "$expected" ] && [ "$programs" -gt 0 ] && [ "$given" -gt 0 ] && diff -r "$OUT/printed-before" "$OUT/printed-after" > "$OUT/printed.txt" 2>&1; then
   row T12 "guion terms check, validate, explain and inspect --flows print the same bytes as before on every fixture and example ($count outputs)" PASS
 else row T12 "the static commands print something else (see target/verify-labels/printed.txt)" FAIL; fi
 check T13 "guion fmt --check and guion lint on the labelled program and the terms package; the package's own tests" guion-files.txt \
