@@ -197,10 +197,18 @@ impl HostPolicy {
     }
 
     pub(crate) fn record_denial(&self, code: &str, message: &str, grant: Option<&GrantHint>) {
-        let record = DenialRecord {
-            code: code.to_owned(),
-            message: message.to_owned(),
-            grant: grant.cloned(),
+        let record = if self.quiet {
+            DenialRecord {
+                code: code.to_owned(),
+                message: "(withheld: the place was worked out from labelled data)".to_owned(),
+                grant: None,
+            }
+        } else {
+            DenialRecord {
+                code: code.to_owned(),
+                message: message.to_owned(),
+                grant: grant.cloned(),
+            }
         };
         let mut denials = match self.denials.lock() {
             Ok(denials) => denials,
@@ -223,6 +231,9 @@ impl HostPolicy {
     ) -> bool {
         if statically_granted {
             return true;
+        }
+        if self.quiet {
+            return false;
         }
         self.broker
             .as_ref()

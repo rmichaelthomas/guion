@@ -6,6 +6,7 @@
 //! instance is dropped. See `docs/design-structured-concurrency.md`.
 
 use super::*;
+use guion_vm_core::labels::{LabelSet, NO_LABELS};
 
 /// What a finished task hands back.
 struct TaskReport {
@@ -13,6 +14,8 @@ struct TaskReport {
     output: String,
     errors: String,
     thread_id: String,
+    /// The labels of its result.
+    labels: LabelSet,
 }
 
 /// How a task ended, once the program has asked for it.
@@ -36,6 +39,8 @@ struct TaskSlot {
     outcome: Option<Outcome>,
     /// The task ended by itself, with a result the program collected, so its recorded lane is whole.
     complete: bool,
+    /// The labels of what it returned.
+    labels: LabelSet,
 }
 
 struct Scope {
@@ -111,6 +116,7 @@ struct TaskParts {
     host_functions: crate::HostFunctionTable,
     sockets: net_ops::SocketTable,
     channels: Arc<ChannelTable>,
+    labels: Option<LabelCarrier>,
 }
 
 impl TaskParts {
@@ -183,6 +189,7 @@ impl TaskParts {
             together: Together::default(),
             channels: self.channels,
             processes: background::ProcessTable::default(),
+            labels: self.labels.as_ref().map(LabelCarrier::state),
         }
     }
 }
@@ -294,6 +301,7 @@ impl Instance {
             host_functions: Arc::clone(&self.host_functions),
             sockets: self.sockets.share(),
             channels: Arc::clone(&self.channels),
+            labels: self.labels.as_deref().map(LabelState::carried),
         };
         let (sender, reports) = mpsc::channel();
         let thread_lane = lane.clone();
@@ -301,7 +309,16 @@ impl Instance {
         let handle = thread::spawn(move || {
             let mut task = parts.build(thread_lane, thread_cancelled);
             let thread_id = format!("{:?}", thread::current().id());
-            let result = task.invoke_inner(function, arguments, depth, task_budget);
+            let mut result = task.invoke_inner(function, arguments, depth, task_budget);
+            let labels = match task.labels.as_deref_mut() {
+                Some(labels) => {
+                    if let Err(error) = &mut result {
+                        labels.error_becomes_a_value(error);
+                    }
+                    labels.gathered()
+                }
+                None => NO_LABELS,
+            };
             if let Ok(value) = &result {
                 value.share_across_threads();
             }
@@ -310,6 +327,7 @@ impl Instance {
                 output: std::mem::take(&mut task.output),
                 errors: std::mem::take(&mut task.program_stderr),
                 thread_id,
+                labels,
             });
         });
         self.together.tasks.push(TaskSlot {
@@ -321,8 +339,16 @@ impl Instance {
             arrived: None,
             outcome: None,
             complete: false,
+            labels: NO_LABELS,
         });
         Ok(Value::Task(handle_index))
+    }
+
+    /// The running instruction's result carries these labels as well.
+    fn gather_labels(&mut self, set: LabelSet) {
+        if let Some(labels) = self.labels.as_deref_mut() {
+            labels.gather(set);
+        }
     }
 
     fn task_slot(&mut self, value: &Value, span: Span) -> Result<usize, RuntimeError> {
@@ -401,6 +427,7 @@ impl Instance {
                     self.append_stdout(&report.output)?;
                     self.append_stderr(&report.errors, span)?;
                     let slot = &mut self.together.tasks[index];
+                    slot.labels = report.labels;
                     slot.outcome = Some(match report.result {
                         Ok(value) => Outcome::Value(value),
                         Err(error) => Outcome::Fault(task_error(ordinal, error, span)),
@@ -420,6 +447,8 @@ impl Instance {
                 }
             }
         }
+        let labels = self.together.tasks[index].labels;
+        self.gather_labels(labels);
         Ok(match self.together.tasks[index].outcome.clone() {
             Some(Outcome::Value(value)) => Value::ResultOk(Box::new(value)),
             Some(Outcome::Fault(fault)) => {
@@ -508,7 +537,8 @@ struct Channel {
 }
 
 struct ChannelState {
-    queue: std::collections::VecDeque<Value>,
+    /// Each value waiting, with its labels.
+    queue: std::collections::VecDeque<(Value, LabelSet)>,
     capacity: usize,
     closed: bool,
 }
@@ -634,6 +664,10 @@ impl Instance {
         span: Span,
     ) -> Result<Value, RuntimeError> {
         let channel = self.channel_of(channel, span)?;
+        let labels = self
+            .labels
+            .as_deref()
+            .map_or(NO_LABELS, LabelState::current);
         value.share_across_threads();
         let mut state = channel.lock();
         loop {
@@ -648,7 +682,7 @@ impl Instance {
                 )))));
             }
             if state.queue.len() < state.capacity {
-                state.queue.push_back(value);
+                state.queue.push_back((value, labels));
                 drop(state);
                 channel.changed.notify_all();
                 return Ok(Value::ResultOk(Box::new(Value::Unit)));
@@ -674,9 +708,10 @@ impl Instance {
         let channel = self.channel_of(channel, span)?;
         let mut state = channel.lock();
         loop {
-            if let Some(value) = state.queue.pop_front() {
+            if let Some((value, labels)) = state.queue.pop_front() {
                 drop(state);
                 channel.changed.notify_all();
+                self.gather_labels(labels);
                 return Ok(Value::OptionSome(Box::new(value)));
             }
             if state.closed {
@@ -740,9 +775,10 @@ impl Instance {
                 } else {
                     let channel = self.channel_of(item, span)?;
                     let mut state = channel.lock();
-                    if let Some(value) = state.queue.pop_front() {
+                    if let Some((value, labels)) = state.queue.pop_front() {
                         drop(state);
                         channel.changed.notify_all();
+                        self.gather_labels(labels);
                         Some(Value::OptionSome(Box::new(value)))
                     } else if state.closed {
                         Some(Value::OptionNone)

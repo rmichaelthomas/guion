@@ -122,3 +122,17 @@ pub fn tu_number_after(text: Text, marker: Text, fallback: Int) -> Int:
 
 pub fn tu_quote(text: Text) -> Text:
     return json_stringify(json_text(text))
+
+# A path without the parts that change nothing: `./report.csv` and `report.csv` are one file, and so
+# are `temp:report.csv` and `temp:/report.csv`.
+pub fn tu_path(path: Text) -> Text:
+    var kept: List[Text] = []
+    for part in text_split(path, "/"):
+        if part != "" and part != ".":
+            set kept = list_push(kept, part)
+    var out = text_join(kept, "/")
+    if len(kept) > 1 and text_ends_with(kept[0], ":"):
+        set out = kept[0] + text_join(list_slice(kept, 1, len(kept)), "/")
+    if text_starts_with(path, "/"):
+        return "/" + out
+    return out

@@ -39,12 +39,15 @@ mod entry_work;
 mod frames_ops;
 mod fs_ops;
 mod grants;
+mod label_run;
 mod tar;
 pub(crate) use guion_vm_core::zip;
 mod zip_ops;
 pub use grants::{
     DenialRecord, GrantAnswer, GrantAnswerRecord, GrantAsker, GrantBroker, GrantKind, GrantRequest,
 };
+use guion_vm_core::labels::{LabelCarrier, LabelPlan, LabelState};
+pub use guion_vm_core::labels::{LabelRule, LabelRules};
 mod native_arena;
 mod native_constants;
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
@@ -539,6 +542,14 @@ pub struct HostPolicy {
     pub denials: std::sync::Arc<std::sync::Mutex<Vec<DenialRecord>>>,
     /// Grants a person gave at a question, kept so a recording can name where they came from.
     pub answers: std::sync::Arc<std::sync::Mutex<Vec<GrantAnswerRecord>>>,
+    /// Data terms the run is held to: where labelled data may go. They come from whoever runs the
+    /// program; nothing in the program or its `guion.toml` can supply or change them. A run with
+    /// terms uses the interpreter only; `None` follows no labels and costs nothing.
+    pub terms: Option<std::sync::Arc<LabelRules>>,
+    /// Set by the runtime while an effect goes to a place worked out from data that the terms keep
+    /// out of messages: nobody is asked about it, and records do not name it.
+    #[doc(hidden)]
+    pub quiet: bool,
 }
 impl Default for HostPolicy {
     fn default() -> Self {
@@ -587,10 +598,18 @@ impl Default for HostPolicy {
             broker: None,
             denials: Default::default(),
             answers: Default::default(),
+            terms: None,
+            quiet: false,
         }
     }
 }
 impl HostPolicy {
+    /// Hold the run to these data terms (see [`HostPolicy::terms`]).
+    pub fn with_terms(mut self, rules: LabelRules) -> Self {
+        self.terms = Some(std::sync::Arc::new(rules));
+        self
+    }
+
     /// Turns write-through output on or off (see [`HostPolicy::streaming_output`]).
     pub fn with_streaming_output(mut self, streaming: bool) -> Self {
         self.streaming_output = streaming;
@@ -856,6 +875,8 @@ impl Runtime {
             None => None,
         };
         apply_build_limits(&artifact, &mut policy);
+        let labels =
+            label_run::forked_label_state(&artifact, &policy, prototype.labels.as_deref())?;
         let mut database_roots = Vec::with_capacity(
             1 + policy.additional_file_roots.len() + policy.file_root_aliases.len(),
         );
@@ -875,8 +896,13 @@ impl Runtime {
             native_constants: Arc::clone(&prototype.native_constants),
             registers: Arc::clone(&prototype.registers),
             native: None,
-            native_code: prototype.native_code.clone(),
-            native_enabled: self.native_enabled,
+            // Labels are followed by the interpreter alone.
+            native_code: if labels.is_some() {
+                None
+            } else {
+                prototype.native_code.clone()
+            },
+            native_enabled: self.native_enabled && labels.is_none(),
             native_whole_program_entry: self.native_whole_program_entry,
             native_compile_attempted: prototype.native_compile_attempted,
             runtime_profile_enabled: self.runtime_profile_enabled,
@@ -923,6 +949,7 @@ impl Runtime {
             together: tasks::Together::default(),
             channels: Arc::new(tasks::ChannelTable::default()),
             processes: background::ProcessTable::default(),
+            labels,
         })
     }
 
@@ -974,6 +1001,7 @@ impl Runtime {
         inline_host_forwarders(&mut artifact);
         let registers = Arc::new(build_register_programs(&artifact));
         let native_constants = native_constant_table(&artifact);
+        let labels = label_run::label_state(&artifact, &policy)?;
         let artifact = share_artifact(artifact);
         Ok(Instance {
             program_hash: Arc::new(program_hash),
@@ -987,7 +1015,7 @@ impl Runtime {
             registers,
             native: None,
             native_code: None,
-            native_enabled: self.native_enabled,
+            native_enabled: self.native_enabled && labels.is_none(),
             native_whole_program_entry: self.native_whole_program_entry,
             native_compile_attempted: false,
             runtime_profile_enabled: self.runtime_profile_enabled,
@@ -1034,6 +1062,7 @@ impl Runtime {
             together: tasks::Together::default(),
             channels: Arc::new(tasks::ChannelTable::default()),
             processes: background::ProcessTable::default(),
+            labels,
         })
     }
 }
@@ -1889,6 +1918,8 @@ pub struct Instance {
     limit_refused: bool,
     /// Instructions the latest invocation consumed.
     steps_used: u64,
+    /// What the run follows data labels with, when its policy has terms.
+    labels: Option<Box<LabelState>>,
 }
 
 impl Instance {
@@ -2649,6 +2680,22 @@ fn record_native_host_operation(
 }
 
 impl VmHost for Instance {
+    const LABELS: bool = true;
+
+    #[inline]
+    fn labels(&mut self) -> Option<&mut LabelState> {
+        self.labels.as_deref_mut()
+    }
+
+    fn check_label_effect(
+        &mut self,
+        frame: &guion_vm_core::labels::FrameLabels,
+        instruction: &guion_model::Instruction,
+        stack: &[Value],
+    ) -> Result<(), RuntimeError> {
+        self.check_labels(frame, instruction, stack)
+    }
+
     fn artifact(&self) -> &Arc<Artifact> {
         &self.artifact
     }
@@ -2666,6 +2713,10 @@ impl VmHost for Instance {
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
             || self.policy.deadline_passed()
+            || self
+                .labels
+                .as_ref()
+                .is_some_and(|labels| labels.plan().is_refused())
     }
 
     fn program_output_bytes(&self) -> usize {
@@ -2781,6 +2832,34 @@ impl VmHost for Instance {
     }
 
     fn host_op(&mut self, context: HostOpContext<'_>) -> Result<(), RuntimeError> {
+        if self.labels.is_some() {
+            let HostOpContext {
+                instruction,
+                function,
+                stack,
+                locals,
+                budget,
+                depth,
+            } = context;
+            self.host_op_on_tape(HostOpContext {
+                instruction,
+                function,
+                stack: &mut *stack,
+                locals,
+                budget,
+                depth,
+            })?;
+            self.note_label_opened(&instruction.op, stack);
+            return Ok(());
+        }
+        self.host_op_on_tape(context)
+    }
+}
+
+impl Instance {
+    /// Run one host instruction, recording it to a tape or answering it from one.
+    #[inline(always)]
+    fn host_op_on_tape(&mut self, context: HostOpContext<'_>) -> Result<(), RuntimeError> {
         let Some(tape) = self.tape.clone() else {
             return self.host_op_inner(context);
         };
@@ -6078,6 +6157,66 @@ impl Instance {
         args: Vec<Value>,
         cancellation: CancellationToken,
     ) -> Result<Value, RuntimeError> {
+        self.invoke_with_label_sets(export, args, Vec::new(), cancellation)
+    }
+
+    /// Invoke an export with labels on its arguments, and get the labels of the result: those of
+    /// everything it was made from, and those its type declares. The instance must have been made
+    /// with [`HostPolicy::terms`] (an empty [`LabelRules`] permits no labelled data anywhere).
+    pub fn invoke_labelled(
+        &mut self,
+        export: &str,
+        args: Vec<(Value, Vec<String>)>,
+    ) -> Result<(Value, std::collections::BTreeSet<String>), RuntimeError> {
+        let Some(state) = self.labels.as_deref() else {
+            return Err(RuntimeError::new(
+                "R_LABEL_TERMS",
+                "labels are followed only in an instance whose policy has data terms",
+                Span::default(),
+            ));
+        };
+        let plan = Arc::clone(state.plan());
+        let mut values = Vec::with_capacity(args.len());
+        let mut sets = Vec::with_capacity(args.len());
+        for (position, (value, labels)) in args.into_iter().enumerate() {
+            let origin: Arc<str> = format!("argument {} of {export}", position + 1).into();
+            sets.push(
+                plan.set_of(
+                    labels
+                        .into_iter()
+                        .map(|label| (Arc::from(label), Arc::clone(&origin))),
+                ),
+            );
+            values.push(value);
+        }
+        let value = self.invoke_with_label_sets(export, values, sets, CancellationToken::new())?;
+        let result = self
+            .artifact
+            .functions
+            .iter()
+            .position(|function| function.name == export)
+            .map_or(guion_vm_core::labels::NO_LABELS, |index| {
+                plan.result_holds(index)
+            });
+        let carried = self
+            .labels
+            .as_deref()
+            .map_or(guion_vm_core::labels::NO_LABELS, LabelState::gathered);
+        let labels = [result, carried]
+            .into_iter()
+            .flat_map(|set| plan.labels(set).into_keys())
+            .map(|label| label.to_string())
+            .collect();
+        Ok((value, labels))
+    }
+
+    fn invoke_with_label_sets(
+        &mut self,
+        export: &str,
+        args: Vec<Value>,
+        argument_labels: Vec<guion_vm_core::labels::LabelSet>,
+        cancellation: CancellationToken,
+    ) -> Result<Value, RuntimeError> {
         if self.closed {
             return Err(RuntimeError::new(
                 "R_INSTANCE_CLOSED",
@@ -6180,7 +6319,11 @@ impl Instance {
             guion_vm_core::adopt_record_names(value, &self.artifact.records);
         }
         guion_vm_core::compress::take_ceiling_reached();
+        if let Some(labels) = self.labels.as_deref_mut() {
+            labels.begin(argument_labels);
+        }
         let result = self.invoke_inner(index, args, 0, Arc::clone(&budget));
+        let result = self.label_outcome(result);
         self.steps_used = budget.steps_used();
         self.limit_refused =
             budget.allocation.was_refused() | guion_vm_core::compress::take_ceiling_reached();
@@ -6374,7 +6517,11 @@ impl Instance {
             self.omitted_effects = self.omitted_effects.saturating_add(1);
             return usize::MAX;
         }
-        let source = target.as_ref();
+        let source = if self.policy.quiet {
+            "(withheld)"
+        } else {
+            target.as_ref()
+        };
         let mut target = source
             .chars()
             .take(MAX_EFFECT_TARGET_CHARS)
@@ -7737,8 +7884,17 @@ impl Instance {
                     for (index, item) in items.into_iter().enumerate() {
                         match call(self, vec![item]) {
                             Ok(value) => outcomes.push(Value::ResultOk(Box::new(value))),
-                            Err(error) if error.code == "R_CANCELLED" => return Err(error),
-                            Err(error) => {
+                            // Nor does a refusal of the data terms become a value.
+                            Err(error)
+                                if error.code == "R_CANCELLED"
+                                    || error.code == "R_LABEL_DENIED" =>
+                            {
+                                return Err(error)
+                            }
+                            Err(mut error) => {
+                                if let Some(labels) = self.labels.as_deref_mut() {
+                                    labels.error_becomes_a_value(&mut error);
+                                }
                                 let mut trace = error.trace;
                                 trace.push(span);
                                 outcomes.push(Value::ResultErr(Box::new(Value::TaskError(
@@ -9436,6 +9592,7 @@ impl Instance {
                             locals: frame.locals,
                             stack: frame.stack,
                             ip: frame.ip,
+                            labels: None,
                         })
                         .collect();
                     return Ok(Some(FrameStart::VmFrames(frames)));
@@ -9923,6 +10080,7 @@ impl Instance {
             http: self.http.clone(),
             host_functions: Arc::clone(&self.host_functions),
             channels: Arc::clone(&self.channels),
+            labels: self.labels.as_deref().map(LabelState::carried),
             sockets: self.sockets.share(),
             each_limit,
             all_deadline,
@@ -10135,6 +10293,11 @@ impl Instance {
             committed.peak = started_alloc.saturating_sub(shared.low_water());
             committed.refused |= shared.was_refused();
         }
+        if let Some(labels) = self.labels.as_deref_mut() {
+            for run in &ordered {
+                labels.gather(run.labels);
+            }
+        }
         // What the call used goes to the budget it ran under, all at once.
         budget.allocation.commit_parallel(
             started_alloc,
@@ -10227,6 +10390,9 @@ impl Instance {
                 Ok(value) => results.push(value),
                 Err(error) => {
                     if error.code != "R_CANCELLED" && first_error.is_none() {
+                        if let Some(labels) = self.labels.as_deref_mut() {
+                            labels.raise_again(run.showing);
+                        }
                         first_error = Some((index, error));
                     }
                 }
@@ -10285,6 +10451,10 @@ struct ItemRun {
     /// Whether it was refused while running on a share of the allowance smaller than it is owed: the
     /// refusal says nothing about the run, so the item runs again against what the lower items left.
     capped_out: bool,
+    /// The labels of its result.
+    labels: guion_vm_core::labels::LabelSet,
+    /// What the text of its error may show.
+    showing: Option<guion_vm_core::labels::Showing>,
 }
 
 impl ItemRun {
@@ -10309,6 +10479,8 @@ impl ItemRun {
             effectful: false,
             started: std::time::Instant::now(),
             capped_out: false,
+            labels: guion_vm_core::labels::NO_LABELS,
+            showing: None,
         }
     }
 
@@ -10396,6 +10568,8 @@ struct ParallelItems {
     http: Option<Arc<HostHttpClient>>,
     host_functions: HostFunctionTable,
     channels: Arc<tasks::ChannelTable>,
+    /// The labels of what the call was given, for each worker.
+    labels: Option<LabelCarrier>,
     sockets: net_ops::SocketTable,
     each_limit: Option<Duration>,
     all_deadline: Option<std::time::Instant>,
@@ -10490,6 +10664,7 @@ impl ParallelItems {
             native_compilations: self.native_compilations.clone(),
             http: self.http.clone(),
             channels: self.channels.clone(),
+            labels: self.labels.clone(),
             sockets: self.sockets.share(),
             each_limit: self.each_limit,
             all_deadline: self.all_deadline,
@@ -10599,6 +10774,8 @@ impl ParallelItems {
                 effectful: self.effectful,
                 started,
                 capped_out: false,
+                labels: guion_vm_core::labels::NO_LABELS,
+                showing: None,
             };
         if redo.is_none()
             && all_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
@@ -10722,6 +10899,7 @@ impl ParallelItems {
             together: tasks::Together::default(),
             channels: Arc::clone(&self.channels),
             processes: background::ProcessTable::default(),
+            labels: self.labels.as_ref().map(LabelCarrier::state),
         };
         // Through machine code with raw words when the worker qualifies. The call adds
         // the operation's span to a fault; the caller adds it once, so it comes off.
@@ -10734,16 +10912,24 @@ impl ParallelItems {
             &budget,
             &|result, _| is_scalar_type(result),
         );
-        let result = caller
+        let mut result = caller
             .call(&mut worker, &budget, span, None, &self.values[index])
             .map_err(|mut error| {
                 error.trace.pop();
                 error
             });
         drop(caller);
+        let (gathered, showing) = match worker.labels.as_deref_mut() {
+            Some(labels) => {
+                if let (true, Err(error)) = (self.try_mode, &mut result) {
+                    labels.error_becomes_a_value(error);
+                }
+                (labels.gathered(), labels.take_showing())
+            }
+            None => (guion_vm_core::labels::NO_LABELS, None),
+        };
         let mut output = worker.output;
         let mut errors = worker.program_stderr;
-        let mut result = result;
         if self.try_mode {
             // A deadline stops the item through the same cancellation check a failing
             // sibling does, so the code says why: time ran out, or the recording
@@ -10803,6 +10989,8 @@ impl ParallelItems {
                 effectful: self.effectful,
                 started,
                 capped_out: false,
+                labels: gathered,
+                showing,
             };
         }
         let refused = pool.was_refused() || limit_fault;
@@ -10821,6 +11009,8 @@ impl ParallelItems {
             effectful: self.effectful,
             started,
             capped_out: refused && shrunk > 0,
+            labels: gathered,
+            showing,
         }
     }
 }

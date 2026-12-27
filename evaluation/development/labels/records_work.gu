@@ -1,0 +1,67 @@
+# A labelled program doing real work, for measuring what following labels costs: records read from
+# JSON, mapped, joined into text and written to a file. `evaluation/development/labels/README.md`
+# says how it is run.
+import "std:json"
+import "std:fs"
+import "std:text"
+
+label youth_record
+
+record Participant:
+    id: Int
+    first_name: Text labelled youth_record
+    school: Text labelled youth_record
+    minutes: Int
+    cohort: Text
+
+fn made(count: Int) -> Text:
+    var rows = json_array()
+    var index = 0
+    while index < count:
+        var row = json_object()
+        set row = json_set(row, "id", json_int(index))
+        set row = json_set(row, "first_name", json_text("Name" + to_text(index % 97)))
+        set row = json_set(row, "school", json_text("School " + to_text(index % 13)))
+        set row = json_set(row, "minutes", json_int(index * 7 % 240))
+        set row = json_set(row, "cohort", json_text("c" + to_text(index % 5)))
+        set rows = json_push(rows, row)
+        set index = index + 1
+    return json_stringify(rows)
+
+fn read(text: Text) -> List[Participant]:
+    let rows = unwrap(json_parse(text))
+    var people: List[Participant] = []
+    var index = 0
+    while index < json_len(rows):
+        let row = json_index(rows, index)
+        set people = list_push(people, Participant(json_as_int(json_get(row, "id")), json_as_text(json_get(row, "first_name")), json_as_text(json_get(row, "school")), json_as_int(json_get(row, "minutes")), json_as_text(json_get(row, "cohort"))))
+        set index = index + 1
+    return people
+
+fn line(person: Participant) -> Text:
+    return person.first_name + ", " + text_upper(person.school) + ": " + to_text(person.minutes)
+
+fn total(people: List[Participant], cohort: Text) -> Int:
+    var sum = 0
+    for person in people:
+        if person.cohort == cohort:
+            set sum = sum + person.minutes
+    return sum
+
+fn main() -> Int:
+    let source = made(4000)
+    var written = 0
+    var round = 0
+    while round < 30:
+        let people = read(source)
+        let lines = map_list(people, line)
+        var body = ""
+        for item in lines:
+            set body = body + item + "\n"
+        for cohort in ["c0", "c1", "c2", "c3", "c4"]:
+            set body = body + cohort + " " + to_text(total(people, cohort)) + "\n"
+        write_text("temp:people.txt", body)
+        set written = written + len(body)
+        set round = round + 1
+    print(written)
+    return 0

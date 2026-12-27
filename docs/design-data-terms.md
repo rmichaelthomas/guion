@@ -85,5 +85,27 @@ computed.
 
 ## Not in this build
 
-Runtime enforcement of labels, conditions such as consent, wildcard targets, signing in the
-browser, and flow analysis of TypeScript are listed in [known-issues.md](known-issues.md).
+Conditions such as consent, wildcard targets, signing in the browser, and flow analysis of
+TypeScript are listed in [known-issues.md](known-issues.md).
+
+Runtime enforcement of labels was on this list until 2026-12-26, when `guion run --terms` was built.
+The choices made for it:
+
+- **One set of rules for what a value carries.** `guion_vm_core::labels` holds what each instruction
+  does with labels, which effects it has and which operand is the target. The flow analysis and the
+  run both use it, so a run refuses only what the analysis reports. A new instruction fails
+  `crates/vm-core/tests/labels_cover_every_op.rs` until someone has looked at it.
+- **Terms are read in one place.** `rules_json` of `packages/terms` turns valid terms into a list,
+  and Rust matches the list. 2,943 cases run through both.
+- **Labels are kept beside values, not in them.** A frame has a second stack of label numbers, and
+  the interpreter's loop is compiled twice, with and without it, so a run without terms has no
+  test for them.
+- **A refusal ends the run.** It is not an error value, because a program that could catch it could
+  go on and try another way.
+- **An error text kept as a value is withheld whenever it is labelled**, whatever the rules say about
+  standard error, because the program may send that value anywhere.
+- **A target made from labelled data is not named** in a refusal, a question for a grant, or a run's
+  list of effects.
+- **No check after a redirect.** The HTTP client refuses every redirect to another origin before it
+  sends anything, so the host the rules were asked about is the only one that receives data.
+- **`guion terms rules FILE`** prints the list, so an embedding application needs no reader of terms.

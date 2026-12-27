@@ -23,12 +23,20 @@
 //!
 //! Every popped operand of an effect counts as data reaching it, including the target: a
 //! labelled value used as a host is reported. The stack effect of each instruction comes from
-//! the verifier, which simulates every instruction's types; only the targets need a table here.
+//! the verifier, which simulates every instruction's types. What each instruction does with labels,
+//! which effects it has and which operand names their target are in `guion_vm_core::labels`, where
+//! a run with data terms (`guion run --terms`) reads the same rules.
+//!
+//! What is sent into a channel comes out of `receive` in another function, so it is kept for the
+//! whole program: a send is summarised like an effect, and a receive gives every label sent.
 
-use crate::{effects, terms};
-use guion_model::{
-    Artifact, CollectionFunction, FramesFunction, HigherOrderKind, Op, ParquetFunction,
-    ProcessFunction, Type,
+use crate::terms;
+use guion_model::{Artifact, Op, Type};
+pub(crate) use guion_vm_core::labels::declares_labels;
+use guion_vm_core::labels::{
+    effect_targets, error_text, held_by, item_callee, leaves_contents, op_effects,
+    receives_from_channel, record_labels, sends_to_channel, transfer, EffectTarget, ErrorText,
+    Held, Transfer,
 };
 use guion_vm_core::{SharedSlots, SharedStack};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -83,112 +91,6 @@ impl Facts {
     fn mentions(&self, slot: usize) -> bool {
         matches!(self, Facts::Known(slots) if slots.contains(&slot))
     }
-}
-
-/// Labels a type holds, each with the `Record.field` that carries it.
-type Held = BTreeSet<(Arc<str>, Arc<str>)>;
-
-/// Add the labels of every record a value of this type can hold.
-fn held_by(ty: &Type, records: &HashMap<&str, Held>, held: &mut Held) {
-    match ty {
-        Type::Record(name) => {
-            held.extend(records.get(name.as_str()).into_iter().flatten().cloned())
-        }
-        Type::RecordApp(_, arguments) => {
-            for argument in arguments {
-                held_by(argument, records, held);
-            }
-        }
-        Type::List(item)
-        | Type::Map(item)
-        | Type::IntMap(item)
-        | Type::Option(item)
-        | Type::Task(item)
-        | Type::Channel(item) => held_by(item, records, held),
-        Type::Result(ok, err) => {
-            held_by(ok, records, held);
-            held_by(err, records, held);
-        }
-        // A function value shows only its name, and what it captured is read where it is used.
-        Type::Fn(_, _) => {}
-        Type::Int
-        | Type::Float64
-        | Type::Bool
-        | Type::Text
-        | Type::Bytes
-        | Type::TaskError
-        | Type::Json
-        | Type::JsonError
-        | Type::FileError
-        | Type::HttpError
-        | Type::NativeResource(_)
-        | Type::Array(_)
-        | Type::Unit => {}
-    }
-}
-
-/// The labels each record holds: its own fields' and, through any number of records and
-/// containers, their fields'. Records may refer to each other, so this goes round until
-/// nothing is added.
-fn record_labels(artifact: &Artifact) -> HashMap<&str, Held> {
-    let mut records: HashMap<&str, Held> = HashMap::new();
-    loop {
-        let mut changed = false;
-        for record in &artifact.records {
-            let mut held = Held::new();
-            for field in &record.fields {
-                let origin: Arc<str> = format!("{}.{}", record.name, field.name).into();
-                for label in &field.labels {
-                    held.insert((label.as_str().into(), Arc::clone(&origin)));
-                }
-                held_by(&field.ty, &records, &mut held);
-            }
-            let known = records.entry(&record.name).or_default();
-            if *known != held {
-                *known = held;
-                changed = true;
-            }
-        }
-        if !changed {
-            return records;
-        }
-    }
-}
-
-/// Whether an instruction's result says nothing about what its operands hold: a length, a test
-/// of presence, a map's keys. Also the calls, whose callees are looked at with their own
-/// parameters' types, and the instructions that only make a function value.
-fn leaves_contents(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Length
-            | Op::IsOk
-            | Op::IsSome
-            | Op::GetError
-            | Op::Unwrap
-            | Op::MapHas
-            | Op::MapKeys
-            | Op::Collection(CollectionFunction::IntMapKeys)
-            | Op::CollectionLocal(CollectionFunction::IntMapKeys, _)
-            | Op::MakeFn(_)
-            | Op::MakeClosure(_, _)
-            | Op::CallFn(_)
-            | Op::HigherOrder(
-                HigherOrderKind::SortBy
-                    | HigherOrderKind::SortByKey
-                    | HigherOrderKind::SortByIntKey
-                    | HigherOrderKind::MergeSortedByIntKey
-                    | HigherOrderKind::ParallelMap
-                    | HigherOrderKind::MapList
-                    | HigherOrderKind::FilterList
-                    | HigherOrderKind::FoldList
-                    | HigherOrderKind::AnyList
-                    | HigherOrderKind::AllList
-                    | HigherOrderKind::TryMapList
-                    | HigherOrderKind::TryParallelMap
-                    | HigherOrderKind::StartTask
-            )
-    )
 }
 
 /// What the analysis knows about one value.
@@ -271,7 +173,12 @@ struct SinkKey {
     path: Vec<usize>,
     /// Reached through a function value.
     possible: bool,
+    /// Which of the instruction's targets, where it changes two places.
+    place: usize,
 }
+
+/// The kind a value sent into a channel is summarised under; not an effect.
+const CHANNEL: &str = "channel";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SinkInfo {
@@ -285,12 +192,12 @@ struct Summary {
     sinks: BTreeMap<SinkKey, SinkInfo>,
 }
 
-/// Where the target of each effect instruction is among its popped operands (counted from the
-/// first pushed), from the argument order of the builtins behind them. An effect whose target is
-/// a handle (a file writer, a database, a socket) is `Computed`.
-fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
-    let operand = |index: usize| -> Target {
-        match operands.get(index) {
+/// What a target of an effect is, from what is known about the instruction's operands. Something
+/// opened earlier (a file writer, a database, a socket) is `Computed`.
+fn sink_target(target: EffectTarget, artifact: &Artifact, operands: &[Abs]) -> Target {
+    match target {
+        EffectTarget::Nothing => Target::Nothing,
+        EffectTarget::Operand(index) => match operands.get(index) {
             Some(Abs {
                 literal: Some(text),
                 ..
@@ -299,67 +206,14 @@ fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
                 param: Some(param), ..
             }) => Target::Param(*param),
             _ => Target::Computed,
-        }
-    };
-    match op {
-        Op::HttpGet => operand(0),
-        Op::HttpRequest | Op::HttpRequestWithTimeout | Op::HttpRequestBytes => operand(1),
-        Op::ReadText
-        | Op::ReadBytes
-        | Op::WriteText
-        | Op::WriteTextAtomic
-        | Op::WriteBytes
-        | Op::FileOpenLines
-        | Op::FileOpenWriter
-        | Op::CsvOpen
-        | Op::CsvReadColumns
-        | Op::FsWalk
-        | Op::ParquetSchema
-        | Op::ParquetRows
-        | Op::ParquetReadColumns
-        | Op::ParquetWriteColumns
-        | Op::Parquet(
-            ParquetFunction::Schema
-            | ParquetFunction::Rows
-            | ParquetFunction::ReadColumns
-            | ParquetFunction::WriteColumns,
-        )
-        | Op::Frames(
-            FramesFunction::CsvReadColumnsWith
-            | FramesFunction::CsvOpenColumns
-            | FramesFunction::ParquetRowGroups
-            | FramesFunction::ParquetReadColumnsGroups
-            | FramesFunction::PickleTextsRange,
-        )
-        | Op::LogAppend
-        | Op::SqliteOpen
-        | Op::Fs(_)
-        | Op::Environment => operand(0),
-        Op::Process(ProcessFunction::Run | ProcessFunction::Start) => operand(0),
-        Op::PythonCall(external, _)
-        | Op::PythonCallKw(external, _, _)
-        | Op::HostCall(external, _) => match artifact.externals.get(*external) {
+        },
+        EffectTarget::Handle(_) => Target::Computed,
+        EffectTarget::External(index) => match artifact.externals.get(index) {
             Some(external) => {
                 Target::Literal(format!("{}:{}", external.module, external.callable).into())
             }
             None => Target::Computed,
         },
-        Op::Print
-        | Op::PrintErr
-        | Op::AssertValues
-        | Op::AssertFail { .. }
-        | Op::Unwrap
-        | Op::UnixTimeMs
-        | Op::TimeTodayLocal
-        | Op::Sleep
-        | Op::Args
-        | Op::ArgsFrom
-        | Op::StdinReadLine
-        | Op::StdinReadAll
-        | Op::Process(_)
-        | Op::HigherOrder(_)
-        | Op::ParallelMap(_) => Target::Nothing,
-        _ => Target::Computed,
     }
 }
 
@@ -367,15 +221,12 @@ fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
 /// to stderr: the two sides of a failed comparison, the message of a failed `assert`, and the
 /// value of an `Err` that is unwrapped. A plain `assert` and an empty `Option` show nothing.
 fn shown_in_error(op: &Op, pops_result: bool, operands: &[Abs]) -> Option<BTreeSet<Taint>> {
-    let shown = match op {
+    let shown = match error_text(op, pops_result) {
         // Left, right and whether the comparison held, which is not shown.
-        Op::AssertValues => operands.get(..2)?,
-        Op::AssertFail {
-            operands: sides,
-            message,
-        } if *sides || *message => operands,
+        ErrorText::Sides => operands.get(..2)?,
+        ErrorText::Operands => operands,
         // An `unwrap` the program has made sure of (a `match` arm, a test) cannot fail.
-        Op::Unwrap if pops_result && !operands.iter().all(|result| result.ok) => operands,
+        ErrorText::Unwrapped if !operands.iter().all(|result| result.ok) => operands,
         _ => return None,
     };
     Some(Abs::joined(shown).taints)
@@ -401,7 +252,9 @@ struct Analysis<'a> {
     /// Functions the program forms as values (`MakeFn`, `MakeClosure`).
     value_functions: BTreeSet<usize>,
     /// The labels each record holds, at any depth.
-    records: HashMap<&'a str, Held>,
+    records: HashMap<String, Held>,
+    /// Every label sent into any channel.
+    in_channels: BTreeSet<Taint>,
 }
 
 impl Analysis<'_> {
@@ -468,6 +321,40 @@ impl Analysis<'_> {
         }
     }
 
+    /// An effect at the instruction `(function, pc)`, at each place it goes to.
+    fn add_effect(
+        &self,
+        summary: &mut Summary,
+        (function, pc): (usize, usize),
+        kind: &'static str,
+        taints: &BTreeSet<Taint>,
+        operands: &[Abs],
+    ) {
+        let op = &self.artifact.functions[function].code[pc].op;
+        let targets = if kind == CHANNEL {
+            vec![EffectTarget::Nothing]
+        } else {
+            effect_targets(op, kind)
+        };
+        for (place, target) in targets.into_iter().enumerate() {
+            Self::add_sink(
+                summary,
+                SinkKey {
+                    kind,
+                    function,
+                    pc,
+                    path: vec![function],
+                    possible: false,
+                    place,
+                },
+                SinkInfo {
+                    taints: taints.clone(),
+                    target: sink_target(target, self.artifact, operands),
+                },
+            );
+        }
+    }
+
     /// Bring a callee's sinks into the caller's summary, with arguments substituted.
     fn import_sinks(
         &self,
@@ -486,6 +373,7 @@ impl Analysis<'_> {
                 pc: key.pc,
                 path: cut_cycles(path),
                 possible: possible || key.possible,
+                place: key.place,
             };
             let info = SinkInfo {
                 taints: Self::substitute(&info.taints, arguments),
@@ -623,13 +511,14 @@ impl Analysis<'_> {
                 | Op::ArraySetLocal(slot)
                 | Op::CollectionLocal(_, slot) => {
                     if let Some(mut local) = locals.get(*slot).cloned() {
-                        // An item moved out of the collection carries what it holds.
-                        if shape.pushes > 0 {
-                            pushed.push(local.clone());
-                        }
                         local.join(&joined);
                         local.literal = None;
                         local.param = None;
+                        // An item moved out of the collection carries what it holds, and what
+                        // chose it.
+                        if shape.pushes > 0 {
+                            pushed.push(local.clone());
+                        }
                         locals.set(*slot, local);
                     }
                 }
@@ -662,32 +551,21 @@ impl Analysis<'_> {
                     self.import_sinks(&mut summary, index, *callee, &operands, false);
                     pushed.push(value);
                 }
-                Op::ParallelMap(callee) => {
+                // The sorts and `parallel_map` that name their function outright.
+                op if item_callee(op).is_some() => {
+                    let callee = item_callee(op).unwrap_or_default();
                     let spread =
-                        vec![joined.clone(); self.artifact.functions[*callee].parameters.len()];
+                        vec![joined.clone(); self.artifact.functions[callee].parameters.len()];
                     let mut value = joined.clone();
                     value
                         .taints
-                        .extend(Self::substitute(&self.summaries[*callee].returns, &spread));
-                    self.import_sinks(&mut summary, index, *callee, &spread, false);
-                    // The values themselves go to the workers.
+                        .extend(Self::substitute(&self.summaries[callee].returns, &spread));
+                    self.import_sinks(&mut summary, index, callee, &spread, false);
+                    // The values themselves go to the workers of `parallel_map`.
                     let mut taints = joined.taints.clone();
                     taints.extend(self.held_taints(&shape.operands, instruction.span));
-                    for kind in effects::op_effects(&instruction.op) {
-                        Self::add_sink(
-                            &mut summary,
-                            SinkKey {
-                                kind,
-                                function: index,
-                                pc,
-                                path: vec![index],
-                                possible: false,
-                            },
-                            SinkInfo {
-                                taints: taints.clone(),
-                                target: Target::Nothing,
-                            },
-                        );
+                    for kind in op_effects(op) {
+                        self.add_effect(&mut summary, (index, pc), kind, &taints, &operands);
                     }
                     pushed.push(value);
                 }
@@ -720,15 +598,40 @@ impl Analysis<'_> {
                                 &self.summaries[*callee].returns,
                                 &spread,
                             ));
+                        }
+                        // What one call of a fold returns is an argument of the next.
+                        let given = if transfer(op) == Transfer::Fold {
+                            Abs::joined(std::slice::from_ref(&value))
+                        } else {
+                            joined.clone()
+                        };
+                        for callee in &self.value_functions {
+                            let spread = vec![
+                                given.clone();
+                                self.artifact.functions[*callee].parameters.len()
+                            ];
                             self.import_sinks(&mut summary, index, *callee, &spread, true);
                         }
                     }
-                    let kinds = effects::op_effects(op);
-                    let mut shown: Vec<(&str, BTreeSet<Taint>)> = Vec::new();
+                    if receives_from_channel(op) {
+                        value.taints.extend(self.in_channels.iter().cloned());
+                    }
+                    let kinds = op_effects(op);
                     if !kinds.is_empty() {
                         let mut taints = joined.taints.clone();
                         taints.extend(self.held_taints(&shape.operands, instruction.span));
-                        shown.extend(kinds.iter().map(|kind| (*kind, taints.clone())));
+                        for kind in kinds {
+                            self.add_effect(&mut summary, (index, pc), kind, &taints, &operands);
+                        }
+                    }
+                    if sends_to_channel(op) {
+                        self.add_effect(
+                            &mut summary,
+                            (index, pc),
+                            CHANNEL,
+                            &joined.taints,
+                            &operands,
+                        );
                     }
                     if let Some(mut taints) = shown_in_error(op, shape.pops_result, &operands) {
                         // An `unwrap` shows only the error; the others show their operands.
@@ -741,29 +644,19 @@ impl Analysis<'_> {
                             (_, operands) => operands,
                         };
                         taints.extend(self.held_taints(types, instruction.span));
-                        shown.push(("output.stderr", taints));
+                        self.add_effect(
+                            &mut summary,
+                            (index, pc),
+                            "output.stderr",
+                            &taints,
+                            &operands,
+                        );
                     }
                     if !leaves_contents(op) && !shape.operands.is_empty() {
                         // What the result's type no longer says it holds goes into the value.
                         let kept = self.held_taints(&shape.results, instruction.span);
                         let used = self.held_taints(&shape.operands, instruction.span);
                         value.taints.extend(used.difference(&kept).cloned());
-                    }
-                    for (kind, taints) in shown {
-                        Self::add_sink(
-                            &mut summary,
-                            SinkKey {
-                                kind,
-                                function: index,
-                                pc,
-                                path: vec![index],
-                                possible: false,
-                            },
-                            SinkInfo {
-                                taints,
-                                target: sink_target(op, self.artifact, &operands),
-                            },
-                        );
                     }
                     for _ in 0..shape.pushes {
                         pushed.push(value.clone());
@@ -858,6 +751,13 @@ impl Analysis<'_> {
             for index in 0..self.artifact.functions.len() {
                 let summary = self.summarise(index);
                 if summary != self.summaries[index] {
+                    for (_, sent) in summary.sinks.iter().filter(|(key, _)| key.kind == CHANNEL) {
+                        let labels = sent
+                            .taints
+                            .iter()
+                            .filter(|taint| matches!(taint, Taint::Label { .. }));
+                        self.in_channels.extend(labels.cloned());
+                    }
                     self.summaries[index] = summary;
                     changed = true;
                 }
@@ -876,14 +776,6 @@ fn url_host(text: &str) -> Option<String> {
         url.host_str()
             .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
     })
-}
-
-/// Whether any record field of the program carries a label.
-pub(crate) fn declares_labels(artifact: &Artifact) -> bool {
-    artifact
-        .records
-        .iter()
-        .any(|record| record.fields.iter().any(|field| !field.labels.is_empty()))
 }
 
 /// The flows of a program as surface format 1. A program that declares no labels gets the same
@@ -910,6 +802,7 @@ pub(crate) fn surface(program: &terms::Program) -> Result<String, String> {
         summaries: vec![Summary::default(); artifact.functions.len()],
         value_functions,
         records: record_labels(artifact),
+        in_channels: BTreeSet::new(),
     };
     analysis.run();
     let Some(entry) = artifact
@@ -924,6 +817,9 @@ pub(crate) fn surface(program: &terms::Program) -> Result<String, String> {
     };
     let mut flows = BTreeSet::new();
     for (key, info) in &analysis.summaries[entry].sinks {
+        if key.kind == CHANNEL {
+            continue;
+        }
         let target = match &info.target {
             Target::Nothing => Some(String::new()),
             Target::Literal(text) if key.kind == "network.http" => url_host(text),

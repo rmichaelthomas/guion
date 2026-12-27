@@ -1,0 +1,15 @@
+[terms]
+format = 1
+owner = "Riverside Youth League"
+version = 1
+summary = "What the benchmark may do with participant records."
+
+[[permit]]
+data = "youth_record"
+to = { kind = "filesystem.write" }
+because = "The report is kept on this computer."
+
+[[permit]]
+data = "youth_record"
+to = { kind = "output.write" }
+because = "The total length is printed."

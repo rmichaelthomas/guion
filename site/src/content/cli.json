@@ -39,9 +39,9 @@
     },
     {
       "name": "run",
-      "args": "[--json] [--file-root DIR] TARGET [ARGS…]",
+      "args": "[--json] [--file-root DIR] [--terms FILE] TARGET [ARGS…]",
       "plain": "Run a program, from source or from a built file.",
-      "dev": "Compiles and executes source, runs a .gub without source, or resolves the entry from a project directory. Grants come from flags and guion.toml.",
+      "dev": "Compiles and executes source, runs a .gub without source, or resolves the entry from a project directory. Grants come from flags and guion.toml. --terms stops the run before labelled data goes where a terms.toml does not let it.",
       "report": "guion_run_report v1"
     },
     {
@@ -102,7 +102,7 @@
     },
     {
       "name": "terms",
-      "args": "check|validate|diff|verify|explain|key",
+      "args": "check|validate|diff|verify|explain|rules|key",
       "plain": "Check a program against rules its data's owner wrote: where labelled data may go.",
       "dev": "Reads terms.toml and a program, a declared surface or a Cutter catalog; prints each flow as permitted, forbidden, not covered or cannot tell; --sign and verify use Ed25519.",
       "report": null

@@ -17,7 +17,7 @@ fn ck_has_target(rule: TermsRule) -> Bool:
 fn ck_target_equal(rule: TermsRule, flow: SurfaceFlow) -> Bool:
     if rule.host != "" and tu_host(flow.target) != rule.host:
         return false
-    if rule.path != "" and flow.target != rule.path:
+    if rule.path != "" and tu_path(flow.target) != tu_path(rule.path):
         return false
     if rule.command != "" and flow.target != rule.command:
         return false
@@ -161,3 +161,22 @@ pub fn check_result(terms: Terms, surface: Surface, guion_version: Text) -> Json
     set result = json_set(result, "findings", items)
     set result = json_set(result, "counts", counts)
     return result
+
+# Every rule with what it is compared by, and nothing a run does not need.
+pub fn check_rules_json(terms: Terms) -> Json:
+    var items = json_array()
+    for rule in terms.rules:
+        var item = json_object()
+        set item = json_set(item, "kind", json_text(rule.kind))
+        set item = json_set(item, "data", json_text(rule.data))
+        set item = json_set(item, "to_kind", json_text(rule.to_kind))
+        set item = json_set(item, "host", json_text(rule.host))
+        set item = json_set(item, "path", json_text(rule.path))
+        set item = json_set(item, "command", json_text(rule.command))
+        set item = json_set(item, "because", json_text(rule.because))
+        set items = json_push(items, item)
+    var out = json_object()
+    set out = json_set(out, "rules_format", json_int(1))
+    set out = json_set(out, "owner", json_text(terms.owner))
+    set out = json_set(out, "rules", items)
+    return out

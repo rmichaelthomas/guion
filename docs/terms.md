@@ -48,7 +48,8 @@ because = "Nothing we hold lands in error logs."
 - `to.host` (for `network.http` and `network.socket`), `to.path` (for `filesystem.read` and
   `filesystem.write`) and `to.command` (for `process.spawn`) narrow a rule to one exact target.
   Left out, the rule covers every target of that kind. Hosts compare lowercased with a trailing
-  dot trimmed, and a scheme, port, path or query written around a host is ignored. Wildcards
+  dot trimmed, and a scheme, port, path or query written around a host is ignored. Paths compare
+  without the parts that change nothing, so `./report.csv` is `report.csv`. Wildcards
   such as `*.example.org` are not part of format 1.
 - `because` is required, in words the people the data is about would understand.
 - A `forbid` beats a `permit`. A `permit` and a `forbid` with the same `data` and the same `to`
@@ -188,7 +189,9 @@ module or come from an import: every label a module declares goes to the modules
 and `pub import` passes them on. `label` and `labelled` are not reserved, so they still work as
 names of variables, parameters, functions and fields. An undeclared name is `E_LABEL_UNKNOWN`;
 a label declared twice in one module, or repeated on one field, is `E_LABEL_DUPLICATE`. Labels
-change nothing when the program runs. A program that uses them is written as artifact format 106.
+change nothing when the program runs without terms; with them, see
+[Holding a run to terms](#holding-a-run-to-terms). A program that uses them is written as artifact
+format 106.
 
 When a program labels any field, `guion terms check` analyses where each label can go:
 
@@ -240,6 +243,79 @@ that declares no labels gets the surface described above, by construction the sa
 Rules about data the program does not label cannot be checked: a terms file about
 `youth_record` says nothing to a program that never uses that label, and every unlabelled flow
 that a rule about that label could cover is `cannot_tell` until the program labels its data.
+
+## Holding a run to terms
+
+```sh
+guion run --terms terms.toml src/main.gu
+guion test --terms terms.toml tests/main.gu
+```
+
+With `--terms`, the program is stopped before labelled data reaches a place the terms do not let it
+go. The terms come from whoever runs the program: neither the program nor its `guion.toml` can
+supply, widen or switch them off. Without `--terms` a program runs as it always did, at the same
+speed.
+
+At each effect the run looks at everything the effect was given, the target included, in the order
+`terms check` uses. A matching `forbid` refuses it. With no matching `permit`, labelled data is
+refused, and so is any data where a rule about `"*"` names that kind of place. Anything else goes
+ahead. Hosts and commands compare as `terms check` compares them. A file is compared by the file
+the path really leads to, so another spelling or a symbolic link does not get round a rule. The HTTP
+client does not follow a redirect to another origin, so data is never sent on to a host the
+rules were not asked about.
+
+A refusal looks like this:
+
+```
+main.gu:9:5: runtime error[R_LABEL_DENIED]: the data terms do not permit data labelled `youth_record` to reach the program's output (output.write); it was read from Participant.first_name at main.gu:9:11; stopped at main.gu:9:5 before anything was sent
+```
+
+It names the label, the kind of place and the target, the `because` of a rule that forbids it, where the data was read
+and where the run stopped, and never the data or a part of it. It ends the whole run, other tasks
+and workers included; a program cannot catch it, and nobody is asked to allow it. An application
+that embeds Guion finds it in `HostPolicy.denials` as well.
+
+### What is followed
+
+Labels go with values through variables, calls, closures, records, `parallel_map`, tasks and
+channels. Reading a labelled field adds its labels, and every instruction gives its result the
+labels of everything it took. A list, map or record has one set of labels for the whole of it, and
+a record handed on whole carries the labels its type declares, at any depth.
+
+The text of an error goes to standard error, so it counts as data going there. When the terms do
+not let it, the error keeps its code and position and its text is replaced by words saying so.
+An error a program turns into a value, such as a `TaskError`, has its text withheld whenever it was
+made from labelled data. A target worked out from labelled data is not named in a message either.
+
+Every place a run refuses is one `guion terms check` reports, as `forbidden`, `not_covered` or
+`cannot_tell`. There are two exceptions, where only the run can know: a path that leads through a
+symbolic link to a file a rule names, and labels an embedding application gives its arguments.
+
+### What it does not do
+
+- It follows values, not decisions. `if participant.age > 12: print("older")` prints one word that
+  carries no label, though it tells something about a labelled field.
+- Labels do not live in files or databases. Labelled data that is written to a file the terms permit
+  and read back is unlabelled, until the program puts it in a labelled field again.
+- Python and host functions are places data goes. Once a rule permits a call, nothing follows the
+  data inside it, and what a host function returns carries the labels of what it was given.
+- The browser VM does not enforce terms. The `terms/` page checks them; nothing in a browser runs a
+  program under them.
+- It guards against a program's mistakes. It is not a wall between processes: whoever can run the
+  program without `--terms` can.
+
+A run with terms uses the interpreter only, so it is slower than machine code. Against the
+interpreter without terms, the project's benchmark of labelled records takes under twice as long
+([figures](../labels-at-run-time-verification.md)). `--record` cannot be used with `--terms` for a
+program that uses labels, because a recording holds the values the run was given.
+
+### In an application that embeds Guion
+
+`guion terms rules terms.toml` prints the rules as JSON, read by the same package as every other
+command. `LabelRules::from_json` takes that text, and `HostPolicy.terms` holds the rules for a run.
+The runtime only matches the list. `Instance::invoke_labelled` takes the labels of each argument and
+gives the labels of the result, for data whose labels the application knows and for passing the
+result on.
 
 ## Results
 

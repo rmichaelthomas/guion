@@ -1,0 +1,75 @@
+# Every instruction of the VM and every host function one takes by name, each looked at for what it
+# does with data labels: crates/vm-core/src/labels.rs names those with a rule of their own, and for
+# the rest the result carries every label of everything taken. labels_cover_every_op.rs reads this.
+[Op]
+Add Archive Args ArgsFrom Array ArraySetLocal Assert AssertFail AssertValues Brotli BytesFromInts
+BytesFromText BytesJoin Bzip2 CalendarParse Call CallFn ChannelClose ChannelNew ChannelReceive
+ChannelSend Charset CliParse Codec Collection CollectionLocal Const Constant Crypto CryptoHmacSha256
+CryptoVerifyHmacSha256 CsvEncode CsvNext CsvOpen CsvReadColumns Deflate Divide Document Environment
+Equal FileClose FileCloseWriter FileErrorCode FileErrorColumn FileErrorLine FileErrorMessage
+FileNextLine FileOpenLines FileOpenWriter FileWrite FirstReady FirstValue Float64Bits FloatSqrt
+FloatToInt FloorDivide Format Frames Fs FsWalk GetError GetField Greater GreaterEqual GzipCompress
+GzipDecompress HigherOrder HostCall Html HttpErrorCode HttpErrorMessage HttpGet HttpRequest
+HttpRequestBytes HttpRequestWithTimeout HttpResponseJson HttpResponseText Index IntToFloat
+IntToTextRadix IntegerDivide IsOk IsSome JsonArray JsonAsBool JsonAsFloat JsonAsInt JsonAsIntList
+JsonAsText JsonBool JsonErrorCode JsonErrorColumn JsonErrorLine JsonErrorMessage JsonFloat JsonGet
+JsonHas JsonIndex JsonInt JsonIntColumn JsonIsNull JsonKeys JsonKeysInOrder JsonKeysOrdered
+JsonLength JsonNull JsonObject JsonParse JsonProjectColumns JsonPush JsonPushLocal JsonReformat
+JsonSet JsonSetLocal JsonStringify JsonStringifyPairs JsonStringifyPretty JsonStringifyWith JsonText
+JsonTextCategories JsonTextCategoriesValues JsonTryBool JsonTryFloat JsonTryGet JsonTryGetInt
+JsonTryGetText JsonTryIndex JsonTryInt JsonTryText Jump JumpIfFalse Length Less LessEqual List
+ListGetOption ListPush ListPushLocal ListSet ListSetLocal Load LogAppend LogDefaultLevel Lz4Compress
+Lz4Decompress MakeClosure MakeErr MakeFn MakeList MakeMap MakeNone MakeOk MakeRecord MakeSome
+MakeTypedList MakeTypedMap MapGetOption MapHas MapKeys MapRecordGet MapRecordSet MapSet Math
+MergeSortedByIntKey Multiply Negate Net Not NotEqual NumberToText ParallelMap Parquet
+ParquetReadColumns ParquetReadColumnsBytes ParquetRows ParquetSchema ParquetWriteColumns Pop Print
+PrintErr Process PythonCall PythonCallKw RandomAdvance RandomBelow RandomBits RandomBytes RandomMix
+RandomSeed RandomUnitFloat ReadBytes ReadText Regex Remainder Return SemVerCompare SemVerParse Show
+Sleep SnappyCompress SnappyDecompress SortBy SortByIntKey SortByKey SortNatural SqliteBegin
+SqliteBeginRead SqliteClose SqliteCommit SqliteExecute SqliteOpen SqliteQuery SqliteRollback
+StdinReadAll StdinReadLine Store Subtract TaskCode TaskIndex TaskMessage TaskWait TaskWaitWithin
+TextCaseFold TextChars TextCollapseWhitespace TextFind TextJoin TextLower TextNormalize
+TextParseFloat TextParseInt TextParseIntRadix TextReplace TextSlice TextSplit TextTrim TextUpper
+TimeFormatUtc TimeFormatUtcDate TimeParseDate TimeParseTimestamp TimeResolveLocal TimeTodayLocal
+TimeZoneDataVersion Tls TogetherEnter TogetherExit TomlFromJson TomlGetBool TomlGetDatetime
+TomlGetFloat TomlGetInstant TomlGetInt TomlGetJson TomlGetText TomlGetTextList TomlHas TomlKeys
+TomlKind TomlLen TomlParse TomlParseWith TomlPutBool TomlPutDatetime TomlPutFloat TomlPutInt
+TomlPutJson TomlPutText TomlRemove TomlRender TomlVersion TryResult UnicodeBidiLevels
+UnicodeBidiReorder UnicodeCase UnicodeCaselessEq UnicodeCompare UnicodeFlag UnicodeIsNormalized
+UnicodeLocales UnicodeLookup UnicodeProperty UnicodeSegments UnicodeSortKey UnicodeVersion
+UnicodeWidth UnixTimeMs Unwrap WriteBytes WriteText WriteTextAtomic Xml Xz YamlParse ZlibCompress
+ZlibDecompress Zstd ZstdCompress ZstdDecompress
+[HigherOrderKind]
+AllList AnyList FilterList FoldList MapList MergeSortedByIntKey ParallelMap SortBy SortByIntKey
+SortByKey StartTask TryMapList TryParallelMap
+[CollectionFunction]
+IntMapKeys IntMapValues ListInsert ListRemove MapRemove MapValues SetAdd SetDifference SetFromList
+SetIntersection SetRemove SetUnion TakeItem
+[FsFunction]
+BrotliCompressFile BrotliDecompressFile Bzip2CompressFile Bzip2DecompressFile ConfinedPath Copy
+DiskUsage Exists FreeSpace GzipCompressFile GzipCompressFileLevel GzipDecompressFile IsLink Kind
+ListDir LzmaAloneCompressFile LzmaAloneDecompressFile LzmaRawCompressFile LzmaRawDecompressFile
+MakeDir MakeLink Mode ModifiedMs ReadRange Remove RemoveAll Rename SetMode Sha256 Size TarList
+TarListCompressed TarRead TarReadCompressed TarWrite TarWriteCompressed TempDir TempFile
+XzCompressFile XzDecompressFile ZipExtract ZipList ZipReadEntry ZipWrite ZipWriteMethod
+ZstdCompressFile ZstdDecompressFile
+[NetFunction]
+Close LocalPort PeerAddress Recv Send TcpAccept TcpConnect TcpListen UdpBind UdpRecvFrom UdpSendTo
+[TlsFunction]
+Accept AcceptVerified Connect ConnectIdentity
+[ProcessFunction]
+CloseInput CoreCount Line Pid Run SignalPoll Start StopRequested Wait Write
+[FramesFunction]
+ArrowColumn ArrowText BitsPack BitsUnpack BloscCompress BloscDecompress BytesExpand BytesGather
+BytesTextColumn CsvNextColumns CsvOpenColumns CsvReadColumnsBytes CsvReadColumnsWith F64Blank
+FileCreatePiece FileFinishPiece FileWriteBytes FiniteFlags FormatInstants HtmlParse HtmlTable
+InfiniteRows JsonReadColumns Lz4FrameCompress Lz4FrameDecompress LzfDecompress LzoCompress
+LzoDecompress Moments NonfiniteRows OrcBloomBuild OrcBoolEncode OrcByteRleDecode OrcByteRleEncode
+OrcDecimalsDecode OrcDecimalsEncode OrcDecimalsRange OrcRleDecode OrcRleEncode OrcSpreadF64
+OrcSpreadI64 PackedText ParquetReadColumnsGroups ParquetRowGroups PickleTexts PickleTextsRange
+RenderRows RoundEven RunningExtreme RuntimeLimit SasExpand SasPages SqliteInsertColumns
+SqliteQueryColumns TextDictionary TextEntryInts TextEntryMap TextEntryMask TextParseColumn
+TimeLocalDatetime TimeParseTimestampWith TimeParseTimestamps TimeZoneOffset XlsxSharedStrings
+XlsxSheet XmlRows
+[ParquetFunction]
+ReadColumns ReadColumnsBytes Rows Schema WriteColumns
