@@ -874,7 +874,11 @@ impl Reader<'_> {
                 });
             }
             "ftnalt" => self.note_kind = "endnote",
-            "atnauthor" => opens(state, Sink::CommentAuthor, Closes::Author),
+            "atnauthor" => {
+                // The words before a comment are the text's, not its author's name.
+                self.flush()?;
+                opens(state, Sink::CommentAuthor, Closes::Author);
+            }
             "pict" => {
                 self.flush()?;
                 self.picture = Some(Picture {
