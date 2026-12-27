@@ -27,6 +27,17 @@ pub(crate) struct Special {
     pub symbol: Option<char>,
 }
 
+/// What a paragraph says of its place in a table. Word 6 and 95 are not asked.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum InTable {
+    #[default]
+    No,
+    /// Part of a cell.
+    Cell,
+    /// The mark that ends a row.
+    RowEnd,
+}
+
 struct Style {
     base: u16,
     /// The built-in number: 1 to 9 are the headings.
@@ -53,8 +64,8 @@ pub(crate) struct Sheet<'a> {
     /// Each font's Windows character set.
     charsets: Vec<u8>,
     characters: Vec<Span>,
-    /// Spans of file positions and the paragraph style of each.
-    paragraphs: Vec<(u32, u32, u16)>,
+    /// Spans of file positions, the paragraph style of each, and how it stands in a table.
+    paragraphs: Vec<(u32, u32, u16, InTable)>,
     style_formats: HashMap<u16, Format>,
     pub formats: Vec<Format>,
     known: HashMap<Format, u32>,
@@ -123,6 +134,20 @@ fn sprms(mut list: &[u8], old: bool) -> impl Iterator<Item = (u16, &[u8])> {
     })
 }
 
+fn in_table(list: &[u8], old: bool) -> InTable {
+    let mut place = InTable::No;
+    if !old {
+        for (code, operand) in sprms(list, old) {
+            match (code, operand.first()) {
+                (0x2417, Some(1..)) => return InTable::RowEnd,
+                (0x2416, Some(1..)) => place = InTable::Cell,
+                _ => {}
+            }
+        }
+    }
+    place
+}
+
 impl<'a> Sheet<'a> {
     pub fn read(
         word: &'a [u8],
@@ -174,14 +199,22 @@ impl<'a> Sheet<'a> {
                     Some(0) if offset != 0 => offset + 2,
                     _ => offset + 1,
                 };
-                let istd = if offset == 0 || start + 2 > 511 {
-                    0
+                let (istd, place) = if offset == 0 || start + 2 > 511 {
+                    (0, InTable::No)
                 } else {
-                    u16_at(page, start)
+                    let end = match page[offset] {
+                        0 => start + 2 * usize::from(page[offset + 1]),
+                        words => offset + 2 * usize::from(words),
+                    };
+                    let list = page.get(start + 2..end.min(511)).unwrap_or(&[]);
+                    (u16_at(page, start), in_table(list, old))
                 };
-                sheet
-                    .paragraphs
-                    .push((u32_at(page, run * 4), u32_at(page, run * 4 + 4), istd));
+                sheet.paragraphs.push((
+                    u32_at(page, run * 4),
+                    u32_at(page, run * 4 + 4),
+                    istd,
+                    place,
+                ));
             }
         }
         sheet.characters.cold_sort_by_key(|s| s.from);
@@ -190,10 +223,18 @@ impl<'a> Sheet<'a> {
     }
 
     pub fn paragraph_style(&self, fc: u32) -> u16 {
+        self.paragraph(fc).0
+    }
+
+    pub fn in_table(&self, fc: u32) -> InTable {
+        self.paragraph(fc).1
+    }
+
+    fn paragraph(&self, fc: u32) -> (u16, InTable) {
         let at = self.paragraphs.partition_point(|p| p.0 <= fc);
         match at.checked_sub(1).map(|i| self.paragraphs[i]) {
-            Some((_, to, istd)) if fc < to => istd,
-            _ => 0,
+            Some((_, to, istd, place)) if fc < to => (istd, place),
+            _ => (0, InTable::No),
         }
     }
 

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use guion_encodings::{decode, Encoding};
 
-use crate::docformat::{Format, Sheet};
+use crate::docformat::{Format, InTable, Sheet};
 use crate::docx::field_link;
 use crate::{push_run, Block, Budget, Cell, Comment, Document, Error, Note, Run};
 
@@ -357,6 +357,8 @@ fn blocks(
     let mut format = 0u32;
     let mut row: Vec<Cell> = Vec::new();
     let mut rows: Vec<Vec<Cell>> = Vec::new();
+    // The paragraphs of the open cell before its last.
+    let mut inside: Vec<Block> = Vec::new();
     // Each open field: its code, and whether its result is being read.
     let mut fields: Vec<(String, bool)> = Vec::new();
     let mut link = String::new();
@@ -384,6 +386,7 @@ fn blocks(
         }
         Ok(())
     }
+    let place = |at: usize| sheet.in_table(text.places.get(at).copied().unwrap_or(0));
     // A paragraph with the style of the mark that ends it.
     let paragraph = |runs: Vec<Run>, at: usize| {
         let mut block = Block::paragraph(runs);
@@ -448,6 +451,11 @@ fn blocks(
                 }
                 flush!();
                 budget.item(0)?;
+                if place(at) == InTable::Cell {
+                    inside.push(paragraph(std::mem::take(&mut runs), at));
+                    just_ended_cell = false;
+                    continue;
+                }
                 if !rows.is_empty() && row.is_empty() {
                     out.push(Block::table(std::mem::take(&mut rows)));
                 }
@@ -456,13 +464,21 @@ fn blocks(
             }
             '\u{7}' => {
                 budget.item(0)?;
-                if just_ended_cell && said.is_empty() && runs.is_empty() {
+                // Word 6 does not say which mark ends a row: one right after a cell's does.
+                let row_ends = match place(at) {
+                    InTable::RowEnd => true,
+                    InTable::Cell => false,
+                    InTable::No => just_ended_cell && said.is_empty() && runs.is_empty(),
+                };
+                if row_ends {
                     rows.push(std::mem::take(&mut row));
                     just_ended_cell = false;
                 } else {
                     flush!();
+                    let mut blocks = std::mem::take(&mut inside);
+                    blocks.push(paragraph(std::mem::take(&mut runs), at));
                     row.push(Cell {
-                        blocks: vec![paragraph(std::mem::take(&mut runs), at)],
+                        blocks,
                         column_span: 1,
                         row_span: 1,
                     });
@@ -489,6 +505,13 @@ fn blocks(
         }
     }
     flush!();
+    if !inside.is_empty() {
+        row.push(Cell {
+            blocks: inside,
+            column_span: 1,
+            row_span: 1,
+        });
+    }
     if !row.is_empty() {
         rows.push(row);
     }
