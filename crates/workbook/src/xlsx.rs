@@ -972,8 +972,7 @@ fn sheet(
                         continue;
                     }
                     let paint = |node: Option<&Node>| color(node, context.theme);
-                    let mut own =
-                        |node: &Node| set.insert(differential(node, context.theme));
+                    let mut own = |node: &Node| set.insert(differential(node, context.theme));
                     let mut found = Vec::new();
                     let extension = done.name == "extLst";
                     if extension {

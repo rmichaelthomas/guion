@@ -20,8 +20,7 @@ const OPERATORS: [(&str, &str); 8] = [
 ];
 
 fn flag(node: &Node, name: &str) -> Option<bool> {
-    node.attr(name)
-        .map(|v| matches!(v, "1" | "true" | "on"))
+    node.attr(name).map(|v| matches!(v, "1" | "true" | "on"))
 }
 
 /// The rules of a `conditionalFormatting` element, each with its priority. `dxfs` holds the
@@ -121,8 +120,8 @@ pub(super) fn rules_of(
                     (true, true) => "bottom-percent",
                 }
                 .to_owned();
-                rule.rank = number(node, "rank", 10)
-                    .clamp(1, if percent { 100 } else { 1_048_576 });
+                rule.rank =
+                    number(node, "rank", 10).clamp(1, if percent { 100 } else { 1_048_576 });
             }
             "colorScale" | "dataBar" | "iconSet" => {
                 let Some(inside) = node.child(kind) else {
@@ -216,7 +215,11 @@ pub(super) fn notes_of(tree: &Node, budget: &mut Budget) -> Result<Vec<Note>, Er
         .map(|a| a.all("author").map(Node::text_content).collect())
         .unwrap_or_default();
     let mut out = Vec::new();
-    for node in tree.child("commentList").into_iter().flat_map(|l| l.all("comment")) {
+    for node in tree
+        .child("commentList")
+        .into_iter()
+        .flat_map(|l| l.all("comment"))
+    {
         let Some((row, column)) = node.attr("ref").and_then(parse_cell) else {
             continue;
         };
@@ -273,7 +276,10 @@ pub(super) fn threads_into(
             .and_then(|id| people.get(id))
             .cloned()
             .unwrap_or_default();
-        let text = node.child("text").map(Node::text_content).unwrap_or_default();
+        let text = node
+            .child("text")
+            .map(Node::text_content)
+            .unwrap_or_default();
         budget.cells(1)?;
         budget.text(text.len() + author.len())?;
         let at = found.place(&cell_name(row, column), |_| Note::default());
@@ -491,14 +497,14 @@ pub(super) fn write_notes(sheet: &Sheet, block: &mut usize) -> Result<(String, S
         if author == known {
             names
                 .s("<author>")
-                .v(&cell_text(&note.author))
+                .v(cell_text(&note.author))
                 .s("</author>");
         }
         list.s("<comment")
             .attr("ref", cell_name(note.row, note.column))
             .attr("authorId", author)
             .s("><text><r><t xml:space=\"preserve\">")
-            .v(&cell_text(&note.text))
+            .v(cell_text(&note.text))
             .s("</t></r></text></comment>");
         *block = first + at / 1000;
         let id = *block * 1024 + 1 + at % 1000;

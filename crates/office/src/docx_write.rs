@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use guion_xml::{escape_attribute, escape_text};
 
 use crate::docx_text::{highlight_name, BETWEEN};
+use crate::looks::{tabs, word_tabs, Chains};
 use crate::mathml;
 use crate::raw;
 use crate::text::{
@@ -146,6 +147,8 @@ struct Writing<'a> {
     changes: usize,
     pictures: usize,
     notes: HashMap<&'a str, usize>,
+    /// What each style says with those it is based on.
+    chains: Chains,
     /// The styles made up for this document.
     made: BTreeMap<String, String>,
     code: String,
@@ -196,6 +199,9 @@ fn run_properties(format: &Format, code: &str) -> String {
     };
     if let Some(color) = hex("color") {
         let _ = write!(out, "<w:color w:val=\"{color}\"/>");
+    }
+    if let Some(value) = number(format, "letter_spacing") {
+        let _ = write!(out, "<w:spacing w:val=\"{}\"/>", twips(value));
     }
     if let Some(size) = number(format, "size").filter(|s| *s > 0.0) {
         let half = (size * 2.0).round() as i64;
@@ -264,12 +270,40 @@ fn paragraph_properties(
         }
     }
     out.push_str(numbering);
-    if let Some(color) = get("background").and_then(|v| v.strip_prefix('#')) {
-        let _ = write!(
-            out,
-            "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",
-            attribute(&color.to_ascii_uppercase())
-        );
+    let mut edges = String::new();
+    for (name, key) in [
+        ("top", "border_top"),
+        ("left", "border_left"),
+        ("bottom", "border_bottom"),
+        ("right", "border_right"),
+        ("between", "border_between"),
+    ] {
+        if let Some(value) = get(key) {
+            side(&mut edges, name, value, true);
+        }
+    }
+    if !edges.is_empty() {
+        let _ = write!(out, "<w:pBdr>{edges}</w:pBdr>");
+    }
+    out.push_str(&shade(format));
+    let stops = get("tabs").and_then(tabs).unwrap_or_default();
+    if !stops.is_empty() {
+        out.push_str("<w:tabs>");
+        for stop in &stops {
+            let leader = match stop.fill.as_str() {
+                "dots" => " w:leader=\"dot\"",
+                "dashes" => " w:leader=\"hyphen\"",
+                "line" => " w:leader=\"underscore\"",
+                _ => "",
+            };
+            let _ = write!(
+                out,
+                "<w:tab w:val=\"{}\"{leader} w:pos=\"{}\"/>",
+                stop.kind,
+                twips(stop.at)
+            );
+        }
+        out.push_str("</w:tabs>");
     }
     if let Some(direction) = get("direction") {
         on(
@@ -311,6 +345,9 @@ fn paragraph_properties(
     if !indent.is_empty() {
         let _ = write!(out, "<w:ind{indent}/>");
     }
+    if let Some(value) = get("contextual_spacing") {
+        on(&mut out, "contextualSpacing", value);
+    }
     if let Some(align) = get("align") {
         let align = match align {
             "center" => "center",
@@ -327,22 +364,90 @@ fn paragraph_properties(
     out
 }
 
-fn borders(value: Option<&String>, table: bool, name: &str) -> String {
-    let Some(value) = value else {
-        return String::new();
+/// One side of a paragraph, a table or a cell.
+fn side(out: &mut String, name: &str, value: &str, paragraph: bool) {
+    let Ok(line) = crate::looks::line(value) else {
+        return;
     };
-    let side = if value == "none" {
-        "w:val=\"nil\""
+    let Some(line) = line else {
+        let _ = write!(out, "<w:{name} w:val=\"nil\"/>");
+        return;
+    };
+    let space = if paragraph { line.space.round() } else { 0.0 };
+    let color = if line.color == "#000000" {
+        "auto".to_owned()
     } else {
-        "w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\""
+        line.color[1..].to_ascii_uppercase()
     };
-    let mut out = format!("<w:{name}>");
-    let inside: &[&str] = if table { &["insideH", "insideV"] } else { &[] };
-    for edge in ["top", "left", "bottom", "right"].iter().chain(inside) {
-        let _ = write!(out, "<w:{edge} {side}/>");
+    let _ = write!(
+        out,
+        "<w:{name} w:val=\"{}\" w:sz=\"{}\" w:space=\"{space}\" w:color=\"{color}\"/>",
+        line.style,
+        line.eighths()
+    );
+}
+
+/// The lines of a table, a table style or a cell, in an element of the name given.
+fn borders(format: &Format, table: bool, name: &str) -> String {
+    let word = format.get("borders").map(|b| match b.as_str() {
+        "none" => "none",
+        _ => crate::looks::PLAIN,
+    });
+    let mut out = String::new();
+    for (edge, key) in [
+        ("top", "border_top"),
+        ("left", "border_left"),
+        ("bottom", "border_bottom"),
+        ("right", "border_right"),
+        ("insideH", "border_inside_h"),
+        ("insideV", "border_inside_v"),
+    ] {
+        if edge.starts_with("inside") && !table {
+            continue;
+        }
+        if let Some(value) = format.get(key).map(String::as_str).or(word) {
+            side(&mut out, edge, value, false);
+        }
     }
-    let _ = write!(out, "</w:{name}>");
-    out
+    if out.is_empty() {
+        return out;
+    }
+    format!("<w:{name}>{out}</w:{name}>")
+}
+
+/// How far the words of a cell stand from its sides.
+fn paddings(format: &Format, name: &str) -> String {
+    let mut out = String::new();
+    for (edge, key) in [
+        ("top", "padding_top"),
+        ("left", "padding_left"),
+        ("bottom", "padding_bottom"),
+        ("right", "padding_right"),
+    ] {
+        if let Some(value) = number(format, key) {
+            let _ = write!(
+                out,
+                "<w:{edge} w:w=\"{}\" w:type=\"dxa\"/>",
+                twips(value.max(0.0))
+            );
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!("<w:{name}>{out}</w:{name}>")
+}
+
+fn shade(format: &Format) -> String {
+    format
+        .get("background")
+        .and_then(|c| c.strip_prefix('#'))
+        .map_or(String::new(), |color| {
+            format!(
+                "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",
+                attribute(&color.to_ascii_uppercase())
+            )
+        })
 }
 
 impl<'a> Writing<'a> {
@@ -809,6 +914,15 @@ impl<'a> Writing<'a> {
                 .entry("indent_left".into())
                 .or_insert(indent.to_string());
         }
+        if let Some(own) = block.format.get("tabs") {
+            let below = self
+                .chains
+                .get("paragraph", &block.style)
+                .and_then(|f| f.get("tabs"))
+                .or(self.text.defaults.get("tabs"));
+            let stops = word_tabs(own, below);
+            format.to_mut().insert("tabs".into(), stops);
+        }
         let properties = paragraph_properties(&format, &style, &numbering, outline, &mark);
         self.out.push_str("<w:p>");
         if !properties.is_empty() {
@@ -922,14 +1036,35 @@ impl<'a> Writing<'a> {
                 attribute(&block.style)
             );
         }
-        self.out.push_str("<w:tblW w:w=\"0\" w:type=\"auto\"/>");
+        match block
+            .format
+            .get("width")
+            .and_then(|w| crate::looks::share(w))
+        {
+            Some(share) => {
+                let _ = write!(
+                    self.out,
+                    "<w:tblW w:w=\"{}\" w:type=\"pct\"/>",
+                    (share * 50.0).round() as i64
+                );
+            }
+            None => self.out.push_str("<w:tblW w:w=\"0\" w:type=\"auto\"/>"),
+        }
         match block.format.get("align").map(String::as_str) {
             Some("center") => self.out.push_str("<w:jc w:val=\"center\"/>"),
             Some("end") => self.out.push_str("<w:jc w:val=\"right\"/>"),
             _ => {}
         }
-        let edges = borders(block.format.get("borders"), true, "tblBorders");
-        self.out.push_str(&edges);
+        if let Some(indent) = number(&block.format, "indent_left") {
+            let _ = write!(
+                self.out,
+                "<w:tblInd w:w=\"{}\" w:type=\"dxa\"/>",
+                twips(indent)
+            );
+        }
+        self.out
+            .push_str(&borders(&block.format, true, "tblBorders"));
+        self.out.push_str(&paddings(&block.format, "tblCellMar"));
         self.out.push_str("</w:tblPr><w:tblGrid>");
         let count = columns(block).max(block.columns.len());
         if count > 1000 {
@@ -946,12 +1081,29 @@ impl<'a> Writing<'a> {
         self.out.push_str("</w:tblGrid>");
         // For each column, the rows a cell from above still covers, and how wide that cell is
         // where it begins.
-        let mut above: Vec<(usize, usize)> = vec![(0, 0); count + 1];
+        let mut above: Vec<(usize, usize, String)> = vec![(0, 0, String::new()); count + 1];
         for row in &block.rows {
             self.out.push_str("<w:tr>");
             let mut properties = String::new();
             if row.format.get("header").is_some_and(|h| h == "true") {
                 properties.push_str("<w:tblHeader/>");
+            }
+            if row.format.get("keep_together").is_some_and(|k| k == "true") {
+                properties.insert_str(0, "<w:cantSplit/>");
+            }
+            if let Some(height) = row.format.get("height") {
+                let rule = if height.starts_with('>') {
+                    "atLeast"
+                } else {
+                    "exact"
+                };
+                if let Ok(points) = height.trim_start_matches(['>', '=']).parse::<f64>() {
+                    let _ = write!(
+                        properties,
+                        "<w:trHeight w:val=\"{}\" w:hRule=\"{rule}\"/>",
+                        twips(points)
+                    );
+                }
             }
             for (key, name) in [("inserted", "ins"), ("deleted", "del")] {
                 if let Some(id) = row.format.get(key) {
@@ -966,11 +1118,11 @@ impl<'a> Writing<'a> {
             let mut cells = row.cells.iter();
             loop {
                 while column < count && above[column].0 > 0 {
-                    let (left, wide) = above[column];
+                    let (left, wide, look) = above[column].clone();
                     let wide = wide.max(1);
                     let _ = write!(
                         self.out,
-                        "<w:tc><w:tcPr>{}{}<w:vMerge/></w:tcPr><w:p/></w:tc>",
+                        "<w:tc><w:tcPr>{}{}<w:vMerge/>{look}</w:tcPr><w:p/></w:tc>",
                         self.width(block, column, wide),
                         span(wide)
                     );
@@ -995,18 +1147,10 @@ impl<'a> Writing<'a> {
                 if cell.row_span > 1 {
                     inner.push_str("<w:vMerge w:val=\"restart\"/>");
                 }
-                inner.push_str(&borders(cell.format.get("borders"), false, "tcBorders"));
-                if let Some(color) = cell
-                    .format
-                    .get("background")
-                    .and_then(|c| c.strip_prefix('#'))
-                {
-                    let _ = write!(
-                        inner,
-                        "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",
-                        attribute(&color.to_ascii_uppercase())
-                    );
-                }
+                let mut look = borders(&cell.format, false, "tcBorders");
+                look.push_str(&shade(&cell.format));
+                inner.push_str(&look);
+                inner.push_str(&paddings(&cell.format, "tcMar"));
                 match cell.format.get("align").map(String::as_str) {
                     Some("middle") => inner.push_str("<w:vAlign w:val=\"center\"/>"),
                     Some("bottom") => inner.push_str("<w:vAlign w:val=\"bottom\"/>"),
@@ -1017,7 +1161,7 @@ impl<'a> Writing<'a> {
                 self.out.push_str("</w:tc>");
                 if cell.row_span > 1 {
                     for under in above[..count].iter_mut().skip(column).take(wide) {
-                        *under = (cell.row_span - 1, wide);
+                        *under = (cell.row_span - 1, wide, look.clone());
                     }
                 }
                 column += wide;
@@ -1166,7 +1310,7 @@ fn word_name(role: &str) -> Option<String> {
     )
 }
 
-fn style_xml(style: &Style) -> String {
+fn style_xml(style: &Style, chains: &Chains, defaults: &Format) -> String {
     let default = style.role == "body";
     let name = if style.kind == "character" && style.role == "code" {
         "HTML Code".to_owned()
@@ -1198,7 +1342,14 @@ fn style_xml(style: &Style) -> String {
     if style.kind != "character" {
         let mut format = style.format.clone();
         if style.kind == "table" {
-            format.remove("align");
+            format.retain(|key, _| !crate::looks::of_the_table(key) && key != "align");
+        } else if let Some(own) = style.format.get("tabs") {
+            let below = Some(&style.based_on)
+                .filter(|b| !b.is_empty())
+                .and_then(|b| chains.get("paragraph", b))
+                .and_then(|f| f.get("tabs"))
+                .or(defaults.get("tabs"));
+            format.insert("tabs".into(), word_tabs(own, below));
         }
         let inner = paragraph_properties(&format, "", "", outline, "");
         if !inner.is_empty() {
@@ -1215,9 +1366,14 @@ fn style_xml(style: &Style) -> String {
             Some("end") => "<w:jc w:val=\"right\"/>",
             _ => "",
         };
-        let edges = borders(style.format.get("borders"), true, "tblBorders");
-        if !align.is_empty() || !edges.is_empty() {
-            let _ = write!(out, "<w:tblPr>{align}{edges}</w:tblPr>");
+        let edges = borders(&style.format, true, "tblBorders");
+        let inner = paddings(&style.format, "tblCellMar");
+        if !align.is_empty() || !edges.is_empty() || !inner.is_empty() {
+            let _ = write!(out, "<w:tblPr>{align}{edges}{inner}</w:tblPr>");
+        }
+        let fill = shade(&style.format);
+        if !fill.is_empty() {
+            let _ = write!(out, "<w:tcPr>{fill}</w:tcPr>");
         }
     }
     out.push_str("</w:style>");
@@ -1372,6 +1528,7 @@ pub(crate) fn write(text: &OfficeText) -> Result<Vec<(String, Vec<u8>)>, Error> 
     }
     let mut writing = Writing {
         text,
+        chains: Chains::of(text),
         out: String::new(),
         rels: Rels::default(),
         bookmarks: Ranges::default(),
@@ -1622,7 +1779,7 @@ pub(crate) fn write(text: &OfficeText) -> Result<Vec<(String, Vec<u8>)>, Error> 
         "<w:docDefaults><w:rPrDefault><w:rPr>{run}</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>{paragraph}</w:pPr></w:pPrDefault></w:docDefaults>"
     );
     for style in &text.styles {
-        styles.push_str(&style_xml(style));
+        styles.push_str(&style_xml(style, &writing.chains, &text.defaults));
     }
     for made in writing.made.values() {
         styles.push_str(made);
@@ -1630,6 +1787,13 @@ pub(crate) fn write(text: &OfficeText) -> Result<Vec<(String, Vec<u8>)>, Error> 
     styles.push_str("</w:styles>");
 
     let mut settings = format!("{HEAD}<w:settings{NAMES}>");
+    if let Some(distance) = number(&text.defaults, "tab_distance") {
+        let _ = write!(
+            settings,
+            "<w:defaultTabStop w:val=\"{}\"/>",
+            twips(distance)
+        );
+    }
     if text.sections.iter().any(|s| s.even_pages_different) {
         settings.push_str("<w:evenAndOddHeaders/>");
     }

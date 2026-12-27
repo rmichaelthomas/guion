@@ -56,7 +56,9 @@ fn split_at_mark(text: &str, mark: char) -> Option<(&str, &str)> {
                 }
             }
             None if c == '"' || c == '\'' => quote = Some(c),
-            None if depth <= 0 && c == mark => return Some((&text[..at], &text[at + c.len_utf8()..])),
+            None if depth <= 0 && c == mark => {
+                return Some((&text[..at], &text[at + c.len_utf8()..]))
+            }
             None if matches!(c, '(' | '{' | '[') => depth += 1,
             None if matches!(c, ')' | '}' | ']') => depth -= 1,
             None => {}
@@ -98,7 +100,11 @@ pub(super) fn rules_of(
     let Some(first) = ranges.first().copied() else {
         return Ok(());
     };
-    let count = holder.children.iter().filter(|c| !c.name.is_empty()).count();
+    let count = holder
+        .children
+        .iter()
+        .filter(|c| !c.name.is_empty())
+        .count();
     for (at, node) in holder
         .children
         .iter()
@@ -142,8 +148,8 @@ pub(super) fn rules_of(
                         },
                         "formula" => rule.first = formula(inside),
                         _ if kind.ends_with("between") => {
-                            let Some((a, b)) = split_at_mark(inside, ',')
-                                .or_else(|| split_at_mark(inside, ';'))
+                            let Some((a, b)) =
+                                split_at_mark(inside, ',').or_else(|| split_at_mark(inside, ';'))
                             else {
                                 continue;
                             };

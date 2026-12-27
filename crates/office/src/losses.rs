@@ -3,6 +3,13 @@
 use crate::mathml;
 use crate::text::{unwritable, OfficeText};
 
+/// OpenDocument draws every line of paragraphs that are not joined, or only those around them all.
+fn lines_between(format: &crate::text::Format) -> bool {
+    format
+        .get("border_between")
+        .is_some_and(|line| line != "none" && format.get("border_top") != Some(line))
+}
+
 /// One code for each thing `format` cannot hold as it is, in the document's order:
 ///
 /// `kept` a piece from the other format, of which only its words go; `equation` one that goes as
@@ -11,7 +18,8 @@ use crate::text::{unwritable, OfficeText};
 /// tracked change of a paragraph's end; `row-change` of a table's row; `even-pages` sections that
 /// do not agree about even pages; `section-start` a section that starts another way than on the
 /// next page; `contents-levels` a contents list that leaves out the first level; `table-style`
-/// table styles whose borders go to each cell; `page-break` one inside a paragraph; `run-direction`;
+/// table styles that say more than where a table stands, which goes to each cell; `lines-between`
+/// a line between paragraphs that is not the one above them; `page-break` one inside a paragraph; `run-direction`;
 /// `character` a control character.
 pub fn losses(text: &OfficeText, format: &str) -> Vec<String> {
     let odt = format == "odt";
@@ -26,6 +34,9 @@ pub fn losses(text: &OfficeText, format: &str) -> Vec<String> {
     text.each_block(&mut |block| {
         if !odt && block.kind == "paragraph" && !block.list.is_empty() {
             out.push("list-paragraph");
+        }
+        if odt && lines_between(&block.format) {
+            out.push("lines-between");
         }
         if odt && block.kind == "contents" {
             let from = block.format.get("levels").map_or("1", String::as_str);
@@ -81,11 +92,19 @@ pub fn losses(text: &OfficeText, format: &str) -> Vec<String> {
                 out.push("list-format");
             }
         }
-        let borders =
-            |s: &crate::text::Style| s.kind == "table" && s.format.contains_key("borders");
-        if text.styles.iter().any(borders) {
+        let given =
+            |s: &crate::text::Style| s.kind == "table" && s.format.keys().any(|k| k != "align");
+        if text.styles.iter().any(given) {
             out.push("table-style");
         }
+        let styles = text.styles.iter().filter(|s| s.kind == "paragraph");
+        out.extend(
+            styles
+                .map(|s| &s.format)
+                .chain([&text.defaults])
+                .filter(|f| lines_between(f))
+                .map(|_| "lines-between"),
+        );
         for (at, section) in text.sections.iter().enumerate() {
             let continues = at > 0
                 && (0..at)

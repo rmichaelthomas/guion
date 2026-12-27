@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::docx_text::{bullet, one_of_each, OWN};
 use crate::flow::Flow;
+use crate::looks::{tabs_said, Line, Tab};
 use crate::raw::{parse, Elem, Scope};
 use crate::text::{
     pattern_said, points, said, Block, Cell, Comment, Format, Image, Kept, Level, List, Note,
@@ -197,6 +198,13 @@ fn text_format(node: &Elem, fonts: &HashMap<String, String>, style: &mut OStyle)
                 let family = value.split(',').next().unwrap_or("").trim();
                 put(format, "font", family.trim_matches(['\'', '"']));
             }
+            "fo:letter-spacing" => {
+                if value == "normal" {
+                    put(format, "letter_spacing", "0");
+                } else if let Some(value) = length(Some(value)) {
+                    put(format, "letter_spacing", said(value));
+                }
+            }
             "fo:color" => {
                 if let Some(color) = color(value) {
                     put(format, "color", color);
@@ -286,6 +294,11 @@ fn paragraph_format(node: &Elem, style: &mut OStyle) {
                 "page_break_before",
                 if value == "page" { "true" } else { "false" },
             ),
+            "style:contextual-spacing" => put(
+                format,
+                "contextual_spacing",
+                if value == "true" { "true" } else { "false" },
+            ),
             "fo:break-after" => style.break_after = value == "page",
             "fo:background-color" => {
                 if let Some(color) = color(value) {
@@ -298,25 +311,121 @@ fn paragraph_format(node: &Elem, style: &mut OStyle) {
                 _ => {}
             },
             "style:page-number" => style.page_number = value.parse().ok(),
+            "style:tab-stop-distance" => {
+                if let Some(distance) = length(Some(value)).filter(|v| *v > 0.0) {
+                    put(format, "tab_distance", said(distance));
+                }
+            }
             _ => {}
+        }
+    }
+    lines(node, true, format);
+    match node.attr("style:join-border") {
+        Some("false") => {
+            if let Some(top) = format.get("border_top").cloned() {
+                put(format, "border_between", top);
+            }
+        }
+        Some("true") => put(format, "border_between", "none"),
+        _ => {}
+    }
+    if let Some(stops) = node.child("style:tab-stops") {
+        let stops: Vec<Tab> = stops.all("style:tab-stop").filter_map(tab).collect();
+        put(format, "tabs", tabs_said(&stops));
+    }
+}
+
+fn tab(node: &Elem) -> Option<Tab> {
+    let kind = match node.attr("style:type") {
+        Some("center") => "center",
+        Some("right") => "right",
+        Some("char") => "decimal",
+        _ => "left",
+    };
+    let fill = match node.attr("style:leader-style") {
+        None | Some("none") => match node.attr("style:leader-text").map(str::trim) {
+            Some(".") => "dots",
+            Some("-") => "dashes",
+            Some("_") => "line",
+            _ => "",
+        },
+        Some("dotted") => "dots",
+        Some("dash" | "long-dash" | "dot-dash" | "dot-dot-dash") => "dashes",
+        Some(_) => "line",
+    };
+    Some(Tab {
+        at: length(node.attr("style:position"))?,
+        kind: kind.into(),
+        fill: fill.into(),
+    })
+}
+
+const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+
+/// The lines around a paragraph or a cell, and how far its words are from them.
+fn lines(node: &Elem, paragraph: bool, format: &mut Format) {
+    let of = |name: &str, side: &str| {
+        node.attr(&format!("{name}-{side}"))
+            .or_else(|| node.attr(name))
+    };
+    for side in SIDES {
+        let padding = length(of("fo:padding", side)).map(|v| v.max(0.0));
+        if let Some(value) = of("fo:border", side) {
+            let widths = of("style:border-line-width", side);
+            let line = line(value, widths, padding.filter(|_| paragraph));
+            put(format, &format!("border_{side}"), line);
+        }
+        // Three points all around is what the writer gives cells that say nothing.
+        let unsaid = node.attr("fo:padding") == Some("3pt");
+        if let Some(padding) = padding.filter(|_| !paragraph && !unsaid) {
+            put(format, &format!("padding_{side}"), said(padding));
         }
     }
 }
 
-fn borders(node: &Elem) -> Option<&'static str> {
-    let mut said = None;
-    for (name, value) in &node.attributes {
-        if name.short == "fo:border"
-            || name.short.starts_with("fo:border-") && name.local.matches('-').count() == 1
-        {
-            let drawn = value != "none" && !value.is_empty() && !value.starts_with("0pt none");
-            if drawn {
-                return Some("all");
-            }
-            said = Some("none");
+fn line(value: &str, widths: Option<&str>, space: Option<f64>) -> String {
+    let mut width = 0.75;
+    let mut style = "none";
+    let mut shade = "#000000".to_owned();
+    for part in value.split_whitespace() {
+        if let Some(points) = length(Some(part)) {
+            width = points;
+        } else if let Some(color) = color(part) {
+            shade = color;
+        } else {
+            style = match part {
+                "thin" => continue,
+                "medium" => {
+                    width = 1.5;
+                    continue;
+                }
+                "thick" => {
+                    width = 3.0;
+                    continue;
+                }
+                "none" | "hidden" => "none",
+                "double" => "double",
+                "dotted" => "dotted",
+                "dashed" | "fine-dashed" | "dash-dot" | "dash-dot-dot" => "dashed",
+                part if part.contains("double") || part.starts_with("th") => "double",
+                _ => "single",
+            };
         }
     }
-    said
+    if style == "none" || width <= 0.0 {
+        return "none".into();
+    }
+    if style == "double" {
+        let first = widths.and_then(|w| length(w.split_whitespace().next()));
+        width = first.unwrap_or(width / 3.0);
+    }
+    Line {
+        style: style.into(),
+        width,
+        color: shade,
+        space: space.unwrap_or(0.0),
+    }
+    .said()
 }
 
 fn style_of(node: &Elem, fonts: &HashMap<String, String>) -> OStyle {
@@ -350,6 +459,34 @@ fn style_of(node: &Elem, fonts: &HashMap<String, String>) -> OStyle {
                 style.page_number = properties
                     .attr("style:page-number")
                     .and_then(|v| v.parse().ok());
+                if let Some(color) = properties.attr("fo:background-color").and_then(color) {
+                    put(&mut style.format, "background", color);
+                }
+                if let Some(share) = properties.attr("style:rel-width").and_then(percent) {
+                    let share = share.clamp(1.0, 100.0);
+                    put(&mut style.format, "width", format!("{}%", said(share)));
+                }
+                let indent = length(properties.attr("fo:margin-left")).filter(|v| *v != 0.0);
+                if let Some(indent) = indent {
+                    put(&mut style.format, "indent_left", said(indent));
+                }
+            }
+            "style:table-row-properties" => {
+                if let Some(color) = properties.attr("fo:background-color").and_then(color) {
+                    put(&mut style.format, "background", color);
+                }
+                for (name, sign) in [("style:min-row-height", ">="), ("style:row-height", "=")] {
+                    if let Some(height) = length(properties.attr(name)).filter(|v| *v > 0.0) {
+                        put(
+                            &mut style.format,
+                            "height",
+                            format!("{sign}{}", said(height)),
+                        );
+                    }
+                }
+                if properties.attr("fo:keep-together") == Some("always") {
+                    put(&mut style.format, "keep_together", "true");
+                }
             }
             "style:table-column-properties" => {
                 style.width = length(properties.attr("style:column-width")).unwrap_or(0.0);
@@ -363,9 +500,7 @@ fn style_of(node: &Elem, fonts: &HashMap<String, String>) -> OStyle {
                     Some("bottom") => put(&mut style.format, "align", "bottom"),
                     _ => {}
                 }
-                if let Some(borders) = borders(properties) {
-                    put(&mut style.format, "borders", borders);
-                }
+                lines(properties, false, &mut style.format);
             }
             "style:graphic-properties" => {
                 let wraps = !matches!(
@@ -1465,6 +1600,12 @@ impl Reading<'_, '_> {
         self.columns(node, &mut block.columns, 0)?;
         self.rows(node, &mut block.rows, false, depth)?;
         // Cells that lie under others are not there; one that says how far it reaches is.
+        if let Some(color) = block.format.remove("background") {
+            for cell in block.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                let own = cell.format.entry("background".into());
+                own.or_insert_with(|| color.clone());
+            }
+        }
         Ok(block)
     }
 
@@ -1517,6 +1658,9 @@ impl Reading<'_, '_> {
                         .unwrap_or(1)
                         .clamp(1, MAX_REPEATED);
                     let mut row = Row::default();
+                    let name = child.attr("table:style-name").unwrap_or("");
+                    row.format = self.direct("table-row", name).0.format;
+                    let behind = row.format.remove("background");
                     if header {
                         put(&mut row.format, "header", "true");
                     }
@@ -1528,12 +1672,16 @@ impl Reading<'_, '_> {
                                 .clamp(1, MAX_REPEATED)
                         };
                         let name = cell.attr("table:style-name").unwrap_or("");
-                        let made = Cell {
+                        let mut made = Cell {
                             blocks: self.blocks(&cell.children, depth + 1, Place::Inside)?,
                             column_span: number("table:number-columns-spanned"),
                             row_span: number("table:number-rows-spanned"),
                             format: self.direct("table-cell", name).0.format,
                         };
+                        if let Some(color) = &behind {
+                            let own = made.format.entry("background".into());
+                            own.or_insert_with(|| color.clone());
+                        }
                         let repeat = number("table:number-columns-repeated");
                         for _ in 0..repeat.min(MAX_REPEATED.saturating_sub(row.cells.len())) {
                             self.budget.item(weight(&made.blocks))?;
@@ -1864,7 +2012,15 @@ pub(crate) fn is_paragraph_key(key: &str) -> bool {
             | "keep_next"
             | "keep_together"
             | "page_break_before"
+            | "contextual_spacing"
             | "background"
+            | "border_top"
+            | "border_left"
+            | "border_bottom"
+            | "border_right"
+            | "border_between"
+            | "tabs"
+            | "tab_distance"
     )
 }
 
@@ -2025,6 +2181,16 @@ pub(crate) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<OfficeT
         .part(parts, "content.xml")?
         .ok_or_else(|| Error::format("the file has no content part"))?;
     let content = parse(&content)?;
+    // Whether tab stops are counted from where a paragraph's words begin, as they are unless
+    // the file says otherwise.
+    let mut relative = true;
+    if let Some(settings) = budget.part(parts, "settings.xml")? {
+        parse(&settings)?.root.walk(&mut |n| {
+            if n.attr("config:name") == Some("TabsRelativeToIndent") {
+                relative = n.text_content().trim() != "false";
+            }
+        });
+    }
     let body = content
         .root
         .path(&["office:body", "office:text"])
@@ -2106,6 +2272,9 @@ pub(crate) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<OfficeT
         text.lists.push(List { id: name, levels });
     }
     text.tidy();
+    if relative {
+        crate::looks::shift_tabs(&mut text, 1.0);
+    }
     Ok(text)
 }
 

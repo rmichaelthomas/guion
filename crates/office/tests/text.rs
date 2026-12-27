@@ -137,3 +137,105 @@ fn files_of_other_programs_settle_when_read_and_written() {
         }
     }
 }
+
+fn word_file(styles: &str, body: &str) -> Package {
+    let names = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    let kinds = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let relation = |id: &str, kind: &str, target: &str| {
+        format!("<Relationship Id=\"{id}\" Type=\"{kinds}/{kind}\" Target=\"{target}\"/>")
+    };
+    let relations = |inner: String| {
+        format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{inner}</Relationships>")
+    };
+    let part = |name: &str, text: String| (name.to_owned(), text.into_bytes());
+    Package::of(vec![
+        part("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>".into()),
+        part("_rels/.rels", relations(relation("r1", "officeDocument", "word/document.xml"))),
+        part("word/_rels/document.xml.rels", relations(relation("r1", "styles", "styles.xml"))),
+        part("word/styles.xml", format!("<w:styles {names}>{styles}</w:styles>")),
+        part("word/document.xml", format!("<w:document {names}><w:body>{body}</w:body></w:document>")),
+    ])
+}
+
+#[test]
+fn a_table_shows_the_parts_of_its_style() {
+    let styles = "<w:style w:type=\"table\" w:styleId=\"Base\"><w:name w:val=\"Base\"/><w:tblPr><w:tblBorders><w:insideH w:val=\"single\" w:sz=\"4\" w:color=\"999999\"/></w:tblBorders></w:tblPr></w:style>\
+        <w:style w:type=\"table\" w:styleId=\"Banded\"><w:name w:val=\"Banded\"/><w:basedOn w:val=\"Base\"/><w:tblPr><w:tblStyleRowBandSize w:val=\"1\"/></w:tblPr>\
+        <w:tblStylePr w:type=\"firstRow\"><w:rPr><w:b/><w:color w:val=\"FFFFFF\"/></w:rPr><w:tcPr><w:tcBorders><w:bottom w:val=\"double\" w:sz=\"4\" w:color=\"auto\"/></w:tcBorders><w:shd w:val=\"clear\" w:fill=\"4472C4\"/></w:tcPr></w:tblStylePr>\
+        <w:tblStylePr w:type=\"band1Horz\"><w:tcPr><w:shd w:val=\"clear\" w:fill=\"D9E2F3\"/></w:tcPr></w:tblStylePr></w:style>";
+    let cell = |look: &str, words: &str| {
+        format!("<w:tc><w:tcPr>{look}</w:tcPr><w:p><w:r><w:t>{words}</w:t></w:r></w:p></w:tc>")
+    };
+    let row = |look: &str| format!("<w:tr>{}{}</w:tr>", cell(look, "a"), cell("", "b"));
+    let own = "<w:shd w:val=\"clear\" w:fill=\"FFFF00\"/>";
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblStyle w:val=\"Banded\"/><w:tblLook w:val=\"0420\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>{}{}{}</w:tbl><w:p/>",
+        row(""), row(own), row("")
+    );
+    let read = read_text(&mut word_file(styles, &body), "docx", Limits::default()).unwrap();
+    let rows = &read.blocks[0].rows;
+    let look =
+        |r: usize, c: usize, key: &str| rows[r].cells[c].format.get(key).map_or("", String::as_str);
+    assert_eq!(look(0, 0, "background"), "#4472c4");
+    assert_eq!(look(0, 1, "border_bottom"), "double 0.5 #000000");
+    assert_eq!(look(1, 0, "background"), "#ffff00");
+    assert_eq!(look(1, 1, "background"), "#d9e2f3");
+    assert_eq!(look(2, 0, "background"), "");
+    let words = &rows[0].cells[0].blocks[0].runs[0].format;
+    assert_eq!(words["bold"], "true");
+    assert_eq!(words["color"], "#ffffff");
+    assert!(rows[1].cells[0].blocks[0].runs[0].format.is_empty());
+    let base = read.styles.iter().find(|s| s.id == "Base").unwrap();
+    assert_eq!(base.format["border_inside_h"], "single 0.5 #999999");
+    // OpenDocument has the look too, in the cells.
+    let odt = again(&read, "odt");
+    let rows = &odt.blocks[0].rows;
+    assert_eq!(rows[1].cells[1].format["background"], "#d9e2f3");
+    assert_eq!(
+        rows[1].cells[1].format["border_bottom"],
+        "single 0.5 #999999"
+    );
+    assert!(!rows[2].cells[1].format.contains_key("border_bottom"));
+    assert_eq!(again(&read, "docx"), read);
+}
+
+#[test]
+fn words_tab_stops_add_to_those_below() {
+    let stop = |kind: &str, at: i32| format!("<w:tab w:val=\"{kind}\" w:pos=\"{at}\"/>");
+    let styles = format!(
+        "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:pPr><w:tabs>{}</w:tabs></w:pPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Line\"><w:name w:val=\"Line\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:tabs>{}{}</w:tabs></w:pPr></w:style>",
+        stop("left", 720), stop("clear", 720), stop("right", 9000)
+    );
+    let paragraph =
+        |inner: &str| format!("<w:p><w:pPr>{inner}</w:pPr><w:r><w:t>x</w:t></w:r></w:p>");
+    let body = [
+        paragraph(&format!(
+            "<w:tabs>{}</w:tabs><w:ind w:left=\"360\"/>",
+            stop("center", 4000)
+        )),
+        paragraph(&format!(
+            "<w:pStyle w:val=\"Line\"/><w:tabs>{}</w:tabs>",
+            stop("clear", 9000)
+        )),
+        paragraph("<w:pStyle w:val=\"Line\"/>"),
+    ]
+    .concat();
+    let read = read_text(&mut word_file(&styles, &body), "docx", Limits::default()).unwrap();
+    let said = |text: &OfficeText| -> Vec<Option<String>> {
+        text.blocks
+            .iter()
+            .map(|b| b.format.get("tabs").cloned())
+            .collect()
+    };
+    let expected = vec![
+        Some("36 left; 200 center".to_owned()),
+        Some("none".into()),
+        None,
+    ];
+    assert_eq!(said(&read), expected);
+    assert_eq!(read.styles[1].format["tabs"], "450 right");
+    for format in ["docx", "odt"] {
+        assert_eq!(again(&read, format), read, "{format}");
+    }
+}

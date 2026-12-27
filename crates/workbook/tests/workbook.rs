@@ -982,3 +982,52 @@ fn details_that_do_not_fit_are_refused() {
         }
     }
 }
+
+/// LibreOffice spells a style's name out for XML and has the rules use the one people see.
+#[test]
+fn an_ods_rule_finds_its_style_by_the_name_people_see() {
+    let book = Workbook {
+        sheets: vec![Sheet {
+            name: "One".to_owned(),
+            visibility: "visible".to_owned(),
+            rules: vec![Rule {
+                style: 1,
+                ..rules()
+                    .into_iter()
+                    .find(|r| r.kind == "greater")
+                    .expect("a rule of its own look")
+            }],
+            ..Sheet::default()
+        }],
+        styles: vec![
+            Style::default(),
+            Style {
+                fill_color: "#ffcccc".to_owned(),
+                ..Style::default()
+            },
+        ],
+        ..Workbook::default()
+    };
+    let mut parts = workbook::write(&book, "ods").unwrap();
+    let find = |parts: &[(String, Vec<u8>)], part: &str| {
+        let found = parts.iter().find(|(n, _)| n == part).unwrap();
+        String::from_utf8(found.1.clone()).unwrap()
+    };
+    let content = find(&parts, "content.xml");
+    let name = content.split("apply-style-name=\"").nth(1).unwrap();
+    let name = name.split('"').next().unwrap().to_owned();
+    let mut renamed = 0;
+    for (_, data) in &mut parts {
+        let Ok(text) = String::from_utf8(data.clone()) else {
+            continue;
+        };
+        let said = format!("style:name=\"{name}\" ");
+        renamed += text.matches(&said).count();
+        let spelled = format!("style:name=\"spelled_20_out\" style:display-name=\"{name}\" ");
+        *data = text.replace(&said, &spelled).into_bytes();
+    }
+    assert_eq!(renamed, 1);
+    let back = workbook::read(&mut package(parts), Limits::default()).unwrap();
+    let style = back.sheets[0].rules[0].style as usize;
+    assert_eq!(back.styles[style].fill_color, "#ffcccc");
+}

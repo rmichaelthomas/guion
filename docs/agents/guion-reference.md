@@ -1960,6 +1960,9 @@ std:workbook — pub fn cell_new(row: Int, column: Int, value: CellValue) -> Cel
 std:workbook — pub fn cell_formula(row: Int, column: Int, formula: Text) -> Cell
 std:workbook — pub fn sheet_new(name: Text, cells: List[Cell] = []) -> Sheet
 std:workbook — pub fn workbook_new(sheets: List[Sheet]) -> Workbook
+std:workbook — pub fn workbook_file_new(workbook: Workbook) -> WorkbookFile
+std:workbook — pub fn sheet_detail_new(sheet: Text) -> SheetDetail
+std:workbook — pub fn cell_look(style: CellStyle, strike: Bool = false, indent: Int = 0) -> CellLook
 std:workbook — pub fn column_letters(column: Int) -> Text
 std:workbook — pub fn cell_address(row: Int, column: Int) -> Text
 std:workbook — pub fn cell_position(address: Text) -> Result[CellPosition, StdError]
@@ -3121,4 +3124,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:9848977a7b301e2a6e605ced9e6f29959ca415538ca5c638621db943db3b8dbf. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:90797a7e21157546fac3ddee796985a87befd6432069b486d2f685c1aa38e942. Validated by `cargo xtask agent-reference --check`. -->

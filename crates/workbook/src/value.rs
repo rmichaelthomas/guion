@@ -328,7 +328,13 @@ pub fn file_record_of(found: Workbook) -> Value {
     let font = (text(found.font_name.as_str()), exact(found.font_size));
     record(
         "WorkbookFile",
-        vec![record_of(found), list(arrays), list(details), font.0, font.1],
+        vec![
+            record_of(found),
+            list(arrays),
+            list(details),
+            font.0,
+            font.1,
+        ],
     )
 }
 

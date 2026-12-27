@@ -12,6 +12,7 @@ mod docx;
 mod docx_text;
 mod docx_write;
 mod flow;
+mod looks;
 mod losses;
 #[doc(hidden)]
 pub mod mathml;

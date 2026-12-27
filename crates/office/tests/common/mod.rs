@@ -166,6 +166,7 @@ impl Maker {
         self.put(&mut f, "color", odds, &["#123456", "#ff0000"]);
         self.put(&mut f, "highlight", odds, &["#ffff00", "#eeddcc", "none"]);
         self.put(&mut f, "size", odds, &["10.5", "24", "7"]);
+        self.put(&mut f, "letter_spacing", odds * 2, &["0.5", "-1", "2.05"]);
         self.put(&mut f, "font", odds, &["Georgia", "IBM Plex Sans"]);
         self.put(&mut f, "language", odds, &["en-GB", "fr", "zh-Hant-TW"]);
         f
@@ -190,11 +191,60 @@ impl Maker {
             odds,
             &["1", "1.15", "1.5", "=14", ">=12.5"],
         );
-        for key in ["keep_next", "keep_together", "page_break_before"] {
+        for key in [
+            "keep_next",
+            "keep_together",
+            "page_break_before",
+            "contextual_spacing",
+        ] {
             self.put(&mut f, key, odds * 2, &["true", "false"]);
         }
         self.put(&mut f, "background", odds, &["#fafafa"]);
+        for side in ["top", "left", "bottom", "right"] {
+            self.line(&mut f, side, odds * 2, true);
+        }
+        if self.random.one_in(odds * 2) {
+            let line = f.get("border_top").filter(|t| *t != "none").cloned();
+            let line = line.unwrap_or_else(|| "none".into());
+            f.insert("border_between".into(), line);
+        } else if !self.plain {
+            self.line(&mut f, "between", odds * 3, true);
+        }
+        self.put(
+            &mut f,
+            "tabs",
+            odds,
+            &[
+                "72 left",
+                "36 left; 234 center; 468 right dots",
+                "-9 left; 100.05 decimal dashes",
+                "468 right line",
+                "none",
+            ],
+        );
         f
+    }
+
+    fn line(&mut self, f: &mut Format, side: &str, odds: usize, far: bool) {
+        let mut lines = vec![
+            "single 0.5 #000000",
+            "single 1.5 #1f4e79",
+            "double 0.75 #cc0000",
+            "dashed 0.38 #808080",
+            "dotted 3 #000000",
+            "none",
+        ];
+        if far {
+            lines.extend(["single 0.5 #000000 4", "double 0.25 #00ff00 31"]);
+        }
+        self.put(f, &format!("border_{side}"), odds, &lines);
+    }
+
+    fn padding(&mut self, f: &mut Format, odds: usize) {
+        for side in ["top", "left", "bottom", "right"] {
+            let key = format!("padding_{side}");
+            self.put(f, &key, odds, &["0", "3", "5.4", "12"]);
+        }
     }
 
     fn change(&mut self, kind: &str) -> String {
@@ -428,12 +478,20 @@ impl Maker {
         }
         self.put(&mut block.format, "borders", 2, &["all", "none"]);
         self.put(&mut block.format, "align", 4, &["center", "end"]);
+        self.put(&mut block.format, "width", 6, &["50%", "100%", "33.34%"]);
+        self.put(&mut block.format, "indent_left", 6, &["18", "-5.4"]);
+        self.padding(&mut block.format, 12);
+        for side in ["top", "left", "bottom", "right", "inside_h", "inside_v"] {
+            self.line(&mut block.format, side, 20, false);
+        }
         if self.random.one_in(3) {
             block.style = "Grid".into();
         }
         let mut under = vec![0usize; wide];
         for at in 0..tall {
             let mut row = Row::default();
+            self.put(&mut row.format, "height", 6, &["=20", ">=36.5"]);
+            self.put(&mut row.format, "keep_together", 6, &["true"]);
             if at == 0 {
                 self.put(&mut row.format, "header", 2, &["true"]);
             }
@@ -466,6 +524,10 @@ impl Maker {
                 self.put(&mut cell.format, "background", 5, &["#e0ffe0"]);
                 self.put(&mut cell.format, "align", 5, &["middle", "bottom"]);
                 self.put(&mut cell.format, "borders", 7, &["all", "none"]);
+                for side in ["top", "left", "bottom", "right"] {
+                    self.line(&mut cell.format, side, 9, false);
+                }
+                self.padding(&mut cell.format, 12);
                 row.cells.push(cell);
                 for left in &mut under[column..column + span] {
                     *left = down - 1;
@@ -556,9 +618,22 @@ impl Maker {
             "quote",
             "paragraph",
             "Normal",
-            f(&[("italic", "true"), ("indent_left", "18")]),
+            f(&[
+                ("italic", "true"),
+                ("indent_left", "18"),
+                ("tabs", "36 left"),
+            ]),
         );
-        add("Caption", "caption", "paragraph", "Normal", f(&[]));
+        add(
+            "Caption",
+            "caption",
+            "paragraph",
+            "Normal",
+            f(&[
+                ("tabs", "72 left; 144 right"),
+                ("border_bottom", "single 1 #336699 2"),
+            ]),
+        );
         add(
             "Title",
             "title",
@@ -580,7 +655,18 @@ impl Maker {
             "",
             f(&[("bold", "true"), ("color", "#880000")]),
         );
-        add("Grid", "", "table", "", f(&[]));
+        let grid: &[(&str, &str)] = if self.plain {
+            &[("align", "center")]
+        } else {
+            &[
+                ("borders", "all"),
+                ("background", "#eeeeee"),
+                ("padding_left", "5.4"),
+                ("space_after", "0"),
+                ("bold", "true"),
+            ]
+        };
+        add("Grid", "", "table", "", f(grid));
         if self.random.one_in(2) {
             self.text.styles.last_mut().unwrap().name = "A grid & more".into();
         }

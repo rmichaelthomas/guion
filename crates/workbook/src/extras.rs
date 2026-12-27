@@ -227,7 +227,9 @@ pub(crate) fn check(sheet: &Sheet) -> Result<(), Error> {
     }
     places.cold_sort_unstable();
     if places.windows(2).any(|w| w[0] == w[1]) {
-        return Err(Error::invalid(format!("`{name}` has two notes on one cell")));
+        return Err(Error::invalid(format!(
+            "`{name}` has two notes on one cell"
+        )));
     }
     for (spans, looks, limit) in [
         (&sheet.hidden_rows, &sheet.row_looks, MAX_ROWS),

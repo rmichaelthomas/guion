@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::docx::field_link;
 use crate::flow::Flow;
+use crate::looks::{tabs_said, Chains, Line, Shown, StylePart, Tab};
 use crate::raw::{parse, Elem, Scope, Tree};
 use crate::text::{
     points, said, Block, Cell, Comment, Format, Image, Kept, Level, Link, List, Note, OfficeText,
@@ -151,6 +152,11 @@ fn run_format(rpr: Option<&Elem>, theme: &ThemeFonts) -> Format {
                     put(&mut format, "size", said(size / 2.0));
                 }
             }
+            "w:spacing" => {
+                if let Some(value) = twips(value) {
+                    put(&mut format, "letter_spacing", said(value));
+                }
+            }
             "w:rFonts" => {
                 let face = |named: &str, themed: &str| {
                     node.attr(themed)
@@ -246,10 +252,11 @@ fn paragraph_format(ppr: Option<&Elem>, style: bool) -> Format {
                     put(&mut format, "line_height", value);
                 }
             }
-            "w:keepNext" | "w:keepLines" | "w:pageBreakBefore" => {
+            "w:keepNext" | "w:keepLines" | "w:pageBreakBefore" | "w:contextualSpacing" => {
                 let key = match node.short() {
                     "w:keepNext" => "keep_next",
                     "w:keepLines" => "keep_together",
+                    "w:contextualSpacing" => "contextual_spacing",
                     _ => "page_break_before",
                 };
                 put(&mut format, key, if is_on(node) { "true" } else { "false" });
@@ -257,6 +264,27 @@ fn paragraph_format(ppr: Option<&Elem>, style: bool) -> Format {
             "w:shd" => {
                 if let Some(color) = color(node.attr("w:fill")) {
                     put(&mut format, "background", color);
+                }
+            }
+            "w:pBdr" => {
+                for side in &node.children {
+                    let key = match side.short() {
+                        "w:top" => "border_top",
+                        "w:left" | "w:start" => "border_left",
+                        "w:bottom" => "border_bottom",
+                        "w:right" | "w:end" => "border_right",
+                        "w:between" => "border_between",
+                        _ => continue,
+                    };
+                    if let Some(line) = line(side, true) {
+                        put(&mut format, key, line);
+                    }
+                }
+            }
+            "w:tabs" => {
+                let stops: Vec<Tab> = node.all("w:tab").filter_map(tab).collect();
+                if !stops.is_empty() {
+                    put(&mut format, "tabs", tabs_said(&stops));
                 }
             }
             "w:outlineLvl" if style => {
@@ -271,33 +299,165 @@ fn paragraph_format(ppr: Option<&Elem>, style: bool) -> Format {
     format
 }
 
-/// A border setting: every side drawn, none, or nothing said.
-fn borders(node: Option<&Elem>) -> Option<&'static str> {
-    let node = node?;
-    let drawn = |side: &Elem| !matches!(side.attr("w:val"), None | Some("nil" | "none"));
-    if node.children.iter().all(Elem::is_text) {
-        None
-    } else if node.children.iter().filter(|c| !c.is_text()).any(drawn) {
-        Some("all")
-    } else {
-        Some("none")
+/// A side's line, or "none"; `None` when it says nothing.
+fn line(node: &Elem, paragraph: bool) -> Option<String> {
+    let style = match node.attr("w:val")? {
+        "nil" | "none" => return Some("none".into()),
+        "dotted" => "dotted",
+        "dashed" | "dashSmallGap" | "dotDash" | "dotDotDash" | "dashDotStroked" => "dashed",
+        kind if kind == "double"
+            || kind == "triple"
+            || kind == "doubleWave"
+            || kind.starts_with("thinThick")
+            || kind.starts_with("thickThin") =>
+        {
+            "double"
+        }
+        _ => "single",
+    };
+    let number = |name: &str| node.attr(name).and_then(|v| v.parse::<f64>().ok());
+    let line = Line {
+        style: style.into(),
+        width: number("w:sz").unwrap_or(4.0) / 8.0,
+        color: color(node.attr("w:color")).unwrap_or_else(|| "#000000".into()),
+        space: number("w:space").filter(|_| paragraph).unwrap_or(0.0),
+    };
+    Some(line.said())
+}
+
+fn tab(node: &Elem) -> Option<Tab> {
+    let kind = match node.attr("w:val") {
+        Some("clear") => "clear",
+        Some("center") => "center",
+        Some("right" | "end") => "right",
+        Some("decimal") => "decimal",
+        // A bar is a line down the page and no place to stop at.
+        Some("bar") => return None,
+        _ => "left",
+    };
+    let fill = match node.attr("w:leader") {
+        Some("dot" | "middleDot") => "dots",
+        Some("hyphen") => "dashes",
+        Some("underscore" | "heavy") => "line",
+        _ => "",
+    };
+    Some(Tab {
+        at: twips(node.attr("w:pos"))?,
+        kind: kind.into(),
+        fill: fill.into(),
+    })
+}
+
+/// The lines of a table or a cell, side by side.
+fn lines(node: Option<&Elem>, format: &mut Format) {
+    for side in node.into_iter().flat_map(|n| &n.children) {
+        let key = match side.short() {
+            "w:top" => "border_top",
+            "w:left" | "w:start" => "border_left",
+            "w:bottom" => "border_bottom",
+            "w:right" | "w:end" => "border_right",
+            "w:insideH" => "border_inside_h",
+            "w:insideV" => "border_inside_v",
+            _ => continue,
+        };
+        if let Some(line) = line(side, false) {
+            put(format, key, line);
+        }
     }
 }
 
-fn table_format(properties: Option<&Elem>) -> Format {
+/// How far the words of a cell stand from its sides.
+fn paddings(node: Option<&Elem>, format: &mut Format) {
+    for side in node.into_iter().flat_map(|n| &n.children) {
+        let key = match side.short() {
+            "w:top" => "padding_top",
+            "w:left" | "w:start" => "padding_left",
+            "w:bottom" => "padding_bottom",
+            "w:right" | "w:end" => "padding_right",
+            _ => continue,
+        };
+        if side.attr("w:type").is_none_or(|t| t == "dxa") {
+            if let Some(value) = twips(side.attr("w:w")) {
+                put(format, key, said(value.max(0.0)));
+            }
+        }
+    }
+}
+
+fn cell_format(properties: Option<&Elem>) -> Format {
     let mut format = Format::new();
     let Some(properties) = properties else {
         return format;
     };
-    if let Some(borders) = borders(properties.child("w:tblBorders")) {
-        put(&mut format, "borders", borders);
+    let fill = properties.child("w:shd").and_then(|s| s.attr("w:fill"));
+    if let Some(color) = color(fill) {
+        put(&mut format, "background", color);
     }
+    match properties.val("w:vAlign") {
+        Some("center") => put(&mut format, "align", "middle"),
+        Some("bottom") => put(&mut format, "align", "bottom"),
+        _ => {}
+    }
+    lines(properties.child("w:tcBorders"), &mut format);
+    paddings(properties.child("w:tcMar"), &mut format);
+    format
+}
+
+fn table_format(properties: Option<&Elem>, style: bool) -> Format {
+    let mut format = Format::new();
+    let Some(properties) = properties else {
+        return format;
+    };
+    lines(properties.child("w:tblBorders"), &mut format);
+    paddings(properties.child("w:tblCellMar"), &mut format);
     match properties.val("w:jc") {
         Some("center") => put(&mut format, "align", "center"),
         Some("right" | "end") => put(&mut format, "align", "end"),
         _ => {}
     }
+    if style {
+        return format;
+    }
+    let sized = |name: &str, kind: &str| {
+        properties
+            .child(name)
+            .filter(|n| n.attr("w:type").unwrap_or("dxa") == kind)
+            .and_then(|n| n.attr("w:w"))
+    };
+    if let Some(value) = twips(sized("w:tblInd", "dxa")).filter(|v| *v != 0.0) {
+        put(&mut format, "indent_left", said(value));
+    }
+    let share = sized("w:tblW", "pct").and_then(|value| match value.strip_suffix('%') {
+        Some(share) => share.parse::<f64>().ok(),
+        None => value.parse::<f64>().ok().map(|v| v / 50.0),
+    });
+    if let Some(share) = share.filter(|v| *v > 0.0) {
+        put(&mut format, "width", format!("{}%", said(share.min(100.0))));
+    }
     format
+}
+
+/// Which parts of its style a table shows.
+fn parts_shown(properties: Option<&Elem>, bands: (usize, usize)) -> Shown {
+    let look = properties.and_then(|p| p.child("w:tblLook"));
+    let bits = look
+        .and_then(|l| l.attr("w:val"))
+        .and_then(|v| u32::from_str_radix(v, 16).ok())
+        .unwrap_or(0);
+    let flag = |name: &str, bit: u32| match look.and_then(|l| l.attr(name)) {
+        Some(value) => matches!(value, "1" | "true" | "on"),
+        None => bits & bit != 0,
+    };
+    Shown {
+        first_row: flag("w:firstRow", 0x20),
+        last_row: flag("w:lastRow", 0x40),
+        first_column: flag("w:firstColumn", 0x80),
+        last_column: flag("w:lastColumn", 0x100),
+        row_bands: !flag("w:noHBand", 0x200),
+        column_bands: !flag("w:noVBand", 0x400),
+        row_band: bands.0,
+        column_band: bands.1,
+    }
 }
 
 /// What Word calls a built-in style, whatever language it shows it in.
@@ -358,6 +518,9 @@ struct ReadStyle {
     outline: Option<usize>,
     list: Option<String>,
     level: Option<usize>,
+    /// What the parts of a table style give, and how many rows and columns a band has.
+    parts: Vec<StylePart>,
+    bands: (Option<usize>, Option<usize>),
 }
 
 #[derive(Clone)]
@@ -499,6 +662,8 @@ struct Reading<'a, 'b> {
     /// The bookmarks open in this story, by the number that ends them.
     bookmark_ids: HashMap<String, String>,
     seen_comments: Seen,
+    /// What the styles say with those they are based on, once a table asks.
+    chains: Option<Chains>,
 }
 
 /// Which story is being read decides where section breaks may stand.
@@ -1350,7 +1515,7 @@ impl Reading<'_, '_> {
     fn table(&mut self, node: &Elem, depth: usize) -> Result<Block, Error> {
         let mut block = Block::new("table");
         let properties = node.child("w:tblPr");
-        block.format = table_format(properties);
+        block.format = table_format(properties, false);
         let style = properties.and_then(|p| p.val("w:tblStyle")).unwrap_or("");
         if self.styles.contains_key(style) && !style.starts_with(OWN) {
             block.style = style.to_owned();
@@ -1372,6 +1537,16 @@ impl Reading<'_, '_> {
             if let Some(properties) = properties {
                 if properties.child("w:tblHeader").is_some_and(is_on) {
                     put(&mut row.format, "header", "true");
+                }
+                if properties.child("w:cantSplit").is_some_and(is_on) {
+                    put(&mut row.format, "keep_together", "true");
+                }
+                if let Some(height) = properties.child("w:trHeight") {
+                    let exact = height.attr("w:hRule") == Some("exact");
+                    let sign = if exact { "=" } else { ">=" };
+                    if let Some(value) = twips(height.attr("w:val")).filter(|v| *v > 0.0) {
+                        put(&mut row.format, "height", format!("{sign}{}", said(value)));
+                    }
                 }
                 for (name, key) in [("w:ins", "inserted"), ("w:del", "deleted")] {
                     if let Some(change) = properties.child(name) {
@@ -1421,6 +1596,11 @@ impl Reading<'_, '_> {
                         let above = block.rows.get_mut(r).and_then(|r| r.cells.get_mut(c));
                         if let Some(cell) = above {
                             cell.row_span += 1;
+                            // The line under a joined cell is that of its last row.
+                            let last = cell_format(properties).remove("border_bottom");
+                            if let Some(line) = last {
+                                put(&mut cell.format, "border_bottom", line);
+                            }
                             column += span;
                             continue;
                         }
@@ -1431,20 +1611,7 @@ impl Reading<'_, '_> {
                     row_span: 1,
                     ..Cell::default()
                 };
-                if let Some(properties) = properties {
-                    let fill = properties.child("w:shd").and_then(|s| s.attr("w:fill"));
-                    if let Some(color) = color(fill) {
-                        put(&mut cell.format, "background", color);
-                    }
-                    match properties.val("w:vAlign") {
-                        Some("center") => put(&mut cell.format, "align", "middle"),
-                        Some("bottom") => put(&mut cell.format, "align", "bottom"),
-                        _ => {}
-                    }
-                    if let Some(borders) = borders(properties.child("w:tcBorders")) {
-                        put(&mut cell.format, "borders", borders);
-                    }
-                }
+                cell.format = cell_format(properties);
                 cell.blocks = self.blocks(tc, depth + 1, Place::Inside)?;
                 if vertical == Some(false) {
                     merges.insert(column, (block.rows.len(), row.cells.len()));
@@ -1456,7 +1623,31 @@ impl Reading<'_, '_> {
             }
             block.rows.push(row);
         }
+        self.dress(&mut block, style, properties);
         Ok(block)
+    }
+
+    /// Gives the cells what the parts of the table's style say of them: a header's fill, bands.
+    fn dress(&mut self, block: &mut Block, style: &str, properties: Option<&Elem>) {
+        let chain = self.chain(style);
+        let parts: Vec<StylePart> = chain
+            .iter()
+            .rev()
+            .flat_map(|s| s.parts.iter().cloned())
+            .collect();
+        if parts.is_empty() {
+            return;
+        }
+        let bands = (
+            chain.iter().find_map(|s| s.bands.0).unwrap_or(1).max(1),
+            chain.iter().find_map(|s| s.bands.1).unwrap_or(1).max(1),
+        );
+        if self.chains.is_none() {
+            self.chains = Some(Chains::of(&self.text));
+        }
+        if let Some(chains) = &self.chains {
+            crate::looks::dress(block, &parts, parts_shown(properties, bands), chains);
+        }
     }
 
     fn blocks(&mut self, node: &Elem, depth: usize, place: Place) -> Result<Vec<Block>, Error> {
@@ -2034,13 +2225,14 @@ pub(crate) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<OfficeT
         in_note: false,
         bookmark_ids: HashMap::new(),
         seen_comments: Seen::new(),
+        chains: None,
     };
+    let mut tab_distance = None;
     if let Some(name) = related.get("settings") {
         if let Some(data) = reading.budget.part(reading.parts, name)? {
-            reading.even_pages = parse(&data)?
-                .root
-                .child("w:evenAndOddHeaders")
-                .is_some_and(is_on);
+            let settings = parse(&data)?.root;
+            reading.even_pages = settings.child("w:evenAndOddHeaders").is_some_and(is_on);
+            tab_distance = twips(settings.val("w:defaultTabStop")).filter(|v| *v > 0.0);
         }
     }
     if let Some(name) = related.get("numbering") {
@@ -2107,6 +2299,10 @@ pub(crate) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<OfficeT
     let mut text = reading.text;
     text.sections = reading.sections;
     text.changes = reading.flow.changes;
+    if let Some(distance) = tab_distance {
+        put(&mut text.defaults, "tab_distance", said(distance));
+    }
+    crate::looks::whole_tabs(&mut text);
     text.tidy();
     Ok(text)
 }
@@ -2156,7 +2352,43 @@ fn read_styles(reading: &mut Reading, root: &Elem) -> Result<(), Error> {
         let name = node.val("w:name").unwrap_or(id);
         let mut format = run_format(node.child("w:rPr"), &reading.theme);
         format.extend(paragraph_format(ppr, true));
-        format.extend(table_format(node.child("w:tblPr")));
+        let mut parts = Vec::new();
+        let mut bands = (None, None);
+        if kind == "table" {
+            format.retain(|key, _| !crate::looks::of_the_table(key) && key != "align");
+            let own = node.child("w:tblPr");
+            format.extend(table_format(own, true));
+            let mut cell = cell_format(node.child("w:tcPr"));
+            if let Some(color) = cell.remove("background") {
+                put(&mut format, "background", color);
+            }
+            if !cell.is_empty() {
+                parts.push(StylePart {
+                    name: "wholeTable".into(),
+                    cell,
+                    ..StylePart::default()
+                });
+            }
+            let band = |name: &str| own.and_then(|p| p.val(name)).and_then(|v| v.parse().ok());
+            bands = (band("w:tblStyleRowBandSize"), band("w:tblStyleColBandSize"));
+            for part in node.all("w:tblStylePr").take(32) {
+                let mut cell = cell_format(part.child("w:tcPr"));
+                let more = part.path(&["w:tblPr", "w:tblBorders"]);
+                let mut under = Format::new();
+                lines(more, &mut under);
+                for (key, value) in under {
+                    cell.entry(key).or_insert(value);
+                }
+                let mut paragraph = paragraph_format(part.child("w:pPr"), false);
+                paragraph.retain(|key, _| !crate::looks::of_the_table(key) && key != "tabs");
+                parts.push(StylePart {
+                    name: part.attr("w:type").unwrap_or("").to_owned(),
+                    cell,
+                    paragraph,
+                    run: run_format(part.child("w:rPr"), &reading.theme),
+                });
+            }
+        }
         let role = role(name, kind, default);
         let outline = format
             .get("outline")
@@ -2170,6 +2402,8 @@ fn read_styles(reading: &mut Reading, root: &Elem) -> Result<(), Error> {
                 outline,
                 list,
                 level,
+                parts,
+                bands,
             },
         );
         if default && kind == "paragraph" {

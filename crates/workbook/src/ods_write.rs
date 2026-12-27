@@ -330,7 +330,9 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
             out.attr("fo:text-align", align);
         }
         if style.indent > 0 {
-            out.s(" fo:margin-left=\"").v(style.indent * 10).s("pt\"");
+            out.s(" fo:margin-left=\"")
+                .v(f64::from(style.indent) * 7.5)
+                .s("pt\"");
         }
         out.push_str("/>");
     }
@@ -343,7 +345,9 @@ fn cell_style(name: &str, style: &Style, data: Option<&str>) -> Result<String, E
         text.push_str(" fo:font-style=\"italic\" style:font-style-asian=\"italic\" style:font-style-complex=\"italic\"");
     }
     if style.strike {
-        text.push_str(" style:text-line-through-style=\"solid\" style:text-line-through-type=\"single\"");
+        text.push_str(
+            " style:text-line-through-style=\"solid\" style:text-line-through-type=\"single\"",
+        );
     }
     if style.underline {
         text.push_str(" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"");
@@ -465,6 +469,7 @@ impl Writing<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn cell(
         &mut self,
         out: &mut String,
@@ -582,6 +587,7 @@ impl Writing<'_> {
     }
 
     /// The cells of one row, with the gaps and the merged ranges that cross it.
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         out: &mut String,
@@ -655,7 +661,10 @@ impl Writing<'_> {
         let hidden = !matches!(sheet.visibility.as_str(), "" | "visible");
         out.s("<table:table")
             .attr("table:name", &xml(&sheet.name)?)
-            .attr("table:style-name", &automatic.table(hidden, &sheet.tab_color))
+            .attr(
+                "table:style-name",
+                automatic.table(hidden, &sheet.tab_color),
+            )
             .s(">");
         let mut next = 0;
         let usual = (sheet.usual_width > 0.0).then_some(sheet.usual_width);
@@ -783,7 +792,15 @@ impl Writing<'_> {
                 noted += 1;
             }
             let own = &notes[first..noted];
-            self.row(out, row, &cells[start..end], &open, &arrays, own, said.style)?;
+            self.row(
+                out,
+                row,
+                &cells[start..end],
+                &open,
+                &arrays,
+                own,
+                said.style,
+            )?;
             out.push_str("</table:table-row>");
             next = row + 1;
         }
@@ -791,7 +808,9 @@ impl Writing<'_> {
             MAX_ROWS
         } else {
             let ends = hidden.iter().map(|s| s.last + 1);
-            ends.chain(looks.iter().map(|l| l.last + 1)).max().unwrap_or(0)
+            ends.chain(looks.iter().map(|l| l.last + 1))
+                .max()
+                .unwrap_or(0)
         };
         if last > next {
             blank(out, automatic, next, last);

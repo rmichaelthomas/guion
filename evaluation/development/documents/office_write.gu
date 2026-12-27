@@ -1,5 +1,6 @@
 # Makes a text with one of everything, writes it as .docx and .odt, and reads both again. With
 # file names it reads each and writes it in both formats beside the working directory.
+import "std:text"
 import "std:document"
 
 fn pointing(kind: Text, text: Text, target: Text) -> OfficeRun:
@@ -74,10 +75,10 @@ fn figure() -> OfficeBlock:
     return block
 
 fn table() -> OfficeBlock:
-    let head = OfficeRow([cell([line("Month")], 1, 1, {"background": "#eeeeee"}), cell([line("Rent")], 2)], {"header": "true"})
+    let head = OfficeRow([cell([line("Month")], 1, 1, {"background": "#eeeeee", "border_bottom": "double 0.75 #1f4e79"}), cell([line("Rent")], 2)], {"header": "true", "height": ">=24"})
     let tall = OfficeRow([cell([line("May")], 1, 2, {"align": "middle"}), cell([line("900")]), cell([])], {})
     let last = OfficeRow([cell([line("950")]), cell([])], {})
-    var block = said("table", [], {"borders": "all", "align": "center"}, "", 0)
+    var block = said("table", [], {"borders": "all", "align": "center", "padding_left": "5.4"}, "", 0)
     set block.rows = [head, tall, last]
     set block.columns = [120.0, 80.0, 80.0]
     return block
@@ -106,6 +107,7 @@ fn made() -> OfficeText:
         table(),
         office_block("page-break"),
         aside,
+        said("paragraph", [office_run("Signed\t\tdated")], {"tabs": "300 right line; 310 left", "border_top": "single 0.5 #808080 4"}, "", 0),
         office_block("section-break"),
         aside,
     ]
@@ -124,7 +126,7 @@ fn made() -> OfficeText:
     set wide.page_start = 1
     var document = office_text(blocks)
     set document.properties = {"title": "The lease", "creator": "Ana"}
-    set document.defaults = {"font": "Georgia", "size": "11", "language": "en-GB"}
+    set document.defaults = {"font": "Georgia", "size": "11", "language": "en-GB", "tab_distance": "36"}
     set document.styles = [
         OfficeStyle("Normal", "Normal", "body", "paragraph", "", "", {"space_after": "8"}),
         OfficeStyle("Heading1", "", "heading-1", "paragraph", "Normal", "Normal", {"bold": "true", "size": "18", "keep_next": "true"}),
@@ -150,6 +152,15 @@ fn made() -> OfficeText:
     set document.images = [OfficePicture("image/png", unwrap(read_bytes("image/basi6a08.png")))]
     return document
 
+# The lines, tab stops, paddings and heights a format says.
+fn looks(format: Map[Text, Text], indent: Text) -> Int:
+    var count = 0
+    for key in map_keys(format):
+        if text_starts_with(key, "border") or text_starts_with(key, "padding") or key == "tabs" or key == "height":
+            print(indent + key + " " + format[key])
+            set count = count + 1
+    return count
+
 # The blocks as lines, and how many there were.
 fn outlined(blocks: List[OfficeBlock], indent: Text) -> Int:
     var count = len(blocks)
@@ -161,9 +172,12 @@ fn outlined(blocks: List[OfficeBlock], indent: Text) -> Int:
             else:
                 set said = said + "<" + run.kind + " " + run.target + "|" + run.text + ">"
         print(indent + block.kind + " " + int_to_text(block.level) + " [" + block.style + "] " + said)
+        let shown = looks(block.format, indent + "  ")
         for row in block.rows:
+            let tall = looks(row.format, indent + "  ")
             for cell in row.cells:
                 print(indent + "  cell " + int_to_text(cell.column_span) + " by " + int_to_text(cell.row_span))
+                let lined = looks(cell.format, indent + "    ")
                 set count = count + outlined(cell.blocks, indent + "    ")
         set count = count + outlined(block.blocks, indent + "  ")
     return count

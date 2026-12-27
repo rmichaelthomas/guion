@@ -200,6 +200,8 @@ struct CellStyleSource {
 struct Styles {
     formats: Table<String>,
     cells: Table<CellStyleSource>,
+    /// The name a cell style goes by in the file, by the name people see.
+    shown: Table<String>,
     columns: Table<f64>,
     rows: Table<f64>,
     /// The heights that follow from what the rows hold, too.
@@ -253,8 +255,7 @@ impl Styles {
     /// Takes the styles under an element that holds `style:style` and data styles.
     fn take(&mut self, holder: &Node, budget: &Budget) -> Result<(), Error> {
         for node in &holder.children {
-            if node.name == "style:default-style"
-                && node.attr("style:family") == Some("table-cell")
+            if node.name == "style:default-style" && node.attr("style:family") == Some("table-cell")
             {
                 for properties in &node.children {
                     let said = properties.attributes.iter().take(64).cloned();
@@ -286,6 +287,11 @@ impl Styles {
                             .attributes
                             .extend(properties.attributes.iter().take(64).cloned());
                     }
+                    // A rule names a style as people see it, which LibreOffice writes apart from the
+                    // name the file uses when that one had to be spelled out.
+                    if let Some(shown) = node.attr("style:display-name") {
+                        self.shown.insert(shown, name.to_owned());
+                    }
                     self.cells.insert(name, source);
                 }
                 Some("table-column") => {
@@ -314,8 +320,7 @@ impl Styles {
                 }
                 Some("table") => {
                     let properties = node.child("style:table-properties");
-                    let hidden =
-                        properties.and_then(|p| p.attr("table:display")) == Some("false");
+                    let hidden = properties.and_then(|p| p.attr("table:display")) == Some("false");
                     self.hidden_tables.insert(name, hidden);
                     let tab = properties
                         .and_then(|p| p.attr("table:tab-color").or_else(|| p.attr("tab-color")));
@@ -376,10 +381,10 @@ impl Styles {
             italic: attribute("fo:font-style") == Some("italic"),
             underline: attribute("style:text-underline-style").is_some_and(|v| v != "none"),
             strike: attribute("style:text-line-through-style").is_some_and(|v| v != "none"),
-            // LibreOffice steps in by 10 points at a time.
+            // LibreOffice takes one step of a spreadsheet for 7.5 points.
             indent: attribute("fo:margin-left")
                 .and_then(points)
-                .map_or(0, |p| (p / 10.0).round().clamp(0.0, 250.0) as u32),
+                .map_or(0, |p| (p / 7.5).round().clamp(0.0, 250.0) as u32),
             font_name: self.face(own("style:font-name").or_else(|| own("fo:font-family"))),
             font_size: own("fo:font-size")
                 .and_then(points)
@@ -695,8 +700,7 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                 namespace,
                 attributes,
             } => {
-                if !held.is_empty()
-                    || name == "conditional-format" && namespace.contains("calcext")
+                if !held.is_empty() || name == "conditional-format" && namespace.contains("calcext")
                 {
                     nodes += 1;
                     if nodes > 1_000_000 {
@@ -709,9 +713,7 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                     });
                     continue;
                 }
-                author = annotation > 0
-                    && name == "creator"
-                    && namespace.contains("purl.org/dc/");
+                author = annotation > 0 && name == "creator" && namespace.contains("purl.org/dc/");
                 let name = short_name(&namespace, &name);
                 let get = |local: &str| {
                     attributes
@@ -968,10 +970,11 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                         parent.children.push(done);
                     } else if let Some(sheet) = sheet.as_mut() {
                         let mut style = |name: &str| {
-                            // The name as it is written, or as an XML name must be.
-                            let given = styles.cells.get(name).is_some();
-                            if given {
+                            // The name in the file, the one people see, or as an XML name must be.
+                            if styles.cells.get(name).is_some() {
                                 styles.style(name, &mut set)
+                            } else if let Some(name) = styles.shown.get(name).cloned() {
+                                styles.style(&name, &mut set)
                             } else {
                                 styles.style(&name.replace(' ', "_20_"), &mut set)
                             }

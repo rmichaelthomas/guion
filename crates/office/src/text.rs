@@ -532,6 +532,22 @@ impl OfficeText {
                 }
             }
         }
+        crate::looks::needed_tabs(self);
+        // Two comments of one id are still two: the first keeps it, for the runs and answers.
+        let mut taken: std::collections::HashSet<String> =
+            self.comments.iter().map(|c| c.id.clone()).collect();
+        let mut met = std::collections::HashSet::new();
+        for (at, comment) in self.comments.iter_mut().enumerate() {
+            if met.insert(comment.id.clone()) {
+                continue;
+            }
+            let mut own = format!("{} again {at}", comment.id);
+            while !taken.insert(own.clone()) {
+                own.push('+');
+            }
+            met.insert(own.clone());
+            comment.id = own;
+        }
         // A run names the comments that are there and answer no other.
         let all: std::collections::HashSet<&str> =
             self.comments.iter().map(|c| c.id.as_str()).collect();
@@ -728,11 +744,12 @@ impl OfficeText {
         };
         let count = |value: &mut i64| *value = (*value).clamp(-1, 1_000_000);
         let format = |format: &mut Format| {
+            crate::looks::measure(format);
             for (key, value) in format.iter_mut() {
                 let step = match key.as_str() {
                     "size" => 2.0,
                     "indent_left" | "indent_right" | "indent_first" | "space_before"
-                    | "space_after" => 20.0,
+                    | "space_after" | "letter_spacing" => 20.0,
                     "line_height" => {
                         let sign = value.len() - value.trim_start_matches(['>', '=']).len();
                         let step = if sign == 0 { 240.0 } else { 20.0 };
@@ -763,6 +780,9 @@ impl OfficeText {
         format(&mut self.defaults);
         for style in &mut self.styles {
             format(&mut style.format);
+            if style.kind == "table" {
+                crate::looks::one_word(&mut style.format, true);
+            }
         }
         visit(self, &mut |run| {
             format(&mut run.format);
@@ -776,6 +796,12 @@ impl OfficeText {
         });
         self.each_block_mut(&mut |block| {
             format(&mut block.format);
+            for row in &mut block.rows {
+                crate::looks::measure(&mut row.format);
+                for cell in &mut row.cells {
+                    crate::looks::measure(&mut cell.format);
+                }
+            }
             for width in &mut block.columns {
                 *width = kept(*width, 0.0);
             }
@@ -814,7 +840,7 @@ impl OfficeText {
         }
     }
 
-    fn each_block_mut(&mut self, change: &mut dyn FnMut(&mut Block)) {
+    pub(crate) fn each_block_mut(&mut self, change: &mut dyn FnMut(&mut Block)) {
         fn walk(blocks: &mut [Block], change: &mut dyn FnMut(&mut Block)) {
             for block in blocks {
                 change(block);
@@ -1215,7 +1241,7 @@ fn shape_into(out: &mut Vec<Block>, mut block: Block, roles: &HashMap<String, St
             cell.row_span = cell.row_span.min(rows - at);
         }
     }
-    shared_borders(&mut block);
+    crate::looks::settle_table(&mut block);
     if !block.columns.is_empty() {
         let count = crate::docx_write::columns(&block).min(1000);
         if block.columns.len() < count {
@@ -1239,36 +1265,6 @@ fn shape_into(out: &mut Vec<Block>, mut block: Block, roles: &HashMap<String, St
     }
     shape(&mut block.blocks, roles, false);
     out.push(block);
-}
-
-/// Borders are the table's when every cell has the same, and each cell's when they differ.
-fn shared_borders(block: &mut Block) {
-    let table = block.format.get("borders").cloned();
-    let mut cells = block.rows.iter_mut().flat_map(|r| &mut r.cells).peekable();
-    if cells.peek().is_none() {
-        return;
-    }
-    let mut cells: Vec<&mut Cell> = cells.collect();
-    if let Some(table) = table {
-        for cell in &mut cells {
-            cell.format
-                .entry("borders".into())
-                .or_insert_with(|| table.clone());
-        }
-        block.format.remove("borders");
-    }
-    let first = cells[0].format.get("borders").cloned();
-    if let Some(first) = first {
-        if cells
-            .iter()
-            .all(|c| c.format.get("borders") == Some(&first))
-        {
-            for cell in cells {
-                cell.format.remove("borders");
-            }
-            block.format.insert("borders".into(), first);
-        }
-    }
 }
 
 /// The new numbers of what is met, in the order it is met.

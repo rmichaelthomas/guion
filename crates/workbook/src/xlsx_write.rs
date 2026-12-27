@@ -17,7 +17,8 @@ use std::fmt::Write as _;
 
 pub(super) const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 pub(super) const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-pub(super) const RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(super) const RELATIONS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// Characters XML 1.0 cannot hold at all.
 fn forbidden(c: char) -> bool {
@@ -187,7 +188,9 @@ fn differential(style: &Style, format: u32) -> Result<String, Error> {
         }
     }
     if !style.font_color.is_empty() {
-        font.s("<color").attr("rgb", argb(&style.font_color)).s("/>");
+        font.s("<color")
+            .attr("rgb", argb(&style.font_color))
+            .s("/>");
     }
     if !font.is_empty() {
         out.s("<font>").v(&font).s("</font>");
@@ -213,11 +216,7 @@ fn differential(style: &Style, format: u32) -> Result<String, Error> {
 }
 
 /// `rules` are the styles of the rules, which are numbered apart from the cells'.
-fn styles_part(
-    styles: &[Style],
-    rules: &[Style],
-    usual: (&str, f64),
-) -> Result<String, Error> {
+fn styles_part(styles: &[Style], rules: &[Style], usual: (&str, f64)) -> Result<String, Error> {
     let mut fonts = Pieces::default();
     let mut fills = Pieces::default();
     let mut borders = Pieces::default();
@@ -846,12 +845,7 @@ pub(super) fn write(workbook: &Workbook) -> Result<Vec<(String, Vec<u8>)>, Error
         ),
         (
             "xl/styles.xml".to_owned(),
-            styles_part(
-                &writing.styles.styles,
-                &writing.rules,
-                usual_font(workbook),
-            )?
-            .into_bytes(),
+            styles_part(&writing.styles.styles, &writing.rules, usual_font(workbook))?.into_bytes(),
         ),
     ];
     for (at, sheet) in sheets.into_iter().enumerate() {
