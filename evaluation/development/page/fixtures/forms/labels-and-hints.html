@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><title>Labels and descriptions</title></head><body><main>
+<p>What the page calls a field, and what it says about it.</p>
+<form id="labelling">
+  <label for="lab-1">First label for it</label>
+  <label for="lab-1">Second label for it</label>
+  <input id="lab-1" name="lab1">
+  <label>Wrapping <input id="lab-2" name="lab2"></label>
+  <span id="d1">Described</span><span id="d2">by two</span>
+  <input id="lab-3" name="lab3" aria-labelledby="d1 d2" aria-label="Ignored when labelledby wins">
+  <input id="lab-4" name="lab4" aria-label="Only aria-label">
+  <input id="lab-5" name="lab5">
+  <input id="lab-6" type="email">
+  <label for="a-div-2">Label for a div</label>
+  <input id="lab-7" name="lab7" aria-describedby="d1 d2 missing">
+  <input id="lab-8" name="lab8" list="suggest">
+  <input id="lab-9" name="lab9" list="missing-list">
+  <input id="lab-10" name="lab10" list="not-a-datalist">
+  <input id="lab-11" name="lab11" list="">
+  <input id="lab.needs\escape" name="labEscape">
+  <datalist id="suggest">
+    <optgroup label="g"><option value="  padded  " label="Padded"></option></optgroup>
+    <option value=""></option>
+    <option value="second">Second text</option>
+  </datalist>
+  <div id="not-a-datalist" hidden><option value="from-a-div">From a div</option></div>
+  <div id="a-div-2"></div>
+</form>
+</main></body></html>

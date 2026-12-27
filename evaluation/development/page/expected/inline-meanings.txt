@@ -1,0 +1,13 @@
+[h2] A heading with an italic title in it | italic=an italic title @ body > main > h2
+[p] Mr. Darcy said nothing — nothing at all — and walked to the Meryton Assembly, where quadrilles and n dances waited. | italic=nothing | italic=nothing at all | italic=Meryton Assembly | italic=quadrilles | italic=n @ body > main > p:nth-of-type(1)
+[p] He was very proud, and proud of it. | strong=very | strong=proud | strong=proud of it | italic=of it @ body > main > p:nth-of-type(2)
+[p] Run swift test before git push , never after. | code=swift test | code=git push @ body > main > p:nth-of-type(3)
+[p] The Pequod sailed on Christmas Day, and the whale was waiting. | lineBreak@10 | lineBreak@35 | lineBreak@49 @ body > main > p:nth-of-type(4)
+[p] 先生は漢字(かんじ)を読んだ。東とう京きょうへ行った。 | ruby=漢字^かんじ~(かんじ) | ruby=東^とう~とう | ruby=京^きょう~きょう @ body > main > p:nth-of-type(5)
+[p] A button inside the italic is removed. | italic=the italic @ body > main > p:nth-of-type(6)
+[li] A list item with bold words in it | strong=bold words @ body > main > ul > li:nth-of-type(1)
+[li] Only italic | italic=Only italic @ body > main > ul > li:nth-of-type(2)
+[blockquote] Call me Ishmael. Some years ago — never mind how long precisely. | italic=Ishmael | lineBreak@16 @ body > main > blockquote
+-- facts
+[reference] Meryton Assembly @ body > main > p:nth-of-type(1) > cite
+[term] quadrilles @ body > main > p:nth-of-type(1) > dfn

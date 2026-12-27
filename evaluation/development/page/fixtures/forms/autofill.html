@@ -1,0 +1,27 @@
+<!doctype html><html lang="en"><head><title>Autofill expectations</title></head><body><main>
+<p>What the page expects a browser to fill in.</p>
+<form id="autos">
+  <input id="ac-absent" name="acAbsent">
+  <input id="ac-on" name="acOn" autocomplete="on">
+  <input id="ac-off" name="acOff" autocomplete="OFF">
+  <input id="ac-known" name="acKnown" autocomplete="Shipping Street-Address">
+  <input id="ac-junk" name="acJunk" autocomplete="banana">
+  <input id="ac-empty" name="acEmpty" autocomplete="">
+  <select id="ac-sel" name="acSel" autocomplete="country"><option>A</option></select>
+  <textarea id="ac-ta" name="acTa" autocomplete="street-address"></textarea>
+  <input id="ac-section" name="acSection" autocomplete="section-blue shipping street-address">
+  <input id="ac-sectionup" name="acSectionUp" autocomplete="SECTION-Blue Billing cc-number">
+  <input id="ac-home" name="acHome" autocomplete="home tel">
+  <input id="ac-mobile" name="acMobile" autocomplete="mobile tel-extension">
+  <input id="ac-shiptel" name="acShipTel" autocomplete="shipping tel">
+  <input id="ac-shipemail" name="acShipEmail" autocomplete="shipping email">
+  <input id="ac-webauthn" name="acWebauthn" autocomplete="webauthn">
+  <input id="ac-userwebauthn" name="acUserWebauthn" autocomplete="username webauthn">
+  <input id="ac-offon" name="acOffOn" autocomplete="off on">
+  <input id="ac-pad" name="acPad" autocomplete="  shipping   street-address  ">
+  <input id="ac-shipname" name="acShipName" autocomplete="shipping name">
+  <input id="ac-homename" name="acHomeName" autocomplete="home name">
+  <input id="ac-onwebauthn" name="acOnWebauthn" autocomplete="on webauthn">
+  <input id="ac-two" name="acTwo" autocomplete="street-address name">
+</form>
+</main></body></html>

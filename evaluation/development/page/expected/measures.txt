@@ -1,0 +1,16 @@
+[p] Measures with and without a stated range, and with values that do not parse, read as the element states them. @ body > main > p:nth-of-type(1)
+[p] Disk use: 60% @ body > main > p:nth-of-type(2)
+[measure] 60% | value=0.6 range=0.0…1.0 @ body > main > p:nth-of-type(2) > meter
+[measure] 7 out of 10 | value=7.0 range=0.0…10.0 @ body > main > meter:nth-of-type(1)
+[measure] 30% | value=30.0 range=0.0…100.0 @ body > main > progress:nth-of-type(1)
+[measure]  | value=nil range=0.0…1.0 @ body > main > progress:nth-of-type(2)
+[measure] no number | value=nil range=2.0…0.0 @ body > main > meter:nth-of-type(2)
+[measure]  | value=12.0 range=10.0…32.0 @ body > main > meter:nth-of-type(3)
+[p] A price of thirty-nine ninety-nine, and an empty value. @ body > main > p:nth-of-type(3)
+-- facts
+[value] 60% | value=0.6 @ body > main > p:nth-of-type(2) > meter
+[value] 7 out of 10 | value=7 | range=0…10 @ body > main > meter:nth-of-type(1)
+[value] 30% | value=30 | range=…100 @ body > main > progress:nth-of-type(1)
+[value] no number | value=abc | range=2… @ body > main > meter:nth-of-type(2)
+[value] 12 | value=12 | range=1e1…0x20 @ body > main > meter:nth-of-type(3)
+[value] thirty-nine ninety-nine | value=39.99 @ body > main > p:nth-of-type(3) > data:nth-of-type(1)

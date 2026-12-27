@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>document.close end stream</title>
+  <style>body{font:13px/1.4 ui-monospace,monospace;margin:12px;background:#fbfaf4;color:#17191d}pre{white-space:pre-wrap}</style>
+  <script>
+    const closeEvents = [];
+    document.addEventListener('readystatechange', () => closeEvents.push('readystatechange:' + document.readyState));
+    document.addEventListener('DOMContentLoaded', () => closeEvents.push('DOMContentLoaded'));
+  </script>
+</head>
+<body>
+  <div id="close-before">before close</div>
+  <pre id="close-out">waiting for document.close()…</pre>
+  <script>
+    const closeObserverRecords = [];
+    const closeObserver = new MutationObserver(list => closeObserverRecords.push(...list.map(record => record.type + ':' + (record.target.id || record.target.nodeName))));
+    closeObserver.observe(document, { subtree:true, childList:true });
+    const closeBefore = { readyState:document.readyState, children:Array.from(document.body.children).map(node => node.id || node.nodeName) };
+    document.write('<div id="close-inserted">written before close</div>');
+    document.close();
+    const closeAfter = { readyState:document.readyState, children:Array.from(document.body.children).map(node => node.id || node.nodeName), hasInserted:!!document.getElementById('close-inserted'), hasTrailing:!!document.getElementById('close-trailing') };
+    setTimeout(() => {
+      document.getElementById('close-out').textContent = [
+        'readyState at close: ' + closeBefore.readyState,
+        'DOM before close: ' + closeBefore.children.join(' > '),
+        'DOM immediately after close: ' + closeAfter.children.join(' > '),
+        'written before close: ' + closeAfter.hasInserted,
+        'tail visible immediately: ' + closeAfter.hasTrailing,
+        'tail visible after parser resumes: ' + !!document.getElementById('close-trailing'),
+        'lifecycle events captured: ' + (closeEvents.join(' > ') || 'none before report'),
+        'native MutationObserver records: ' + closeObserverRecords.length
+      ].join('\n');
+    }, 0);
+  </script>
+  <div id="close-trailing">parser tail after close</div>
+</body>
+</html>

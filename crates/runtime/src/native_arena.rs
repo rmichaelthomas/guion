@@ -459,6 +459,10 @@ pub(crate) struct NativeListArena {
     /// list (and the items made before it), and the entry with it. The last number is how many
     /// arena entries the list and its items took.
     pub(crate) field_lists: Vec<(Shared<Vec<Value>>, i64, usize, usize)>,
+    /// The same for the lists of whole numbers, flags and floats read out of a record's field.
+    pub(crate) scalar_field_lists: Vec<ScalarFieldList>,
+    /// How many list items this entry made from lists in record fields (see `entry_work`).
+    pub(crate) field_items_made: usize,
     /// The native lists made from the interpreter's lists inside an `Option` or `Result`, by the
     /// value's handle and the list's type, so reading one out twice reads one list.
     adopted_lists: std::collections::HashMap<(i64, i64), i64>,
@@ -470,6 +474,26 @@ pub(crate) struct NativeListArena {
     /// Kept through `reset`, cleared when the entry goes back to its pool.
     borrowed: *const Value,
     borrowed_len: usize,
+}
+
+/// A native list of words made from a list a record's field holds: the interpreter's list (held, so
+/// its storage names it), the native one, whether its items are flags, and how many Int and Float64
+/// lists the arena held once it was made. A safepoint that keeps that many keeps the list.
+pub(crate) struct ScalarFieldList {
+    pub(crate) held: Value,
+    list: i64,
+    flags: bool,
+    int_lists: usize,
+    float_lists: usize,
+}
+
+/// Whether two lists of the interpreter's are one list, by their storage.
+pub(crate) fn same_list(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::List(left), Value::List(right)) => Shared::ptr_eq(left, right),
+        (Value::Float64List(left), Value::Float64List(right)) => Shared::ptr_eq(left, right),
+        _ => false,
+    }
 }
 
 /// `AdoptedList` by the address of the storage and the list's type.
@@ -497,6 +521,9 @@ pub(crate) const NATIVE_BORROWED_FIELD_BITS: u32 = 12;
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
 /// How many lists read out of record fields the arena remembers at once (`field_lists`).
 const MAX_FIELD_LISTS: usize = 64;
+/// A list of words this short is made again on each read of its field: that costs less than a look
+/// through the ones remembered.
+const MIN_SHARED_FIELD_WORDS: usize = 32;
 
 /// How long native code may sit on printed lines before the next print writes them out.
 const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
@@ -956,6 +983,8 @@ impl NativeListArena {
             spare_int_lists: Vec::new(),
             capture_cache: Vec::new(),
             field_lists: Vec::new(),
+            scalar_field_lists: Vec::new(),
+            field_items_made: 0,
             adopted_lists: std::collections::HashMap::new(),
             adopted_storage: AdoptedStorage::default(),
             borrowed: std::ptr::null(),
@@ -1037,6 +1066,8 @@ impl NativeListArena {
             spare_int_lists: _,
             capture_cache,
             field_lists,
+            scalar_field_lists,
+            field_items_made,
             adopted_lists,
             adopted_storage,
             // Kept: a batch sets them once for all of its calls, and its entry clears them when
@@ -1046,6 +1077,8 @@ impl NativeListArena {
         } = self;
         capture_cache.clear();
         field_lists.clear();
+        scalar_field_lists.clear();
+        *field_items_made = 0;
         adopted_lists.clear();
         adopted_storage.clear();
         float_lists.clear();
@@ -1632,6 +1665,9 @@ impl NativeListArena {
         self.capture_cache.clear();
         self.field_lists
             .retain(|(_, _, made_by, _)| *made_by <= mark.handle_lists);
+        self.scalar_field_lists.retain(|shared| {
+            shared.int_lists <= mark.int_lists && shared.float_lists <= mark.float_lists
+        });
         self.adopted_lists.clear();
         self.adopted_storage.clear();
         if !self.boxed_float_lists.is_empty() {
@@ -3433,6 +3469,50 @@ impl NativeListArena {
         self.store_native_list(list, item, false)
     }
 
+    /// `store_native_list_field` for a list a record goes on holding. A list of words is made once
+    /// for as long as the arena keeps it, as `shared_field_list` makes the others: a loop that
+    /// reads one item of `record.items` each time round would otherwise copy the whole list each
+    /// time.
+    fn shared_word_list(&mut self, list: &Value, item: &Type) -> Option<i64> {
+        let len = match list {
+            Value::List(items) => items.len(),
+            Value::Float64List(items) => items.len(),
+            _ => 0,
+        };
+        if len < MIN_SHARED_FIELD_WORDS || !matches!(item, Type::Int | Type::Bool | Type::Float64) {
+            return self.store_native_list(list, item, false);
+        }
+        let flags = *item == Type::Bool;
+        // Newest last, as in `field_lists`.
+        if let Some(at) = self
+            .scalar_field_lists
+            .iter()
+            .rposition(|shared| shared.flags == flags && same_list(&shared.held, list))
+        {
+            let handle = self.scalar_field_lists[at].list;
+            if at < self.scalar_field_lists.len() / 2 {
+                self.scalar_field_lists[at..].rotate_left(1);
+            }
+            return Some(handle);
+        }
+        let handle = self.store_native_list(list, item, false)?;
+        self.field_items_made = self.field_items_made.saturating_add(len);
+        // Forgetting a list only means making it again: the arena keeps the one made here.
+        if self.scalar_field_lists.len() >= MAX_FIELD_LISTS {
+            self.scalar_field_lists.remove(0);
+        }
+        if self.scalar_field_lists.try_reserve(1).is_ok() {
+            self.scalar_field_lists.push(ScalarFieldList {
+                held: list.clone(),
+                list: handle,
+                flags,
+                int_lists: self.int_lists.len(),
+                float_lists: self.float_lists.len(),
+            });
+        }
+        Some(handle)
+    }
+
     /// Stores a list of words as an Int list the arena owns. The caller has charged for it.
     pub(crate) fn store_owned_int_words(&mut self, words: Vec<i64>) -> Option<i64> {
         self.int_lists.try_reserve(1).ok()?;
@@ -4242,6 +4322,7 @@ impl NativeListArena {
                 None => self.shared_field_list_items(items, item)?,
             }
         };
+        self.field_items_made = self.field_items_made.saturating_add(items.len());
         // SAFETY: the handle names the descriptor just stored.
         unsafe {
             (*(handle as usize as *mut NativeHandleList)).owned = false;
@@ -7092,7 +7173,7 @@ impl NativeListArena {
                     {
                         return self.shared_field_list(items, item);
                     }
-                    return self.store_native_list_field(&field, item);
+                    return self.shared_word_list(&field, item);
                 }
                 field
             }

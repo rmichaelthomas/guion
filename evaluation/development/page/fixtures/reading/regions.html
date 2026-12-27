@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><title>Group</title></head>
+<body><main>
+<span id="label-a">Musical</span><span id="label-b">  outline </span>
+<section aria-labelledby="label-a missing label-b">
+  <p>A paragraph in a region named by two labels, one of which is missing.</p>
+  <section>
+    <h2>Exposition</h2>
+    <p>A paragraph in a region named by its first-child heading, nested in the outline.</p>
+    <section><p>An unnamed section's paragraph, still in Exposition.</p><div><h3>Not a child heading</h3></div></section>
+  </section>
+</section>
+<article aria-label="  An   article  "><p>A paragraph in an article named by its label.</p></article>
+<section><header><h3>Headed by a header</h3></header><p>A paragraph in a region named through its header.</p></section>
+<section><div><h2>A heading too deep to name the section</h2></div><p>A paragraph in an unnamed section.</p></section>
+<div role="region" aria-label="By role"><p>A paragraph in a region by role.</p></div>
+<div role="doc-chapter"><h2>Chapter one</h2><p>A paragraph in a chapter.</p></div>
+<aside aria-label="Aside"><p>An aside is chrome.</p></aside>
+<section aria-labelledby="empty"><span id="empty"> </span><p>A region whose label is empty takes its label attribute.</p></section>
+</main></body></html>

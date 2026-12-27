@@ -1,0 +1,13 @@
+[p] The reading room is open every day except Sunday. @ body > main > p:nth-of-type(1)
+[deleted] on Sundays | replacement=every day except Sunday @ body > main > p:nth-of-type(1) > del
+[p] Reader tickets are free of charge . @ body > main > p:nth-of-type(2)
+[deleted] cost four pounds | replacement=free of charge @ body > main > p:nth-of-type(2) > del
+[p] Tickets for members are limited, and the café . @ body > main > p:nth-of-type(3)
+[deleted] closes at four @ body > main > p:nth-of-type(3) > del
+[p] A deletion with a comment beside it after. @ body > main > p:nth-of-type(4)
+[deleted] before @ body > main > p:nth-of-type(4) > del
+[p] An empty insertion and nothing replaced it. @ body > main > p:nth-of-type(5)
+[deleted] was here | replacement= @ body > main > p:nth-of-type(5) > del
+[deleted] A whole paragraph struck, with a nested deletion inside it. @ body > main > del
+[deleted] a nested deletion @ body > main > del > p > del
+-- facts

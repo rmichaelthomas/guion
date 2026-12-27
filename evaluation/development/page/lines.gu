@@ -1,0 +1,282 @@
+# Writes what std:page reads of each fixture page as Koncord's ContentReaderTests writes its own reading,
+# one line a block or table cell, so the two can be compared line by line. The place after each `@` is
+# worked out here from the block's HtmlNode, which shows that the node is the right one.
+import "std:fs"
+import "std:page"
+import "std:text"
+import "std:url"
+
+fn css_escape(value: Text) -> Text:
+    var out = ""
+    let chars = text_chars(value)
+    for i, c in enumerate(chars):
+        let digit = c >= "0" and c <= "9"
+        if (i == 0 and digit) or (i == 1 and digit and chars[0] == "-"):
+            set out = out + "\\3" + c + " "
+        else if c >= "\u{80}" or c == "-" or c == "_" or digit or (c >= "A" and c <= "Z") or (c >= "a" and c <= "z"):
+            set out = out + c
+        else:
+            set out = out + "\\" + c
+    return out
+
+fn attribute(document: HtmlDocument, node: HtmlNode, name: Text) -> Text:
+    match html_attribute(document, node, name):
+        Some(value):
+            return value
+        None:
+            return ""
+
+fn is_shadow_root(document: HtmlDocument, node: HtmlNode) -> Bool:
+    return html_name(document, node) == "template" and attribute(document, node, "shadowrootmode") != ""
+
+# Where a node is, as Koncord's `locatorFor` writes it.
+fn place(document: HtmlDocument, node: HtmlNode) -> Text:
+    var parts: List[Text] = []
+    var at = node
+    while true:
+        let id = attribute(document, at, "id")
+        let name = html_name(document, at)
+        if len(parts) == 0 and id != "":
+            return "#" + css_escape(id)
+        if len(parts) == 0 and attribute(document, at, "name") != "" and name in ["a", "button", "details", "fieldset", "form", "iframe", "img", "input", "map", "meta", "object", "output", "select", "slot", "textarea"]:
+            return name + "[name=\"" + css_escape(attribute(document, at, "name")) + "\"]"
+        if name == "html":
+            return text_join(parts, " > ")
+        let parent = unwrap(html_parent(document, at))
+        var same = 0
+        var index = 0
+        for sibling in html_child_elements(document, parent):
+            if html_name(document, sibling) == name and not is_shadow_root(document, sibling):
+                set same = same + 1
+                if sibling.id == at.id:
+                    set index = same
+        var part = name
+        if same > 1:
+            set part = part + ":nth-of-type(" + int_to_text(index) + ")"
+        set parts = [part] + parts
+        if is_shadow_root(document, parent):
+            return place(document, unwrap(html_parent(document, parent))) + " >>> " + text_join(parts, " > ")
+        set at = parent
+    return ""
+
+fn old_kind(document: HtmlDocument, block: PageBlock) -> Text:
+    let names = {"paragraph": "p", "list_item": "li", "quote": "blockquote", "preformatted": "pre", "term": "dt", "description": "dd"}
+    if block.kind == "heading":
+        return "h" + int_to_text(block.level)
+    if block.kind == "caption":
+        return html_name(document, block.node)
+    match map_get(names, block.kind):
+        Some(name):
+            return name
+        None:
+            return block.kind
+
+fn decimal(value: Float64) -> Text:
+    let text = float_to_text(value)
+    if text_contains(text, "."):
+        return text
+    return text + ".0"
+
+fn number_of(seen: List[Int], id: Int) -> Int:
+    match list_index_of(seen, id):
+        Some(at):
+            return at + 1
+        None:
+            return len(seen) + 1
+
+fn stated(address: PageAddress) -> Text:
+    if address.address == "":
+        return address.written
+    return address.address
+
+fn links_and_marks(text: Text, links: List[PageLink], marks: List[PageMark]) -> List[Text]:
+    var fields: List[Text] = []
+    for link in links:
+        if text_slice(text, link.start, link.start + link.length) != link.text:
+            print("WRONG RANGE " + link.text + " in " + text)
+        set fields = list_push(fields, "link=" + link.text + "→" + stated(link.to))
+    for mark in marks:
+        let covered = text_slice(text, mark.start, mark.start + mark.length)
+        if mark.kind == "line_break":
+            set fields = list_push(fields, "lineBreak@" + int_to_text(mark.start))
+        else if mark.kind == "ruby":
+            var field = "ruby=" + covered + "^" + mark.reading
+            if mark.hidden_length > 0:
+                set field = field + "~" + text_slice(text, mark.hidden_start, mark.hidden_start + mark.hidden_length)
+            set fields = list_push(fields, field)
+        else if mark.kind == "emphasis":
+            set fields = list_push(fields, "italic=" + covered)
+        else:
+            set fields = list_push(fields, mark.kind + "=" + covered)
+    return fields
+
+# The page's address stands in for a picture with no source, and a source the page leaves open is read
+# against the address and not the base, as Koncord does; std:page's own answers are in `to`.
+fn image_fields(address: Text, image: PageImage, text: Text) -> List[Text]:
+    var fields: List[Text] = []
+    var shown = image.to.address
+    if image.chosen or text_trim(image.to.written) == "":
+        match url_resolve(address, image.to.written):
+            Ok(resolved):
+                set shown = resolved
+            Err(_):
+                set shown = image.to.written
+    if image.chosen:
+        set shown = shown + " (chosen)"
+    set fields = list_push(fields, "image=" + shown)
+    set fields = list_push(fields, "alt=" + text)
+    for link in image.links:
+        if text_slice(image.caption, link.start, link.start + link.length) != link.text:
+            print("WRONG RANGE " + link.text)
+        set fields = list_push(fields, "link=" + link.text + "→" + stated(link.to))
+    if image.width > 0:
+        set fields = list_push(fields, "size=" + int_to_text(image.width) + "×" + int_to_text(image.height))
+    # Koncord leaves out the types it cannot draw.
+    var sets: List[Int] = []
+    for source in image.sources:
+        if source.type != "" and not (source.type in ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/heic"]):
+            continue
+        let set_number = number_of(sets, source.set)
+        if set_number > len(sets):
+            set sets = list_push(sets, source.set)
+        var field = "source" + int_to_text(set_number - 1) + "=" + stated(source.to)
+        if source.width > 0:
+            set field = field + " " + int_to_text(source.width) + "w"
+        if source.density > 0.0:
+            set field = field + " " + decimal(source.density) + "x"
+        if source.media != "":
+            set field = field + " when " + source.media
+        set fields = list_push(fields, field)
+    if image.caption != "":
+        set fields = list_push(fields, "caption=" + image.caption)
+    return fields
+
+fn line_of(kind: Text, text: Text, fields: List[Text], at: Text) -> Text:
+    var line = "[" + kind + "] " + text
+    if len(fields) > 0:
+        set line = line + " | " + text_join(fields, " | ")
+    return line + " @ " + at
+
+fn page_lines(name: Text) -> List[Text]:
+    let address = "https://fixtures.koncord.invalid/pages/" + name + ".html"
+    let document = unwrap(html_parse(unwrap(read_bytes("fixtures/reading/" + name + ".html"))))
+    let page = unwrap(page_read(document, address))
+    var tables: List[Int] = []
+    var regions: List[Int] = []
+    var lines: List[Text] = []
+    for block in page.blocks:
+        var region: List[Text] = []
+        match block.region_node:
+            Some(node):
+                let number = number_of(regions, node.id)
+                if number > len(regions):
+                    set regions = list_push(regions, node.id)
+                set region = ["region" + int_to_text(number) + "=" + block.region + "/" + int_to_text(block.region_depth)]
+            None:
+                set region = []
+        var front: List[Text] = []
+        if block.furniture:
+            set front = ["furniture"]
+        match block.table:
+            Some(table):
+                let number = number_of(tables, block.node.id)
+                if number > len(tables):
+                    set tables = list_push(tables, block.node.id)
+                let all = table.header + table.rows
+                for cell in table.cells:
+                    if all[cell.row][cell.column] != cell.text:
+                        print("WRONG CELL " + cell.text)
+                    var fields = front
+                    if cell.scope != "":
+                        set fields = list_push(fields, "scope=" + cell.scope)
+                    set fields = fields + ["table" + int_to_text(number), "row=" + int_to_text(cell.row), "column=" + int_to_text(cell.column), "span=" + int_to_text(cell.span)] + region + links_and_marks(cell.text, cell.links, cell.marks)
+                    var kind = "td"
+                    if cell.heading:
+                        set kind = "th"
+                    set lines = list_push(lines, line_of(kind, cell.text, fields, place(document, cell.node)))
+                continue
+            None:
+                set front = front
+        var fields = front
+        match block.position:
+            Some(position):
+                set fields = list_push(fields, "ordinal=" + int_to_text(position))
+            None:
+                set fields = fields
+        match block.set_size:
+            Some(size):
+                set fields = list_push(fields, "of=" + int_to_text(size))
+            None:
+                set fields = fields
+        let kind = old_kind(document, block)
+        if kind == "caption":
+            let table = unwrap(html_parent(document, block.node)).id
+            let number = number_of(tables, table)
+            if number > len(tables):
+                set tables = list_push(tables, table)
+            set fields = list_push(fields, "table" + int_to_text(number))
+        set fields = fields + region
+        match block.measure:
+            Some(measure):
+                var value = "nil"
+                match measure.value:
+                    Some(number):
+                        set value = decimal(number)
+                    None:
+                        set value = "nil"
+                set fields = list_push(fields, "value=" + value + " range=" + decimal(measure.minimum) + "…" + decimal(measure.maximum))
+            None:
+                set fields = fields
+        match block.replacement:
+            Some(text):
+                set fields = list_push(fields, "replacement=" + text)
+            None:
+                set fields = fields
+        if block.state != "":
+            set fields = list_push(fields, "state=" + block.state)
+        match block.image:
+            Some(image):
+                set fields = fields + image_fields(address, image, block.text)
+            None:
+                set fields = fields + links_and_marks(block.text, block.links, block.marks)
+        set lines = list_push(lines, line_of(kind, block.text, fields, place(document, block.node)))
+    set lines = list_push(lines, "-- facts")
+    for fact in page.facts:
+        var fields: List[Text] = []
+        if fact.value != "":
+            set fields = list_push(fields, "value=" + fact.value)
+        if fact.minimum != "" or fact.maximum != "":
+            set fields = list_push(fields, "range=" + fact.minimum + "…" + fact.maximum)
+        if fact.furniture:
+            set fields = list_push(fields, "furniture")
+        set lines = list_push(lines, line_of(fact.kind, fact.text, fields, place(document, fact.node)))
+    return lines
+
+# With names, writes those pages' lines; with none, compares every page in expected/ with its file.
+fn main() -> Int:
+    if len(args()) > 0:
+        for name in args():
+            print("== " + name)
+            for line in page_lines(name):
+                print(line)
+        return 0
+    var pages = 0
+    var count = 0
+    var wrong = 0
+    for name in ["base", "block-boundaries", "chrome", "dedupe", "del-ins", "disclosure", "entities", "images", "inline-meanings", "lists", "measures", "pictures", "pixel", "positions", "quirks", "region-landmark", "region-no-landmark", "regions", "results", "svg-link", "tables", "unmarked-text", "widgets"]:
+        let want = text_split(text_trim(unwrap(read_text("expected/" + name + ".txt"))), "\n")
+        let got = page_lines(name)
+        set pages = pages + 1
+        for i in range(0, len(want)):
+            set count = count + 1
+            var line = "(nothing)"
+            if i < len(got):
+                set line = got[i]
+            if line != want[i]:
+                set wrong = wrong + 1
+                print("WRONG " + name + " line " + int_to_text(i + 1) + "\n  got  " + line + "\n  want " + want[i])
+        if len(got) != len(want):
+            set wrong = wrong + 1
+            print("WRONG " + name + ": " + int_to_text(len(got)) + " lines for " + int_to_text(len(want)))
+    print("pages: " + int_to_text(pages) + "; lines: " + int_to_text(count) + "; wrong: " + int_to_text(wrong))
+    return 0

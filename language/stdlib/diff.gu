@@ -1,0 +1,363 @@
+# What changed between two versions of something: items, words or blocks, in plain Guion. Capabilities
+# required: none. The same two inputs give the same answer every time.
+#
+#   let diff = diff_words("The old mill", "The old stone mill")
+#   for step in diff.steps:                      # same "The old ", added "stone ", same "mill"
+#       print(step.kind)
+#
+# diff_items compares two lists. Its steps are a shortest edit script: no other way of removing and adding
+# items is shorter (Myers's algorithm, in space that grows with the lists and not with their product). The
+# ends the two have in common are matched first. Where several scripts are as short, the choice is fixed:
+# between two matched stretches what was removed comes before what was added, and the search always goes
+# from the shorter list to the longer (of two as long, from the one whose first different item sorts
+# first), a tie going to the path that has gone further in the shorter. So comparing the new with the old
+# gives the same answer as comparing the old with the new, read the other way.
+#
+# diff_words compares two texts by the words, spaces and punctuation of Unicode's word segments
+# (std:unicode), each a piece of its own, and a piece never ends inside a character a reader sees as one.
+# Nothing is dropped or normalized: the pieces of the old text marked same and removed are the old text,
+# and those marked same and added are the new one. Starts and lengths are in characters, as text_slice
+# counts them.
+#
+# diff_blocks compares two lists of paragraphs. Between two blocks that match, those removed and those
+# added are paired in order as changed, each with the diff of its words; what is left over is removed or
+# added. A block is the same only if its text is.
+#
+# Two long and very different texts would take work that grows with the square of what differs. The search
+# stops after diff_work_limit() steps, about half a second. Everything between the ends in common is then
+# one removal and one addition, and `exact` is false: still a right account of how to get from one to the
+# other, but not the shortest.
+import "std:unicode"
+
+pub record DiffStep:
+    # same, removed or added.
+    kind: Text
+    # Where it is on both sides. What was removed has a length of 0 in the new one, at the place it was
+    # taken from; what was added has a length of 0 in the old one, at the place it went.
+    old_start: Int
+    old_length: Int
+    new_start: Int
+    new_length: Int
+
+pub record Diff:
+    steps: List[DiffStep]
+    # Whether the steps are the shortest there are; false when the work limit was reached.
+    exact: Bool
+
+pub record DiffBlock:
+    # same, changed, removed or added.
+    kind: Text
+    # Its position in each list; -1 where it is not in that one.
+    old_index: Int
+    new_index: Int
+    # For a changed block, the diff of its words; for any other, no steps.
+    words: Diff
+
+pub fn diff_work_limit() -> Int:
+    return 4000000
+
+# The place in `b` each place of `a` is matched with, or -1.
+record DiffMatches:
+    of: List[Int]
+    exact: Bool
+
+fn diff_filled(count: Int, value: Int) -> List[Int]:
+    var out = list_range(0, count)
+    for i in range(0, count):
+        set out[i] = value
+    return out
+
+# Myers's search from both ends of a box to where the two meet, a box at a time. A box is a stretch of each
+# list; `forward[k]` and `backward[k]` are the furthest places reached in `a` on diagonal k, which is a
+# place in `a` less a place in `b`.
+fn diff_search(a: List[Int], b: List[Int], work: Int) -> DiffMatches:
+    var matches = diff_filled(len(a), -1)
+    let origin = len(b) + 1
+    var forward = diff_filled(len(a) + len(b) + 3, 0)
+    var backward = forward
+    let far = len(a) + len(b) + 3
+    var boxes = [0, len(a), 0, len(b)]
+    var size = 4
+    var spent = 0
+    while size > 0:
+        set size = size - 4
+        var a_from = boxes[size]
+        var a_to = boxes[size + 1]
+        var b_from = boxes[size + 2]
+        var b_to = boxes[size + 3]
+        while a_from < a_to and b_from < b_to:
+            if a[a_from] != b[b_from]:
+                break
+            set matches[a_from] = b_from
+            set a_from = a_from + 1
+            set b_from = b_from + 1
+        while a_from < a_to and b_from < b_to:
+            if a[a_to - 1] != b[b_to - 1]:
+                break
+            set a_to = a_to - 1
+            set b_to = b_to - 1
+            set matches[a_to] = b_to
+        if a_from == a_to or b_from == b_to:
+            continue
+        let lowest = a_from - b_to
+        let highest = a_to - b_from
+        let start = a_from - b_from
+        let stop = a_to - b_to
+        let odd = (start - stop) % 2 != 0
+        var f_low = start
+        var f_high = start
+        var b_low = stop
+        var b_high = stop
+        set forward[origin + start] = a_from
+        set backward[origin + stop] = a_to
+        var a_split = -1
+        var b_split = -1
+        while a_split < 0:
+            if spent > work:
+                return DiffMatches(matches, false)
+            if f_low > lowest:
+                set f_low = f_low - 1
+                set forward[origin + f_low - 1] = -1
+            else:
+                set f_low = f_low + 1
+            if f_high < highest:
+                set f_high = f_high + 1
+                set forward[origin + f_high + 1] = -1
+            else:
+                set f_high = f_high - 1
+            var k = f_high
+            set spent = spent + (f_high - f_low) // 2 + 1
+            while k >= f_low:
+                var x = forward[origin + k + 1]
+                if forward[origin + k - 1] >= x:
+                    set x = forward[origin + k - 1] + 1
+                let before = x
+                while x < a_to and x - k < b_to:
+                    if a[x] != b[x - k]:
+                        break
+                    set x = x + 1
+                set spent = spent + x - before
+                set forward[origin + k] = x
+                if odd and k >= b_low and k <= b_high:
+                    if backward[origin + k] <= x:
+                        set a_split = x
+                        set b_split = x - k
+                        break
+                set k = k - 2
+            if a_split >= 0:
+                break
+            if b_low > lowest:
+                set b_low = b_low - 1
+                set backward[origin + b_low - 1] = far
+            else:
+                set b_low = b_low + 1
+            if b_high < highest:
+                set b_high = b_high + 1
+                set backward[origin + b_high + 1] = far
+            else:
+                set b_high = b_high - 1
+            set k = b_high
+            set spent = spent + (b_high - b_low) // 2 + 1
+            while k >= b_low:
+                var x = backward[origin + k - 1]
+                if x >= backward[origin + k + 1]:
+                    set x = backward[origin + k + 1] - 1
+                let before = x
+                while x > a_from and x - k > b_from:
+                    if a[x - 1] != b[x - k - 1]:
+                        break
+                    set x = x - 1
+                set spent = spent + before - x
+                set backward[origin + k] = x
+                if not odd and k >= f_low and k <= f_high:
+                    if x <= forward[origin + k]:
+                        set a_split = x
+                        set b_split = x - k
+                        break
+                set k = k - 2
+        for box in [a_split, a_to, b_split, b_to, a_from, a_split, b_from, b_split]:
+            if size < len(boxes):
+                set boxes[size] = box
+            else:
+                set boxes = list_push(boxes, box)
+            set size = size + 1
+    return DiffMatches(matches, true)
+
+fn diff_lists(old: List[Text], new: List[Text]) -> DiffMatches:
+    var matches = diff_filled(len(old), -1)
+    var first = 0
+    var old_end = len(old)
+    var new_end = len(new)
+    while first < old_end and first < new_end:
+        if old[first] != new[first]:
+            break
+        set matches[first] = first
+        set first = first + 1
+    while old_end > first and new_end > first:
+        if old[old_end - 1] != new[new_end - 1]:
+            break
+        set old_end = old_end - 1
+        set new_end = new_end - 1
+        set matches[old_end] = new_end
+    if first == old_end or first == new_end:
+        return DiffMatches(matches, true)
+    # A number for each different item. One found on one side only was removed or added whatever else is so,
+    # and the search is spared it.
+    var numbers: Map[Text, Int] = {}
+    var in_old: List[Int] = []
+    for i in range(first, old_end):
+        match map_get(numbers, old[i]):
+            Some(number):
+                set in_old = list_push(in_old, number)
+            None:
+                set in_old = list_push(in_old, len(numbers))
+                set numbers = map_set(numbers, old[i], len(numbers))
+    var on_both = diff_filled(len(numbers), 0)
+    var b: List[Int] = []
+    var b_at: List[Int] = []
+    for i in range(first, new_end):
+        match map_get(numbers, new[i]):
+            Some(number):
+                set on_both[number] = 1
+                set b = list_push(b, number)
+                set b_at = list_push(b_at, i)
+            None:
+                continue
+    var a: List[Int] = []
+    var a_at: List[Int] = []
+    for i in range(0, len(in_old)):
+        if on_both[in_old[i]] == 1:
+            set a = list_push(a, in_old[i])
+            set a_at = list_push(a_at, first + i)
+    var turned = len(a) > len(b)
+    if len(a) == len(b):
+        for i in range(0, len(a)):
+            if a[i] != b[i]:
+                set turned = old[a_at[i]] > new[b_at[i]]
+                break
+    if turned:
+        let found = diff_search(b, a, diff_work_limit())
+        if not found.exact:
+            return DiffMatches(matches, false)
+        for i in range(0, len(b)):
+            if found.of[i] >= 0:
+                set matches[a_at[found.of[i]]] = b_at[i]
+    else:
+        let found = diff_search(a, b, diff_work_limit())
+        if not found.exact:
+            return DiffMatches(matches, false)
+        for i in range(0, len(a)):
+            if found.of[i] >= 0:
+                set matches[a_at[i]] = b_at[found.of[i]]
+    return DiffMatches(matches, true)
+
+fn diff_steps(matches: List[Int], new_count: Int) -> List[DiffStep]:
+    var steps: List[DiffStep] = []
+    let old_count = len(matches)
+    var i = 0
+    var j = 0
+    while i < old_count or j < new_count:
+        let old_from = i
+        let new_from = j
+        while i < old_count:
+            if matches[i] != j:
+                break
+            set i = i + 1
+            set j = j + 1
+        if i > old_from:
+            set steps = list_push(steps, DiffStep("same", old_from, i - old_from, new_from, j - new_from))
+            continue
+        while i < old_count:
+            if matches[i] >= 0:
+                break
+            set i = i + 1
+        if i > old_from:
+            set steps = list_push(steps, DiffStep("removed", old_from, i - old_from, j, 0))
+        var next = new_count
+        if i < old_count:
+            set next = matches[i]
+        if next > j:
+            set steps = list_push(steps, DiffStep("added", i, 0, j, next - j))
+            set j = next
+    return steps
+
+pub fn diff_items(old: List[Text], new: List[Text]) -> Diff:
+    let found = diff_lists(old, new)
+    return Diff(diff_steps(found.of, len(new)), found.exact)
+
+# Where each piece of a text ends, in characters.
+fn diff_piece_ends(value: Text) -> List[Int]:
+    let words = unicode_word_breaks(value)
+    let whole = unicode_grapheme_breaks(value)
+    # A word segment that ends inside a character a reader sees as one ends where that character does.
+    var out: List[Int] = []
+    var at = 0
+    for word in words:
+        while at < len(whole):
+            if whole[at] >= word:
+                break
+            set at = at + 1
+        if at < len(whole):
+            if whole[at] == word and word > 0:
+                set out = list_push(out, word)
+    return out
+
+fn diff_pieces(value: Text, ends: List[Int]) -> List[Text]:
+    var out: List[Text] = []
+    var from = 0
+    for end in ends:
+        set out = list_push(out, text_slice(value, from, end))
+        set from = end
+    return out
+
+fn diff_end_of(ends: List[Int], at: Int) -> Int:
+    if at == 0:
+        return 0
+    return ends[at - 1]
+
+pub fn diff_words(old: Text, new: Text) -> Diff:
+    if old == new:
+        if old == "":
+            return Diff([], true)
+        return Diff([DiffStep("same", 0, len(old), 0, len(new))], true)
+    let old_ends = diff_piece_ends(old)
+    let new_ends = diff_piece_ends(new)
+    let found = diff_lists(diff_pieces(old, old_ends), diff_pieces(new, new_ends))
+    var steps = diff_steps(found.of, len(new_ends))
+    for i in range(0, len(steps)):
+        let step = steps[i]
+        let old_start = diff_end_of(old_ends, step.old_start)
+        let new_start = diff_end_of(new_ends, step.new_start)
+        set steps[i] = DiffStep(step.kind, old_start, diff_end_of(old_ends, step.old_start + step.old_length) - old_start, new_start, diff_end_of(new_ends, step.new_start + step.new_length) - new_start)
+    return Diff(steps, found.exact)
+
+pub fn diff_blocks(old: List[Text], new: List[Text]) -> List[DiffBlock]:
+    let none = Diff([], true)
+    var out: List[DiffBlock] = []
+    let matches = diff_lists(old, new).of
+    var i = 0
+    var j = 0
+    while i < len(old) or j < len(new):
+        var old_next = i
+        while old_next < len(old):
+            if matches[old_next] >= 0:
+                break
+            set old_next = old_next + 1
+        var new_next = len(new)
+        if old_next < len(old):
+            set new_next = matches[old_next]
+        while i < old_next and j < new_next:
+            set out = list_push(out, DiffBlock("changed", i, j, diff_words(old[i], new[j])))
+            set i = i + 1
+            set j = j + 1
+        while i < old_next:
+            set out = list_push(out, DiffBlock("removed", i, -1, none))
+            set i = i + 1
+        while j < new_next:
+            set out = list_push(out, DiffBlock("added", -1, j, none))
+            set j = j + 1
+        if i < len(old):
+            set out = list_push(out, DiffBlock("same", i, j, none))
+            set i = i + 1
+            set j = j + 1
+    return out

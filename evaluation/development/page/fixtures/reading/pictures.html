@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><title>Pictures placed by what they are</title><base href="https://example.org/art/"></head>
+<body><main>
+<h2>Pictures</h2>
+<p>A paragraph of prose long enough to make this main landmark the reading region of the page, which it needs to be.</p>
+<p>Another paragraph, so the weight of the region is well over two hundred characters of readable text in all.</p>
+<img src="small.png" alt="A 48 pixel icon" width="48" height="48">
+<img src="wide.jpg" alt="A wide picture with sources" width="1600" height="900" srcset="wide-320.jpg 320w, wide-800.jpg 800w, wide-1600.jpg 1600w" sizes="100vw">
+<img src="dense.jpg" alt="A picture by density" srcset="dense.jpg 1x, dense@2x.jpg 2x, bad.jpg 2q, odd,comma.jpg 3x">
+<picture>
+  <source media="(min-width: 800px)" srcset="large.webp">
+  <source type="image/jxl" srcset="future.jxl">
+  <source type="image/webp" srcset="pic-600.webp 600w, pic-1200.webp 1200w">
+  <img src="pic.jpg" alt="A picture element" width="600px" height="400">
+</picture>
+<figure><img src="fugue.png" alt=""><figcaption>The <i>Fugue</i> in its first printing</figcaption></figure>
+</main></body></html>

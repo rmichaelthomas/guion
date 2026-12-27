@@ -1,0 +1,13 @@
+[p] Images that describe themselves, images described by a caption, and images that are links out of the page. @ body > main > p
+[image] The lead manuscript | image=https://fixtures.koncord.invalid/pages/lead.jpg | alt=The lead manuscript @ body > main > img:nth-of-type(1)
+[image] A caption with a source link, describing the image. | image=https://fixtures.koncord.invalid/pages/figure.jpg | alt=A caption with a source link, describing the image. | link=a source link→https://fixtures.koncord.invalid/sources | caption=A caption with a source link, describing the image. @ body > main > figure:nth-of-type(1) > img
+[figcaption] A caption with no image in its figure. @ body > main > figure:nth-of-type(3) > figcaption
+[image] A thumbnail linking within the site | image=https://fixtures.koncord.invalid/pages/thumb.png | alt=A thumbnail linking within the site @ body > main > a:nth-of-type(2) > img
+[image] Back to the top | image=https://fixtures.koncord.invalid/pages/top.png | alt=Back to the top @ body > main > a:nth-of-type(3) > img
+[image] An image with a source set | image=https://fixtures.koncord.invalid/pages/fallback.jpg (chosen) | alt=An image with a source set | source0=https://fixtures.koncord.invalid/pages/small.jpg 1.0x | source0=https://fixtures.koncord.invalid/pages/large.jpg 2.0x @ body > main > img:nth-of-type(2)
+[image] A picture whose source is chosen | image=https://fixtures.koncord.invalid/pages/narrow.jpg (chosen) | alt=A picture whose source is chosen | source0=https://fixtures.koncord.invalid/pages/wide.jpg when (min-width: 10px) @ body > main > picture > img
+[image] An image with a name | image=https://fixtures.koncord.invalid/pages/named.png | alt=An image with a name @ img[name="named-image"]
+[image] An image whose id needs escaping | image=https://fixtures.koncord.invalid/pages/escaped.png | alt=An image whose id needs escaping @ #\31 st\ image\:a
+[image] An image with an empty source | image=https://fixtures.koncord.invalid/pages/images.html | alt=An image with an empty source @ body > main > img:nth-of-type(5)
+[image] An image with no source | image=https://fixtures.koncord.invalid/pages/images.html | alt=An image with no source @ body > main > img:nth-of-type(6)
+-- facts

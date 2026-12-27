@@ -1,0 +1,15 @@
+[p] Disclosures that say whether they are open, in both spellings, and a control that is not inside details. @ body > main > p:nth-of-type(1)
+[summary] Access notes | state=open @ body > main > details:nth-of-type(1) > summary
+[p] The lift is at the north entrance. @ body > main > details:nth-of-type(1) > p
+[summary] Shut notes | state=shut @ body > main > details:nth-of-type(2) > summary
+[p] Hidden until opened. @ body > main > details:nth-of-type(2) > p
+[summary] A summary with no details around it @ body > main > summary
+[disclosure] Menu, open | state=open @ button[name="menu-toggle"]
+[disclosure] Panel, shut | state=shut | link=Panel, shut→https://fixtures.koncord.invalid/pages/disclosure.html#panel @ a[name="panel-link"]
+[disclosure] A disclosure whose value is not exactly true | state=shut @ body > main > div:nth-of-type(1)
+[alert] Four seats remaining @ output[name="total"]
+[alert] The building closes early today. @ body > main > span
+[h4] A paragraph that is a heading @ body > main > p:nth-of-type(2)
+[h2] A heading role with a level out of range @ body > main > p:nth-of-type(3)
+[note] A note, by role. @ body > main > p:nth-of-type(4)
+-- facts

@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><title>  Form   owners  </title></head><body><main>
+<p>The form owner, and what a form's elements hold.</p>
+<input id="before" name="before" form="owners">
+<form id="owners" action="/act" method="POST">
+  <fieldset id="fs1"><legend>Legend one</legend><input id="in-fs" name="inFs"></fieldset>
+  <object id="obj" name="objName"></object>
+  <output id="out" name="outName"></output>
+  <button id="btn">Default button</button>
+  <input type="image" id="img-submit" name="imgSubmit" src="pixel.gif" alt="Go">
+  <input type="submit" id="in-submit" value="Send it">
+  <select id="sel-empty"></select>
+  <textarea id="ta">
+line one
+line two</textarea>
+</form>
+<input id="after" name="after" form="owners">
+<input id="orphan" name="orphan" form="no-such-id">
+<input id="points-at-div" name="pointsAtDiv" form="a-div">
+<div id="a-div"><p>Not a form.</p></div>
+<form id="imageonly" action="/go"><input id="io-text" name="ioText">
+  <input type="image" id="io-img" name="ioImg" src="pixel.gif" alt="Search"></form>
+<form id="nosubmit"><input id="ns" name="ns"></form>
+<form id="buttonjunk"><button id="bj" type="Banana">B3</button><input id="bjin" name="bjin"></form>
+<form id="buttonreset"><button id="br" type="reset">Reset</button><input id="brin" name="brin"></form>
+<form id="valuedbutton"><button id="vb" value="From the value"></button><input id="vbin" name="vbin"></form>
+</main></body></html>

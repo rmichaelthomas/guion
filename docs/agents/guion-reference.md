@@ -1069,6 +1069,10 @@ std:decimal — pub fn decimal_atan(x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_atan2(y: Decimal, x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_asin(x: Decimal) -> Result[Decimal, StdError]
 std:decimal — pub fn decimal_acos(x: Decimal) -> Result[Decimal, StdError]
+std:diff — pub fn diff_work_limit() -> Int
+std:diff — pub fn diff_items(old: List[Text], new: List[Text]) -> Diff
+std:diff — pub fn diff_words(old: Text, new: Text) -> Diff
+std:diff — pub fn diff_blocks(old: List[Text], new: List[Text]) -> List[DiffBlock]
 std:document — pub fn document_limits_default() -> DocumentLimits
 std:document — pub fn document_read_limited(data: Bytes, format: Text, changes: Bool, limits: DocumentLimits) -> Result[Document, StdError]
 std:document — pub fn document_read(data: Bytes, format: Text = "", changes: Bool = false) -> Result[Document, StdError]
@@ -1469,6 +1473,11 @@ std:net — pub fn tls_connect(host: Text, port: Int, timeout_ms: Int, extra_ca_
 std:net — pub fn tls_accept(listener: TcpListener, timeout_ms: Int, certificate_chain_pem: Text, private_key_pem: Text) -> Result[TcpConn, StdError]
 std:net — pub fn tls_connect_with_identity(host: Text, port: Int, timeout_ms: Int, extra_ca_pem: Text, certificate_chain_pem: Text, private_key_pem: Text) -> Result[TcpConn, StdError]
 std:net — pub fn tls_accept_verified(listener: TcpListener, timeout_ms: Int, certificate_chain_pem: Text, private_key_pem: Text, client_ca_pem: Text) -> Result[TcpConn, StdError]
+std:page — pub fn page_limits_default() -> PageLimits
+std:page — pub fn page_read(document: HtmlDocument, address: Text) -> Result[Page, StdError]
+std:page — pub fn page_read_bytes(source: Bytes, address: Text) -> Result[Page, StdError]
+std:page — pub fn page_read_bytes_limits(source: Bytes, address: Text, limits: PageLimits) -> Result[Page, StdError]
+std:page — pub fn page_read_limits(document: HtmlDocument, address: Text, limits: PageLimits) -> Result[Page, StdError]
 std:parquet — pub fn parquet_keys_none() -> ParquetKeys
 std:parquet — pub fn parquet_keys(footer_key: Bytes) -> ParquetKeys
 std:parquet — pub fn parquet_keys_with_column(keys: ParquetKeys, name: Text, key: Bytes) -> ParquetKeys
@@ -1776,6 +1785,7 @@ std:url — pub fn url_parse(input: Text) -> Result[Url, StdError]
 std:url — pub fn url_to_text(url: Url) -> Text
 std:url — pub fn url_query_parse(query: Text) -> Result[List[QueryPair], StdError]
 std:url — pub fn url_query_build(pairs: List[QueryPair]) -> Text
+std:url — pub fn url_resolve(base: Text, reference: Text) -> Result[Text, StdError]
 std:vcard — pub fn vcard_limits_default() -> VCardLimits
 std:vcard — pub fn vcard_parse(source: Bytes, limits: VCardLimits) -> Result[VCards, StdError]
 std:vcard — pub fn vcard_new(name: Text) -> VCard
@@ -2341,6 +2351,8 @@ E_PACKAGE_REGISTRY
 E_PACKAGE_SCOPE_RESERVED
 E_PACKAGE_SIGNATURE
 E_PACKAGE_VERIFY_FAILED
+E_PAGE_ADDRESS
+E_PAGE_DOCUMENT
 E_PARALLEL_RESOURCE
 E_PARQUET_
 E_PARQUET_ARGUMENT
@@ -2538,7 +2550,9 @@ E_UNICODE_MODE
 E_UNICODE_NAME
 E_UNICODE_PROPERTY
 E_UNICODE_SEGMENT_KIND
+E_URL_BASE
 E_URL_INVALID
+E_URL_REFERENCE
 E_UTF8_INVALID
 E_UV_NOT_FOUND
 E_UV_UNAVAILABLE
@@ -2950,4 +2964,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:c7cbaf9669803b51e24cc3fc3ba0ea654114ad2fc6b6ba26421a73c2180fa85a. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:9563545f102e75693f4e69af5a83c53efcadb36a3d9772e55379916fdef80278. Validated by `cargo xtask agent-reference --check`. -->

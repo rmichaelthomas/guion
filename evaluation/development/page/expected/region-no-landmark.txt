@@ -1,0 +1,11 @@
+[p] A short sidebar note. @ body > div > div:nth-of-type(1) > p
+[h2] Ingredients @ body > div > div:nth-of-type(2) > div:nth-of-type(1) > h2
+[li] Two cups of flour, sifted @ body > div > div:nth-of-type(2) > div:nth-of-type(1) > ul > li:nth-of-type(1)
+[li] One cup of water, warm @ body > div > div:nth-of-type(2) > div:nth-of-type(1) > ul > li:nth-of-type(2)
+[li] A pinch of salt @ body > div > div:nth-of-type(2) > div:nth-of-type(1) > ul > li:nth-of-type(3)
+[h2] Method @ body > div > div:nth-of-type(2) > div:nth-of-type(2) > h2
+[p] Mix the flour and the salt in a large bowl, then add the water a little at a time, stirring until a soft dough forms. @ body > div > div:nth-of-type(2) > div:nth-of-type(2) > p:nth-of-type(1)
+[p] Knead the dough on a floured board for ten minutes, until it is smooth and springs back when pressed with a finger. @ body > div > div:nth-of-type(2) > div:nth-of-type(2) > p:nth-of-type(2)
+[p] Leave it to rest under a damp cloth for an hour, then shape it and bake it in a hot oven until it sounds hollow. @ body > div > div:nth-of-type(2) > div:nth-of-type(2) > p:nth-of-type(3)
+[p] Related recipes that the site links to, which are a link mostly. | link=a link→https://fixtures.koncord.invalid/more @ body > div > div:nth-of-type(3) > p
+-- facts

@@ -1,0 +1,43 @@
+# Pages cut up and joined at random, from the fixtures: whatever comes of it, a reading or a typed error,
+# never a trap, and the same page twice gives the same reading.
+import "checks.gu"
+import "std:fs"
+import "std:page"
+import "std:random"
+import "std:text"
+
+fn main() -> Int:
+    var sources: List[Bytes] = []
+    for name in ["reading/widgets", "reading/tables", "reading/images", "reading/pictures", "reading/regions", "reading/unmarked-text", "reading/inline-meanings", "reading/del-ins", "forms/owners", "forms/choices", "forms/labels-and-hints", "forms/disabled-and-types", "declarations/graph-and-duplicates", "declarations/microdata", "declarations/recipe"]:
+        set sources = list_push(sources, unwrap(read_bytes("fixtures/" + name + ".html")))
+    let odd = ["<table>", "</p>", "<select>", "<template shadowrootmode=open><slot>", "</template>", "<frameset>", "<svg><a href=x>", "<li value=1e999>", "<img srcset=', ,a 1w 2x,'>", "\u{0}", "&#xD800;", "<base href='http://['>", "<fieldset disabled><legend>", "<a href=/x>", "<ins>", "<del>", "<ruby>x<rt>", "<body hidden>", "<td colspan=999999999999>", "<main>", "<form><input form=x>", "<meta property=og: content=x>", "<div itemscope itemtype=/><b itemprop=x>"]
+    var rng = random_new(20261226)
+    var read = 0
+    var refused = 0
+    var differ = 0
+    for round in range(0, 1500):
+        var parts: List[Bytes] = []
+        for piece in range(0, 4):
+            let which = random_next_range(rng, 0, len(sources))
+            set rng = which.rng
+            let source = sources[which.value]
+            let from = random_next_range(rng, 0, len(source))
+            set rng = from.rng
+            let length = random_next_range(rng, 0, 1200)
+            set rng = length.rng
+            var to = from.value + length.value
+            if to > len(source):
+                set to = len(source)
+            let extra = random_next_range(rng, 0, len(odd))
+            set rng = extra.rng
+            set parts = parts + [source[from.value:to], bytes_from_text(odd[extra.value])]
+        let page = bytes_join(parts)
+        match page_read_bytes(page, "https://a.example/d/p?q#f"):
+            Ok(one):
+                set read = read + 1
+                if unwrap(page_read_bytes(page, "https://a.example/d/p?q#f")) != one:
+                    set differ = differ + 1
+            Err(problem):
+                set refused = refused + 1
+    print("read: " + int_to_text(read) + "; refused: " + int_to_text(refused) + "; differ: " + int_to_text(differ))
+    return 0

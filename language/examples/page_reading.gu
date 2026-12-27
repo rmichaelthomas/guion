@@ -1,0 +1,57 @@
+import "std:page"
+import "std:text"
+
+# Reads a small page from its bytes, with no network: what it declares, its text in order with the footer
+# marked as furniture, and its form, with what each field asks for and what the page says that does not
+# agree with itself.
+
+fn source() -> Text:
+    return text_join([
+        "<!doctype html>",
+        "<html lang=\"en\"><head><title>The old mill</title>",
+        "<script type=\"application/ld+json\">{\"@type\": \"Museum\", \"name\": \"The old mill\", \"openingHours\": \"Mo-Fr 09:00-17:00\"}</script>",
+        "</head><body>",
+        "<main>",
+        "<h1>The old mill</h1>",
+        "<p>Built in 1794 and <a href=\"history.html\">still turning</a>.</p>",
+        "<table><tr><th>Ticket</th><th>Price</th></tr><tr><td>Adult</td><td>8</td></tr></table>",
+        "<form action=\"https://news.example/join\" method=\"post\">",
+        "<label>Your address for letters <input name=\"e\" autocomplete=\"email\" required></label>",
+        "<label><input type=\"checkbox\" name=\"offers\" checked> Send me offers</label>",
+        "<button>Join</button>",
+        "</form>",
+        "</main>",
+        "<footer><p>Mill Lane, open all year.</p></footer></body></html>",
+    ], "\n")
+
+fn show(page: Page) -> Unit:
+    print(page.title + " (" + page.language + ")")
+    for thing in page.declared:
+        print("declares " + thing.kind + ": " + thing.properties[0].name + " is " + thing.properties[0].values[0])
+    for block in page.blocks:
+        var line = block.kind + ": " + block.text
+        if block.furniture:
+            set line = "(furniture) " + line
+        for link in block.links:
+            set line = line + " [" + link.text + " -> " + link.to.address + "]"
+        match block.table:
+            Some(table):
+                for row in table.header + table.rows:
+                    set line = line + " | " + text_join(row, ", ")
+            None:
+                set line = line
+        print(line)
+    for form in page.forms:
+        print("a form sends by " + form.method + " to " + form.to.address)
+        for field in form.fields:
+            print("  " + field.label + ": " + field.type + ", asks for " + field.asks_for.fact)
+        for note in form.notes:
+            print("  note " + note.code + ": " + note.said + " / " + note.also_said)
+
+fn main() -> Int:
+    match page_read_bytes(bytes_from_text(source()), "https://mill.example/visit/"):
+        Ok(page):
+            show(page)
+        Err(problem):
+            print(problem.code + " " + problem.message)
+    return 0

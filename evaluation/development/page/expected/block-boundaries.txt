@@ -1,0 +1,7 @@
+[h2] Cooking Recipes and guides @ body > main > h2
+[p] An address on two lines: 221B Baker Street London, and the rest of the paragraph after it. | lineBreak@24 | lineBreak@42 @ body > main > p:nth-of-type(1)
+[li] Middle East US opts not to back a ceasefire @ body > main > li:nth-of-type(1)
+[p] Inline bold, italic and span elements add no space, so emphasis, stays attached. | strong=bold | italic=italic | italic=emphasis @ body > main > p:nth-of-type(2)
+[td] C o d a | table1 | row=0 | column=0 | span=1 | lineBreak@1 | lineBreak@3 | lineBreak@5 @ body > main > table > tbody > tr > td:nth-of-type(1)
+[td] A cell with a block inside it | table1 | row=0 | column=1 | span=1 @ body > main > table > tbody > tr > td:nth-of-type(2)
+-- facts

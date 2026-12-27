@@ -501,3 +501,37 @@ fn more_field_lists_than_the_arena_remembers_are_read_right() {
     let output = check("many-field-lists", &source, "walk", false);
     assert!(output.contains("c71"), "{output}");
 }
+
+const WORDS: &str = "record Words:\n    counts: List[Int]\n    flags: List[Bool]\n    parts: List[Float64]\n\nfn words(size: Int, first: Int) -> Words:\n    var counts: List[Int] = []\n    var flags: List[Bool] = []\n    var parts: List[Float64] = []\n    for i in range(0, size):\n        set counts = list_push(counts, first + i)\n        set flags = list_push(flags, i % 3 == 0)\n        set parts = list_push(parts, int_to_float(i) / 2.0)\n    return Words(counts, flags, parts)\n\n";
+
+/// A list of numbers or flags in a record's field is made for machine code once, however often a
+/// loop reads it: at 20,000 items read 20,000 times three over, a copy on every read would move
+/// 9 GB for each run, and `check` makes about a hundred of them.
+#[cfg(feature = "jit")]
+#[test]
+fn a_big_list_of_words_in_a_record_field_is_made_once_for_a_loop() {
+    let source = format!(
+        "{WORDS}fn walk(held: Words, rounds: Int) -> Float64:\n    var total = 0.0\n    var at = 0\n    while at < rounds:\n        if held.flags[at]:\n            set total = total + int_to_float(held.counts[at])\n        set total = total + held.parts[at]\n        set at = at + 1\n    return total\n\nfn main() -> Unit:\n    let held = words(20000, 5)\n    print(walk(held, 20000))\n"
+    );
+    let started = std::time::Instant::now();
+    let output = check("word-field-list", &source, "walk", false);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(output.contains("166691668"), "{output}");
+}
+
+/// The list read out of a field is not the field's to change: a name for it that is updated has
+/// a list of its own, two fields never answer for each other, and a list made while texts pile
+/// up around it is still right once those are retired.
+#[cfg(feature = "jit")]
+#[test]
+fn a_list_of_words_from_a_field_is_copied_before_it_changes() {
+    let source = format!(
+        "{WORDS}fn walk(one: Words, two: Words, rounds: Int) -> Int:\n    var total = 0\n    var at = 0\n    while at < rounds:\n        var mine = one.counts\n        set mine[at % len(mine)] = -1\n        let said = \"n\" + int_to_text(at)\n        set total = total + mine[at % len(mine)] + one.counts[at % len(one.counts)] * (at % 7 + 1) + two.counts[at % len(two.counts)] + len(said)\n        if two.flags[at % len(two.flags)]:\n            set total = total + 1\n        set at = at + 1\n    return total\n\nfn main() -> Unit:\n    let one = words(60, 0)\n    let two = words(99, 69000)\n    print(walk(one, two, 3000))\n    print(one.counts[59])\n"
+    );
+    let output = check("word-field-lists", &source, "walk", false);
+    assert!(output.ends_with("59\n"), "{output}");
+}

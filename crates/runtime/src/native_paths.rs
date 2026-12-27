@@ -693,8 +693,10 @@ impl NativeListArena {
         same_value(self.values.get(place)?, value).then_some(place)
     }
 
-    /// Lets go of the native list made from a list of records.
+    /// Lets go of the native list made from a list a record's field holds.
     fn forget_lists_of(&mut self, value: &Value) {
+        self.scalar_field_lists
+            .retain(|shared| !crate::native_arena::same_list(&shared.held, value));
         if let Value::List(items) = value {
             if let Some(at) = self
                 .field_lists

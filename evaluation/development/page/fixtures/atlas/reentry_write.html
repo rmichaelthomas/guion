@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>document.write active stream</title>
+  <style>body{font:13px/1.4 ui-monospace,monospace;margin:12px;background:#fbfaf4;color:#17191d}pre{white-space:pre-wrap}</style>
+  <script>
+    const writeEvents = [];
+    const writeMutations = [];
+    document.addEventListener('readystatechange', () => writeEvents.push('readystatechange:' + document.readyState));
+    document.addEventListener('DOMContentLoaded', () => writeEvents.push('DOMContentLoaded'));
+    const writeObserver = new MutationObserver(list => writeMutations.push(...list.map(record => record.type + ':' + (record.target.id || record.target.nodeName))));
+    writeObserver.observe(document, { subtree:true, childList:true });
+  </script>
+</head>
+<body>
+  <div id="write-before">before</div>
+  <script>
+    const writeBefore = { readyState:document.readyState, children:Array.from(document.body.children).map(node => node.id || node.nodeName) };
+    document.write('<div id="write-inserted">inserted by active parser</div>');
+    const writeAfter = { readyState:document.readyState, children:Array.from(document.body.children).map(node => node.id || node.nodeName), hasInserted:!!document.getElementById('write-inserted') };
+  </script>
+  <div id="write-after">after source position</div>
+  <pre id="write-out">waiting for native lifecycle…</pre>
+  <script>
+    setTimeout(() => {
+      document.getElementById('write-out').textContent = [
+        'readyState at write: ' + writeBefore.readyState,
+        'DOM during write: ' + writeAfter.children.join(' > '),
+        'final DOM: ' + Array.from(document.body.children).map(node => node.id || node.nodeName).join(' > '),
+        'inserted before parser tail: ' + writeAfter.hasInserted,
+        'lifecycle events captured: ' + (writeEvents.join(' > ') || 'none before report'),
+        'native MutationObserver records: ' + writeMutations.length
+      ].join('\n');
+    }, 0);
+  </script>
+</body>
+</html>

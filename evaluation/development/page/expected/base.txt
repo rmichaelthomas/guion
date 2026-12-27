@@ -1,0 +1,4 @@
+[p] A paragraph with a relative link, a root link, a fragment, a broken link, and a link to here, which is plenty of prose. | link=relative link→https://base.example/dir/relative | link=root link→https://base.example/root | link=fragment→https://base.example/dir/#frag | link=broken link→http://[bad | link=link to here→https://base.example/dir/ @ body > main > p
+[image] An image with a relative source | image=https://base.example/dir/relative.png | alt=An image with a relative source @ body > main > img
+[li] This page, by a full address and some words | link=This page, by a full address→https://fixtures.koncord.invalid/pages/base.html#here @ body > main > ul > li
+-- facts

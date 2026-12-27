@@ -1,0 +1,11 @@
+[p] The same standfirst appears twice on this page, and is kept once. @ body > main > p:nth-of-type(1)
+[td] 10–16 | table1 | row=0 | column=0 | span=1 @ body > main > table > tbody > tr:nth-of-type(1) > td:nth-of-type(1)
+[td] 10–16 | table1 | row=0 | column=1 | span=1 @ body > main > table > tbody > tr:nth-of-type(1) > td:nth-of-type(2)
+[td] 10–16 | table1 | row=1 | column=0 | span=1 @ body > main > table > tbody > tr:nth-of-type(2) > td:nth-of-type(1)
+[td] Closed | table1 | row=1 | column=1 | span=1 @ body > main > table > tbody > tr:nth-of-type(2) > td:nth-of-type(2)
+[li] Repeated entry @ body > main > ul > li:nth-of-type(1)
+[li] Repeated entry @ body > main > ul > li:nth-of-type(2)
+[p] Café @ body > main > p:nth-of-type(3)
+[p] Café @ body > main > p:nth-of-type(4)
+[p] Furniture repeated. | furniture @ body > footer > p:nth-of-type(1)
+-- facts

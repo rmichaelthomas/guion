@@ -1,0 +1,9 @@
+[h2] Pictures @ body > main > h2
+[p] A paragraph of prose long enough to make this main landmark the reading region of the page, which it needs to be. @ body > main > p:nth-of-type(1)
+[p] Another paragraph, so the weight of the region is well over two hundred characters of readable text in all. @ body > main > p:nth-of-type(2)
+[image] A 48 pixel icon | image=https://example.org/art/small.png | alt=A 48 pixel icon | size=48×48 @ body > main > img:nth-of-type(1)
+[image] A wide picture with sources | image=https://fixtures.koncord.invalid/pages/wide.jpg (chosen) | alt=A wide picture with sources | size=1600×900 | source0=https://example.org/art/wide-320.jpg 320w | source0=https://example.org/art/wide-800.jpg 800w | source0=https://example.org/art/wide-1600.jpg 1600w @ body > main > img:nth-of-type(2)
+[image] A picture by density | image=https://fixtures.koncord.invalid/pages/dense.jpg (chosen) | alt=A picture by density | source0=https://example.org/art/dense.jpg 1.0x | source0=https://example.org/art/dense@2x.jpg 2.0x | source0=https://example.org/art/odd,comma.jpg 3.0x @ body > main > img:nth-of-type(3)
+[image] A picture element | image=https://fixtures.koncord.invalid/pages/pic.jpg (chosen) | alt=A picture element | size=600×400 | source0=https://example.org/art/large.webp when (min-width: 800px) | source1=https://example.org/art/pic-600.webp 600w | source1=https://example.org/art/pic-1200.webp 1200w @ body > main > picture > img
+[image] The Fugue in its first printing | image=https://example.org/art/fugue.png | alt=The Fugue in its first printing | caption=The Fugue in its first printing @ body > main > figure > img
+-- facts

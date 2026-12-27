@@ -1,0 +1,42 @@
+# Pages made to be hard to read. Each ends in a reading or a typed error, inside the default limits.
+import "checks.gu"
+import "std:page"
+import "std:text"
+
+fn outcome(html: Text) -> Text:
+    match page_read_bytes(bytes_from_text(html), "https://a.example/p"):
+        Ok(page):
+            return "read; blocks " + int_to_text(len(page.blocks)) + "; things " + int_to_text(len(page.declared)) + "; forms " + int_to_text(len(page.forms)) + "; cut by " + text_join(page.cut_by, ",")
+        Err(problem):
+            return problem.code
+
+fn main() -> Int:
+    var c = Checks(0, 0)
+    set c = say(c, "100,000 nested elements", outcome(text_repeat("<div>", 100000) + "x"), "E_HTML_LIMIT")
+    let deep = "<body><p>Before</p>" + text_repeat("<section aria-label=s><b>", 240) + "words"
+    set c = yes(c, "nested to the limit", text_starts_with(outcome(deep), "read"))
+    # A JSON-LD block of 5 MB: over max_json, and the same under a limit that lets it in.
+    var parts: List[Text] = []
+    for i in range(0, 50000):
+        set parts = list_push(parts, "{\"@type\":\"ListItem\",\"name\":\"" + text_repeat("n", 70) + "\"}")
+    let large = "<body><p>Words</p><script type='application/ld+json'>{\"@type\":\"ItemList\",\"itemListElement\":[" + text_join(parts, ",") + "]}</script>"
+    set c = say(c, "JSON-LD of 5 MB", outcome(large), "read; blocks 1; things 0; forms 0; cut by max_json")
+    set c = say(c, "JSON-LD nested 100,000 deep", outcome("<body><script type='application/ld+json'>" + text_repeat("[", 100000) + text_repeat("]", 100000) + "</script>"), "read; blocks 0; things 0; forms 0; cut by ")
+    set c = yes(c, "things nested 20,000 deep", text_starts_with(outcome("<body><script type='application/ld+json'>" + text_repeat("{\"@type\":\"A\",\"n\":1,\"a\":", 20000) + "1" + text_repeat("}", 20000) + "</script>"), "read"))
+    var fields: List[Text] = []
+    for i in range(0, 10000):
+        set fields = list_push(fields, "<label for=f" + int_to_text(i) + ">Field</label><input id=f" + int_to_text(i) + " name=n list=l aria-describedby=l>")
+    set c = say(c, "a form of 10,000 fields", outcome("<body><form>" + text_join(fields, "") + "</form><datalist id=l><option>one<option>two</datalist>"), "read; blocks 0; things 0; forms 1; cut by max_fields")
+    match page_read_bytes(bytes_from_ints([60, 112, 62, 195, 40, 255, 254, 237, 160, 128, 60, 47, 112, 62, 60, 97, 32, 104, 114, 101, 102, 61, 195]), "https://a.example/"):
+        Ok(page):
+            set c = say(c, "broken UTF-8", int_to_text(len(page.blocks)), "1")
+        Err(problem):
+            set c = say(c, "broken UTF-8", problem.code, "a reading")
+    # What would be slow if a page were read naively.
+    set c = yes(c, "everything labelled by everything", text_starts_with(outcome("<body><main id=m>" + text_repeat("<section aria-labelledby=m><p>Some words here</p></section>", 3000) + "</main>"), "read"))
+    set c = yes(c, "pictures in one figure", text_starts_with(outcome("<body><figure>" + text_repeat("<img src=a>", 3000) + "<figcaption>" + text_repeat("words ", 5000) + "</figcaption></figure>"), "read"))
+    set c = yes(c, "a list of nested lists", text_starts_with(outcome("<body><main>" + text_repeat("<ul><li>x", 240)), "read"))
+    set c = yes(c, "one wide table", text_starts_with(outcome("<body><table>" + text_repeat("<tr>" + text_repeat("<td>x</td>", 60) + "</tr>", 100) + "</table>"), "read; blocks 1; things 0; forms 0; cut by max_blocks"))
+    set c = yes(c, "deleted words inside deleted words", text_starts_with(outcome("<body><p>" + text_repeat("<del>word ", 400)), "read"))
+    print("checks: " + int_to_text(c.count) + "; wrong: " + int_to_text(c.wrong))
+    return 0

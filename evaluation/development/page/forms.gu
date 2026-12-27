@@ -1,0 +1,267 @@
+# Koncord's FormReaderTests, FieldPurposeTests and FormDisagreementTests, over the same pages and values.
+import "checks.gu"
+import "std:fs"
+import "std:page"
+import "std:text"
+
+fn id_of(document: HtmlDocument, node: HtmlNode) -> Text:
+    match html_attribute(document, node, "id"):
+        Some(id):
+            return id
+        None:
+            return ""
+
+record Sheet:
+    document: HtmlDocument
+    page: Page
+
+fn sheet(name: Text) -> Sheet:
+    let document = unwrap(html_parse(unwrap(read_bytes("fixtures/forms/" + name + ".html"))))
+    return Sheet(document, unwrap(page_read(document, "https://page.example/a/b.html")))
+
+fn written(html: Text) -> Sheet:
+    let document = unwrap(html_parse(bytes_from_text(html)))
+    return Sheet(document, unwrap(page_read(document, "https://page.example/a/b.html")))
+
+fn has_form(s: Sheet, id: Text) -> Bool:
+    for form in s.page.forms:
+        if id_of(s.document, form.node) == id:
+            return true
+    return false
+
+fn form(s: Sheet, id: Text) -> PageForm:
+    for form in s.page.forms:
+        if id_of(s.document, form.node) == id:
+            return form
+    print("WRONG no form " + id)
+    return s.page.forms[0]
+
+fn has_control(s: Sheet, id: Text) -> Bool:
+    for form in s.page.forms:
+        for field in form.fields:
+            if id_of(s.document, field.node) == id:
+                return true
+    return false
+
+fn control(s: Sheet, id: Text) -> PageField:
+    for form in s.page.forms:
+        for field in form.fields:
+            if id_of(s.document, field.node) == id:
+                return field
+    print("WRONG no field " + id)
+    return s.page.forms[0].fields[0]
+
+fn submit(form: PageForm) -> Text:
+    if len(form.buttons) == 0:
+        return "(none)"
+    return form.buttons[0].label
+
+fn labels(options: List[PageOption]) -> Text:
+    var out: List[Text] = []
+    for option in options:
+        set out = list_push(out, option.label)
+    return text_join(out, "|")
+
+fn values(options: List[PageOption]) -> Text:
+    var out: List[Text] = []
+    for option in options:
+        set out = list_push(out, option.value)
+    return text_join(out, "|")
+
+fn selected(field: PageField) -> Text:
+    var out: List[Text] = []
+    for option in field.options:
+        if option.selected:
+            set out = list_push(out, option.label)
+    return text_join(out, "|")
+
+fn owners(checks: Checks) -> Checks:
+    var c = checks
+    let s = sheet("owners")
+    let f = form(s, "owners")
+    set c = say(c, "document order", id_of(s.document, f.fields[0].node) + "|" + id_of(s.document, f.fields[1].node), "before|in-fs")
+    set c = yes(c, "after", has_control(s, "after"))
+    set c = no(c, "orphan", has_control(s, "orphan"))
+    set c = no(c, "points at a div", has_control(s, "points-at-div"))
+    set c = no(c, "an image button is not a field", has_control(s, "img-submit") or has_control(s, "io-img"))
+    set c = say(c, "image only", submit(form(s, "imageonly")), "Search")
+    set c = say(c, "default button", submit(f), "Default button")
+    set c = say(c, "unknown button type", submit(form(s, "buttonjunk")), "B3")
+    set c = say(c, "reset only", submit(form(s, "buttonreset")), "(none)")
+    set c = say(c, "no submit", submit(form(s, "nosubmit")), "(none)")
+    set c = say(c, "valued button", submit(form(s, "valuedbutton")), "From the value")
+    let image = sheet("image-button")
+    for case in [["img-alt", "Search books"], ["img-empty-alt", "Submit"], ["img-first", "Picture first"], ["words-first", "Words first"], ["img-owned", "Owned from outside"]]:
+        set c = say(c, case[0], submit(form(image, case[0])), case[1])
+    for each in image.page.forms:
+        for field in each.fields:
+            set c = no(c, "an image button among the fields", field.type == "image")
+    return c
+
+fn types(checks: Checks) -> Checks:
+    var c = checks
+    let s = sheet("disabled-and-types")
+    for case in [["t-absent", "text"], ["t-unknown", "text"], ["t-upper", "email"], ["t-area", "textarea"]]:
+        set c = say(c, case[0], control(s, case[0]).type, case[1])
+    for id in ["in-off", "in-inner", "in-legend2", "in-own-off"]:
+        set c = yes(c, id + " disabled", control(s, id).disabled)
+    for id in ["in-legend1", "in-inner-legend", "in-on"]:
+        set c = no(c, id + " disabled", control(s, id).disabled)
+    let hidden = control(s, "t-hidden-required")
+    set c = yes(c, "required", hidden.required)
+    set c = say(c, "hidden by", hidden.hidden_by, "type")
+    set c = say(c, "required rule", hidden.rules[len(hidden.rules) - 1].kind, "required")
+    var kinds: List[Text] = []
+    var pattern = ""
+    for rule in control(s, "t-pattern").rules:
+        set kinds = list_push(kinds, rule.kind)
+        if rule.kind == "pattern":
+            set pattern = rule.value
+    set c = say(c, "rules", text_join(kinds, "|"), "minlength|maxlength|pattern|required")
+    set c = say(c, "pattern", pattern, "[a-z]+")
+    set c = say(c, "checkbox", control(s, "t-check").value, "on")
+    set c = no(c, "not ticked", control(s, "t-check").checked)
+    set c = say(c, "checkbox value", control(s, "t-check-v").value, "yes")
+    set c = yes(c, "ticked", control(s, "t-check-v").checked)
+    set c = say(c, "range", control(s, "t-range").value, "6")
+    let bare = written("<!doctype html><body><form><input id=r type=range><input id=c type=color><input id=o type=range min=1 max=10></form>")
+    set c = say(c, "bare range", control(bare, "r").value, "50")
+    set c = say(c, "colour", control(bare, "c").value, "#000000")
+    set c = say(c, "two steps equally near", control(bare, "o").value, "6")
+    return c
+
+fn autofill(checks: Checks) -> Checks:
+    var c = checks
+    let s = sheet("autofill")
+    for case in [["ac-absent", ""], ["ac-empty", ""], ["ac-junk", ""], ["ac-on", "on"], ["ac-off", "off"], ["ac-known", "shipping street-address"], ["ac-pad", "shipping street-address"], ["ac-section", "section-blue shipping street-address"], ["ac-sectionup", "section-blue billing cc-number"], ["ac-home", "home tel"], ["ac-mobile", "mobile tel-extension"], ["ac-shiptel", "shipping tel"], ["ac-shipname", "shipping name"], ["ac-homename", ""], ["ac-webauthn", "webauthn"], ["ac-userwebauthn", "username webauthn"], ["ac-offon", ""], ["ac-onwebauthn", ""], ["ac-two", ""]]:
+        set c = say(c, case[0], control(s, case[0]).autofill, case[1])
+    return c
+
+fn choices(checks: Checks) -> Checks:
+    var c = checks
+    let s = sheet("choices")
+    let one = control(s, "one")
+    set c = say(c, "option labels", labels(one.options), "Plain text|Spaced text|Empty label attribute|Stated|Archive")
+    set c = say(c, "option values", values(one.options), "Plain text|v2|Empty label attribute|Ignored text|Archive")
+    set c = say(c, "group", one.options[len(one.options) - 1].group, "By appointment")
+    for case in [["one", "Plain text"], ["firstDisabled", "Second"], ["grpoff", "B"], ["allDisabled", "A"], ["many", ""], ["sized", ""], ["sz0", "A"], ["szx", "A"], ["szneg", "A"], ["stated", "Two"]]:
+        set c = say(c, "selected in " + case[0], selected(control(s, case[0])), case[1])
+    set c = say(c, "a list is a list", control(s, "many").type, "select")
+    set c = say(c, "its name", control(s, "many").label, "many")
+    set c = yes(c, "it takes several", control(s, "many").multiple)
+    return c
+
+fn named(checks: Checks) -> Checks:
+    var c = checks
+    let s = sheet("labels-and-hints")
+    for case in [["lab-1", "First label for it", "label"], ["lab-2", "Wrapping", "label"], ["lab-3", "Described by two", "aria-labelledby"], ["lab-4", "Only aria-label", "aria-label"], ["lab-5", "lab5", "name"], ["lab-6", "email", "type"]]:
+        set c = say(c, case[0], control(s, case[0]).label, case[1])
+        set c = say(c, case[0] + " named by", control(s, case[0]).label_from, case[2])
+    set c = say(c, "hint", control(s, "lab-7").hint, "Described by two")
+    set c = say(c, "suggestion labels", labels(control(s, "lab-8").suggestions), "Padded|Second text")
+    set c = say(c, "suggestion values", values(control(s, "lab-8").suggestions), "padded|second")
+    set c = say(c, "a list that is not there", values(control(s, "lab-9").suggestions), "")
+    set c = say(c, "a list that is a div", values(control(s, "lab-10").suggestions), "from-a-div")
+    set c = say(c, "no suggestions", values(control(s, "lab-11").suggestions), "")
+    let shadowed = sheet("clobbered-methods").page.forms
+    set c = say(c, "three forms", int_to_text(len(shadowed)), "3")
+    set c = say(c, "shadowed", shadowed[0].title + "|" + shadowed[0].method, "Shadowed search|POST")
+    set c = no(c, "forms with a control named id are told apart", shadowed[1].node.id == shadowed[2].node.id)
+    return c
+
+fn targets(checks: Checks) -> Checks:
+    var c = checks
+    let s = sheet("targets")
+    let here = "https://page.example/a/b.html"
+    for case in [["no-action", here], ["empty-action", here], ["post-elsewhere", "https://other.example/submit"]]:
+        set c = say(c, case[0], form(s, case[0]).to.address, case[1])
+    for case in [["empty-method", "GET"], ["dialog", "DIALOG"], ["post-elsewhere", "POST"]]:
+        set c = say(c, case[0] + " method", form(s, case[0]).method, case[1])
+    set c = yes(c, "in a menu", form(s, "in-nav").furniture)
+    set c = no(c, "in a menu, into this page", form(s, "in-nav-same").furniture)
+    set c = no(c, "in the page", form(s, "no-action").furniture)
+    for case in [["aria-titled", "The aria label"], ["legended", "Inner legend"], ["no-action", "Where a form submits"]]:
+        set c = say(c, case[0] + " title", form(s, case[0]).title, case[1])
+    let out = sheet("out-of-the-tree")
+    set c = no(c, "in a template", has_form(out, "in-template"))
+    set c = yes(c, "plain", has_form(out, "plain"))
+    set c = yes(c, "a page of nothing has a body", is_ok(page_read_bytes(bytes_from_text("<?xml version=\"1.0\"?>"), here)))
+    let both = written("<!doctype html><html lang=en><head><title>Both</title></head><body><main><p>A paragraph with enough words in it to be read as part of the reading.</p><form id=f action=/go><input id=q name=q></form></main></body></html>")
+    set c = say(c, "one read gives both", int_to_text(len(both.page.blocks)) + "|" + int_to_text(len(both.page.forms)), "1|1")
+    return c
+
+# One field as a page writes it.
+fn input(autocomplete: Text, type: Text, label: Text, name: Text) -> PageField:
+    var html = "<!doctype html><body><form><label for=x>" + label + "</label><input id=x type='" + type + "' name='" + name + "'"
+    if autocomplete != "":
+        set html = html + " autocomplete='" + autocomplete + "'"
+    return written(html + "></form>").page.forms[0].fields[0]
+
+fn asked(field: PageField) -> Text:
+    return field.asks_for.fact + " " + field.asks_for.how + " " + field.asks_for.token
+
+fn purposes(checks: Checks) -> Checks:
+    var c = checks
+    for case in [["email", "email"], ["given-name", "name"], ["cc-number", "payment_card"], ["street-address", "postal_address"], ["bday-year", "date_of_birth"], ["tel", "telephone"], ["organization", "organisation"], ["new-password", "password"]]:
+        set c = say(c, "stated " + case[0], asked(input(case[0], "text", "Whatever", "")), case[1] + " stated " + case[0])
+    set c = say(c, "last token", asked(input("shipping street-address", "text", "", "")), "postal_address stated street-address")
+    set c = say(c, "last of three", asked(input("section-blue billing cc-number", "text", "", "")), "payment_card stated cc-number")
+    set c = say(c, "on states nothing", asked(input("on", "text", "Email", "")), "email read ")
+    set c = say(c, "off", asked(input("off", "text", "Reference", "")), "  ")
+    set c = say(c, "password type", asked(input("", "password", "pw", "")), "password stated ")
+    set c = say(c, "email type", asked(input("", "email", "Your details", "")), "email stated ")
+    set c = say(c, "tel type", asked(input("", "tel", "Number", "")), "telephone stated ")
+    # The label, the name, and what they read as.
+    for case in [["First name", "", "name"], ["", "lastName", "name"], ["City", "", "postal_address"], ["ZIP", "", "postal_address"], ["Card number", "", "payment_card"], ["Date of birth", "", "date_of_birth"], ["Company", "", "organisation"], ["", "user_email", "email"], ["Street address", "", "postal_address"]]:
+        set c = say(c, "read " + case[0] + case[1], asked(input("", "text", case[0], case[1])), case[2] + " read ")
+    for case in [["EFF35 Cityscape T-Shirt", "donation[premium_id]"], ["Check byaddressfile uploadtext input", "doc"], ["What were you doing?", "what_doing"], ["Address", ""], ["", "authenticity_token"], ["Search", "q"], ["", ""], ["Message", "body"]]:
+        set c = say(c, "nothing in " + case[0] + case[1], asked(input("", "text", case[0], case[1])), "  ")
+    set c = say(c, "a token that is no fact", asked(input("one-time-code", "text", "Code", "")), "  one-time-code")
+    let described = written("<body><form><label for=x>Reference</label><input id=x aria-describedby=d></form><p id=d>Your email address</p>").page.forms[0].fields[0]
+    set c = say(c, "never its description", asked(described) + described.hint, "  Your email address")
+    return c
+
+fn note_lines(page: Page) -> Text:
+    var out: List[Text] = []
+    for note in page.forms[0].notes:
+        set out = list_push(out, note.code + " " + int_to_text(note.field) + " " + int_to_text(note.button) + " " + note.said + "/" + note.also_said)
+    return text_join(out, "; ")
+
+fn noted(fields: Text, action: Text) -> Text:
+    return note_lines(read_html("<!doctype html><body><form method=post action='" + action + "'>" + fields + "</form>", "https://news.example/account"))
+
+fn notes(checks: Checks) -> Checks:
+    var c = checks
+    set c = say(c, "a stated purpose its label cannot mean", noted("<label>pw <input name=x autocomplete=current-password></label>", "/search"), "purpose_and_label 0 -1 current-password/pw")
+    for case in [["Email address", "email"], ["Password", "current-password"], ["Mobile", "tel"], ["Card number", "cc-number"], ["Expiry", "cc-exp"], ["City", "address-level2"], ["State", "address-level1"], ["First", "given-name"]]:
+        set c = say(c, case[0] + " can mean " + case[1], noted("<label>" + case[0] + " <input name=x autocomplete=" + case[1] + "></label>", "/search"), "")
+    set c = say(c, "what is read is not held to its label", noted("<label>Your city <input name=x></label>", "/search"), "")
+    set c = say(c, "a box already ticked", noted("<label><input type=checkbox name=m checked> Yes, count me in as an EFF Member!</label>", "/search"), "already_ticked 0 -1 Yes, count me in as an EFF Member!/")
+    set c = say(c, "a radio's default", noted("<label><input type=radio name=t checked> Roundtrip</label><label><input type=radio name=t> One way</label>", "/search"), "")
+    set c = say(c, "no label, and required and not shown", noted("<label for=a>  </label><input id=a name=q><input type=hidden name=t required aria-label=Token><input type=hidden name=h>", "/search"), "no_label 0 -1 q/; required_and_not_shown 1 -1 Token/type")
+    set c = say(c, "disabled", noted("<input type=checkbox name=x checked disabled>", "/search"), "")
+    set c = say(c, "another host", note_lines(read_html("<body><form action='https://www.paypal.com/cgi-bin/webscr'><label>Amount <input name=a></label></form>", "https://www.gutenberg.org/ebooks/84")), "sends_elsewhere -1 -1 www.paypal.com/www.gutenberg.org")
+    set c = say(c, "hidden by style", noted("<label>A <input name=a required style='display: none'></label><div hidden><label>B <input name=b required></label></div><div style='visibility:hidden'><label>C <input name=c required></label></div>", "/search"), "required_and_not_shown 0 -1 A/style; required_and_not_shown 1 -1 B/hidden; required_and_not_shown 2 -1 C/style")
+    # Hosts, and nothing said of whether two of them are one site.
+    for case in [["https://news.example/x", "same_host"], ["https://NEWS.example:443/x", "same_host"], ["https://search.news.example/go", "under_the_other"], ["https://example/go", "under_the_other"], ["https://othernews.example/go", "different_host"], ["https://news.example.evil.example/", "different_host"], ["https://www.google.co.uk/", "different_host"], ["mailto:a@b.example", "not_known"], ["http://[bad", "not_known"]]:
+        let page = read_html("<body><form action='" + case[0] + "'></form>", "https://news.example/account")
+        set c = say(c, "host of " + case[0], page.forms[0].destination.relation, case[1])
+    let two = read_html("<body><form action=/a><button>Go</button><button formaction='https://pay.example/x' formmethod=post>Pay</button></form>", "https://news.example/account")
+    let pay = two.forms[0].buttons[1]
+    set c = say(c, "a button's own address", pay.to.address + " " + pay.method + " " + truth(pay.own_address and pay.own_method), "https://pay.example/x POST true")
+    set c = say(c, "a button that says nothing", two.forms[0].buttons[0].to.address + " " + two.forms[0].buttons[0].method, "https://news.example/a GET")
+    set c = say(c, "a button that sends elsewhere", note_lines(two), "sends_elsewhere -1 1 pay.example/news.example")
+    return c
+
+fn main() -> Int:
+    var c = Checks(0, 0)
+    set c = owners(c)
+    set c = types(c)
+    set c = autofill(c)
+    set c = choices(c)
+    set c = named(c)
+    set c = targets(c)
+    set c = purposes(c)
+    set c = notes(c)
+    print("checks: " + int_to_text(c.count) + "; wrong: " + int_to_text(c.wrong))
+    return 0

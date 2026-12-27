@@ -1,0 +1,128 @@
+# std:url's url_resolve: every example of RFC 3986 5.4.1 and 5.4.2 against its base, then what the
+# module adds to the RFC and what it refuses.
+import "std:text"
+import "std:url"
+
+fn normal() -> List[List[Text]]:
+    return [
+        ["g:h", "g:h"],
+        ["g", "http://a/b/c/g"],
+        ["./g", "http://a/b/c/g"],
+        ["g/", "http://a/b/c/g/"],
+        ["/g", "http://a/g"],
+        ["//g", "http://g"],
+        ["?y", "http://a/b/c/d;p?y"],
+        ["g?y", "http://a/b/c/g?y"],
+        ["#s", "http://a/b/c/d;p?q#s"],
+        ["g#s", "http://a/b/c/g#s"],
+        ["g?y#s", "http://a/b/c/g?y#s"],
+        [";x", "http://a/b/c/;x"],
+        ["g;x", "http://a/b/c/g;x"],
+        ["g;x?y#s", "http://a/b/c/g;x?y#s"],
+        ["", "http://a/b/c/d;p?q"],
+        [".", "http://a/b/c/"],
+        ["./", "http://a/b/c/"],
+        ["..", "http://a/b/"],
+        ["../", "http://a/b/"],
+        ["../g", "http://a/b/g"],
+        ["../..", "http://a/"],
+        ["../../", "http://a/"],
+        ["../../g", "http://a/g"]
+    ]
+
+fn abnormal() -> List[List[Text]]:
+    return [
+        ["../../../g", "http://a/g"],
+        ["../../../../g", "http://a/g"],
+        ["/./g", "http://a/g"],
+        ["/../g", "http://a/g"],
+        ["g.", "http://a/b/c/g."],
+        [".g", "http://a/b/c/.g"],
+        ["g..", "http://a/b/c/g.."],
+        ["..g", "http://a/b/c/..g"],
+        ["./../g", "http://a/b/g"],
+        ["./g/.", "http://a/b/c/g/"],
+        ["g/./h", "http://a/b/c/g/h"],
+        ["g/../h", "http://a/b/c/h"],
+        ["g;x=1/./y", "http://a/b/c/g;x=1/y"],
+        ["g;x=1/../y", "http://a/b/c/y"],
+        ["g?y/./x", "http://a/b/c/g?y/./x"],
+        ["g?y/../x", "http://a/b/c/g?y/../x"],
+        ["g#s/./x", "http://a/b/c/g#s/./x"],
+        ["g#s/../x", "http://a/b/c/g#s/../x"],
+        ["http:g", "http:g"]
+    ]
+
+# base, reference, expected; an expected text that starts with "E_" is the code of the Err.
+fn others() -> List[List[Text]]:
+    return [
+        ["https://x.example/a/b?c#d", "mailto:someone@x.example", "mailto:someone@x.example"],
+        ["https://x.example/a/b", "javascript:go('a/../b')", "javascript:go('a/../b')"],
+        ["https://x.example/a/b", "data:text/html,a/./b", "data:text/html,a/./b"],
+        ["https://x.example/a/b", "javascript:say(\"h\u{e9} <b>\")#x y", "javascript:say(\"h\u{e9} <b>\")#x y"],
+        ["https://x.example/a/b", "//host/x", "https://host/x"],
+        ["https://x.example/a/b/c", "..//../d", "https://x.example/a/d"],
+        ["https://x.example/a/b/c", "/a/b/../../..", "https://x.example/"],
+        ["https://x.example/", "http://a@b@h.example/x", "http://a@b@h.example/x"],
+        ["https://x.example/a/b?c#d", "?q", "https://x.example/a/b?q"],
+        ["https://x.example/a/b?c#d", "#f", "https://x.example/a/b?c#f"],
+        ["https://x.example/a/b?c#d", "", "https://x.example/a/b?c"],
+        ["https://x.example/a/b?c#d", " \t\n ", "https://x.example/a/b?c"],
+        ["https://x.example/a/b", "  c\n/d\te\r\n ", "https://x.example/a/c/de"],
+        ["https://x.example", "c", "https://x.example/c"],
+        ["https://x.example?q", "c", "https://x.example/c"],
+        ["https://x.example/a/b", "g?", "https://x.example/a/g?"],
+        ["https://x.example/a/b", "g#", "https://x.example/a/g#"],
+        ["https://base.example/dir/page.html#top", "a b.html", "https://base.example/dir/a%20b.html"],
+        ["https://x.example/", "caf\u{e9}?\u{e9}=\"1\"", "https://x.example/caf%C3%A9?%C3%A9=%221%22"],
+        ["https://x.example/", "a%20b%zz", "https://x.example/a%20b%zz"],
+        ["https://x.example/", "http://[::1]/x", "http://[::1]/x"],
+        ["https://x.example/", "http://[::1]:8080/x", "http://[::1]:8080/x"],
+        ["https://x.example/", "http://u:p@h.example:80/x", "http://u:p@h.example:80/x"],
+        ["https://x.example/", "file:///a/../b", "file:///b"],
+        ["https://x.example/", "1a:b", "https://x.example/1a:b"],
+        ["file:///a/b", "/.//c", "file:////c"],
+        ["x:/a/b", "/.//c", "x:/.//c"],
+        ["https://x.example/", "http://[bad", "E_URL_REFERENCE"],
+        ["https://x.example/", "http://[bad]/x", "E_URL_REFERENCE"],
+        ["https://x.example/", "http://a]b/", "E_URL_REFERENCE"],
+        ["https://x.example/", "http://a b/", "E_URL_REFERENCE"],
+        ["https://x.example/", "http://a:99999/", "E_URL_REFERENCE"],
+        ["https://x.example/", "http://a:b/", "E_URL_REFERENCE"],
+        ["https://x.example/", "http:///x", "E_URL_REFERENCE"],
+        ["https://x.example/", "//", "E_URL_REFERENCE"],
+        ["not/absolute", "x", "E_URL_BASE"],
+        ["", "https://x.example/", "E_URL_BASE"],
+        ["http://[bad/", "x", "E_URL_BASE"],
+        ["mailto:a@x.example", "b", "E_URL_BASE"],
+        ["mailto:a@x.example", "#b", "mailto:a@x.example#b"]
+    ]
+
+fn resolved(base: Text, reference: Text) -> Text:
+    match url_resolve(base, reference):
+        Ok(value):
+            return value
+        Err(problem):
+            return problem.code
+
+fn check(base: Text, reference: Text, expected: Text) -> Int:
+    let got = resolved(base, reference)
+    if got == expected:
+        return 0
+    print("[" + base + "] + [" + reference + "] gave " + got + ", not " + expected)
+    return 1
+
+fn main() -> Int:
+    var wrong = 0
+    for case in normal():
+        set wrong = wrong + check("http://a/b/c/d;p?q", case[0], case[1])
+    for case in abnormal():
+        set wrong = wrong + check("http://a/b/c/d;p?q", case[0], case[1])
+    for case in others():
+        set wrong = wrong + check(case[0], case[1], case[2])
+    # Long runs of dot segments and of `@` take time in step with their length.
+    let long = text_repeat("a/", 100000) + text_repeat("../", 100000) + "end"
+    set wrong = wrong + check("https://x.example/", long, "https://x.example/end")
+    set wrong = wrong + check("https://x.example/", "http://" + text_repeat("@", 200000) + "h/", "http://" + text_repeat("@", 200000) + "h/")
+    print("rfc 3986 5.4.1: " + int_to_text(len(normal())) + "; 5.4.2: " + int_to_text(len(abnormal())) + "; others: " + int_to_text(len(others())) + "; wrong: " + int_to_text(wrong))
+    return 0

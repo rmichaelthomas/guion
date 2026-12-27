@@ -1,0 +1,8 @@
+DeclarationReaderTests|11|11|The names of the standards each reading rests on (`voices`) and whose parser made it (`parse`) are Koncord's own bookkeeping and have no counterpart. `Number("-Infinity")` is no number here: a measure is a finite one.
+ContentReaderTests|9|5|Left out: `testCSSEscape` (std:page gives an `HtmlNode`, not a written locator), `testAPositionThatIsNotAWholeNumberIsNoPosition` (decodes Koncord's stored record; the page's own case is in `positions`), and the two tests of merging with a running page. Of `testTheLimits`, the line about the observer's script.
+UnmarkedTextTests (InlineRuns and text no paragraph holds)|4|4|Nothing.
+FormReaderTests|26|24|Left out: `testAnOptionUnderAnElementTheTwoParsersDisagreeAboutIsNotCompared` (a flag for comparing with WebKit) and `testALocatorEscapesAnIDThatNeedsIt` (locators). A list says `select` with `multiple`, where Koncord says select-one for every list.
+FieldPurposeTests|9|8|Left out: `testEveryFactHasAReaderFacingName` (words for a screen).
+FormDisagreementTests|13|10|Left out: `testABoxTheReaderTickedIsNotADisagreement` (what a person did, not the page's bytes), `testTheRegistrableSiteReadsACoUkName` (no public suffix list) and `testEverySentenceIsSaidInWords` (words for a screen). `testASubdomainIsTheSameSite` is ported with the other answer the build asks for: the hosts are given as `under_the_other`, and nothing is said of their being one site.
+SentRecordFactsTests|2|0|Left out: both are about a stored receipt of what was sent.
+CopyComparisonTests|15|10|Left out: the three tests of pictures, `testBlocksFromTheRunningPageAreIgnored` (whose parser made a block) and `testTheCause` (digests kept with a copy).

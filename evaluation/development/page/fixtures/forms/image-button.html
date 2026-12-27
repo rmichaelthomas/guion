@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><title>Image buttons</title></head><body><main>
+<p>Forms whose submit control is a picture.</p>
+<form id="img-alt" action="/search"><input id="ia-q" name="q">
+  <input type="image" id="ia-go" name="go" src="pixel.gif" alt="Search books"></form>
+<form id="img-empty-alt" action="/search"><input id="ie-q" name="q">
+  <input type="image" id="ie-go" name="go" src="pixel.gif" alt=""></form>
+<form id="img-first" action="/search"><input id="if-q" name="q">
+  <input type="image" id="if-go" name="go" src="pixel.gif" alt="Picture first">
+  <button id="if-button" type="submit">Words second</button></form>
+<form id="words-first" action="/search"><input id="wf-q" name="q">
+  <button id="wf-button" type="submit">Words first</button>
+  <input type="image" id="wf-go" name="go" src="pixel.gif" alt="Picture second"></form>
+<form id="img-owned" action="/search"><input id="io-q" name="q"></form>
+<input type="image" id="io-go" form="img-owned" src="pixel.gif" alt="Owned from outside">
+</main></body></html>

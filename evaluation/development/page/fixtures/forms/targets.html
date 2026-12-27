@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><title>Where a form submits</title></head><body>
+<nav><form id="in-nav" action="https://elsewhere.example/q"><input name="q"></form></nav>
+<nav><form id="in-nav-same" action="?q=1"><input name="q2"></form></nav>
+<main>
+<p>A form's action and method, and whether it is the page's own instrument.</p>
+<form id="no-action"><input name="a"></form>
+<form id="empty-action" action=""><input name="b"></form>
+<form id="empty-method" method=""><input name="c"></form>
+<form id="dialog" method="DIALOG"><input name="d"></form>
+<form id="post-elsewhere" action="//other.example/submit" method="post"><input name="e"></form>
+<form id="legended"><fieldset><fieldset><legend>Inner legend</legend></fieldset></fieldset><input name="f"></form>
+<form id="aria-titled" aria-label="  The aria label  "><fieldset><legend>Not this</legend></fieldset><input name="g"></form>
+</main></body></html>

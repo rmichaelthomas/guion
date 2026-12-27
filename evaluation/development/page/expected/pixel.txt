@@ -1,0 +1,5 @@
+[p] A paragraph long enough to be reading, beside a tracking pixel that describes itself with alt text, and beside a figure. @ body > main > p:nth-of-type(1)
+[image] a tracking pixel with alt text | image=data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw== | alt=a tracking pixel with alt text @ body > main > img
+[p] Another paragraph after the pixel, so its place in the order shows. @ body > main > p:nth-of-type(2)
+[image] A lazy image whose chosen source is a 1×1 placeholder | image=https://fixtures.koncord.invalid/pages/lazy-hero.jpg (chosen) | alt=A lazy image whose chosen source is a 1×1 placeholder | source0=data:image/gif;base64,R0lGODlhAQABAHAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw== when (min-width:0px) @ body > main > picture > img
+-- facts

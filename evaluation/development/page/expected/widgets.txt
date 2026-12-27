@@ -1,0 +1,18 @@
+[p] Mix the batter until smooth. Then rest it. @ body > main > p:nth-of-type(1)
+[p] A step with a link and in it. @ body > main > p:nth-of-type(2)
+[p] A step with a custom element inside. @ body > main > p:nth-of-type(3)
+[p] A citation with an inline stylesheet. @ body > main > p:nth-of-type(4)
+[p] A paragraph with a template and a noscript @ body > main > p:nth-of-type(5)
+[p] noscript text @ body > main > p:nth-of-type(6)
+[p] A paragraph with an SVG link: and an HTML link, which is long enough. | link=HTML link→https://fixtures.koncord.invalid/pages/html-link @ body > main > p:nth-of-type(8)
+[li] with text @ body > main > li
+[p] Hidden words, and shown words. @ body > main > p:nth-of-type(9)
+[p] A paragraph that is a button @ body > main > p:nth-of-type(10)
+[p] Text in a within a paragraph. @ body > main > p:nth-of-type(11)
+[deleted] struck linked passage | link=linked→https://fixtures.koncord.invalid/struck @ body > main > p:nth-of-type(11) > del
+[p] A paragraph inside a custom element. @ body > main > my-card > p
+[h3] A title written in a custom element | link=A title written in a custom element→https://fixtures.koncord.invalid/watch @ body > main > h3
+[p] A paragraph in a shadow root. @ body > main > div:nth-of-type(2) >>> p
+[h2] A heading the root draws @ body > main > article-card >>> h2
+[p] A paragraph the root's slot brings in. @ body > main > article-card > p
+-- facts

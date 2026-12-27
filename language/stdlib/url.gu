@@ -166,3 +166,200 @@ pub fn url_query_build(pairs: List[QueryPair]) -> Text:
         set out = out + url_encode_component(pair.name) + "=" + url_encode_component(pair.value)
         set index = index + 1
     return out
+
+# ---- Resolving a reference ----------------------------------------------------------------------
+
+# An address in its five parts, with whether each optional part is there at all: `a?` has an empty
+# query and `a` has none, and the two are different addresses.
+record UrlParts:
+    scheme: Text
+    has_authority: Bool
+    authority: Text
+    path: Text
+    has_query: Bool
+    query: Text
+    has_fragment: Bool
+    fragment: Text
+
+fn url_split(input: Text) -> UrlParts:
+    var rest = input
+    var fragment = ""
+    let hash = text_find(rest, "#", 0)
+    if hash >= 0:
+        set fragment = text_slice(rest, hash + 1, len(rest))
+        set rest = text_slice(rest, 0, hash)
+    var query = ""
+    let mark = text_find(rest, "?", 0)
+    if mark >= 0:
+        set query = text_slice(rest, mark + 1, len(rest))
+        set rest = text_slice(rest, 0, mark)
+    var scheme = ""
+    if text_contains(rest, ":"):
+        let colon = url_scheme_end(rest)
+        if colon >= 0:
+            set scheme = text_slice(rest, 0, colon)
+            set rest = text_slice(rest, colon + 1, len(rest))
+    var authority = ""
+    let has_authority = text_starts_with(rest, "//")
+    if has_authority:
+        var slash = text_find(rest, "/", 2)
+        if slash < 0:
+            set slash = len(rest)
+        set authority = text_slice(rest, 2, slash)
+        set rest = text_slice(rest, slash, len(rest))
+    return UrlParts(scheme, has_authority, authority, rest, mark >= 0, query, hash >= 0, fragment)
+
+# The path with its `.` and `..` segments worked out (RFC 3986 5.2.4).
+fn url_remove_dots(path: Text) -> Text:
+    if not text_contains(path, "."):
+        return path
+    let rooted = text_starts_with(path, "/")
+    var pieces = text_split(path, "/")
+    if rooted:
+        set pieces = list_slice(pieces, 1, len(pieces))
+    # The segments kept so far are kept[0 .. size].
+    var kept: List[Text] = []
+    var size = 0
+    var folder = false
+    for piece in pieces:
+        set folder = piece == "." or piece == ".."
+        if piece == "..":
+            if size > 0:
+                set size = size - 1
+        else if piece != ".":
+            if size < len(kept):
+                set kept = list_set(kept, size, piece)
+            else:
+                set kept = list_push(kept, piece)
+            set size = size + 1
+    var joined = text_join(list_slice(kept, 0, size), "/")
+    # A path that ends in a dot segment names a folder.
+    if folder and size > 0:
+        set joined = joined + "/"
+    if rooted:
+        return "/" + joined
+    return joined
+
+# Every byte below "!", and `"`, `<`, `>`, `\`, `^`, a backtick, `{`, `|`, `}` and DEL.
+fn url_unwritable() -> Bytes:
+    return bytes_from_ints([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 60, 62, 92, 94, 96, 123, 124, 125, 127])
+
+fn url_is_unwritable(ch: Text) -> Bool:
+    return ch <= " " or ch >= "\u{7f}" or ch == "\"" or ch == "<" or ch == ">" or ch == "\\" or ch == "^" or ch == "`" or ch == "{" or ch == "|" or ch == "}"
+
+# `value` with each character an address cannot hold as itself percent-encoded; `%` is left alone, so
+# what is already encoded stays as it is.
+fn url_writable(value: Text) -> Text:
+    let data = bytes_from_text(value)
+    if len(value) == len(data) and bytes_find_any(data, url_unwritable(), 0) < 0:
+        return value
+    var out: List[Text] = []
+    for ch in text_chars(value):
+        if url_is_unwritable(ch):
+            set out = list_push(out, native_percent_encode(ch))
+        else:
+            set out = list_push(out, ch)
+    return text_join(out, "")
+
+fn url_good_ipv6(inside: Text) -> Bool:
+    var colons = 0
+    for ch in text_chars(inside):
+        if ch == ":":
+            set colons = colons + 1
+        else if not ((ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "f") or (ch >= "A" and ch <= "F") or ch == "."):
+            return false
+    return colons >= 2
+
+# Whether an authority can be one: a host without characters no host has, brackets only around an IPv6
+# address, a port from 0 to 65535, and a host at all where the scheme needs one.
+fn url_good_authority(scheme: Text, authority: Text) -> Bool:
+    let pieces = text_split(authority, "@")
+    var host = pieces[len(pieces) - 1]
+    var port = ""
+    if text_starts_with(host, "["):
+        let close = text_find(host, "]", 0)
+        if close < 0 or not url_good_ipv6(text_slice(host, 1, close)):
+            return false
+        let tail = text_slice(host, close + 1, len(host))
+        if tail != "" and not text_starts_with(tail, ":"):
+            return false
+        if tail != "":
+            set port = text_slice(tail, 1, len(tail))
+        return url_parse_port(port) != -2
+    let colon = text_find(host, ":", 0)
+    if colon >= 0:
+        set port = text_slice(host, colon + 1, len(host))
+        set host = text_slice(host, 0, colon)
+    if url_parse_port(port) == -2:
+        return false
+    if text_contains(host, "[") or text_contains(host, "]") or bytes_find_any(bytes_from_text(host), url_unwritable(), 0) >= 0:
+        return false
+    return host != "" or not list_contains(["http", "https", "ftp", "ws", "wss"], text_lower(scheme))
+
+fn url_join(parts: UrlParts) -> Text:
+    var out = parts.scheme + ":"
+    if parts.has_authority:
+        set out = out + "//" + parts.authority
+    else if text_starts_with(parts.path, "//"):
+        # Without this the path would be read back as a host.
+        set out = out + "/."
+    set out = out + parts.path
+    if parts.has_query:
+        set out = out + "?" + parts.query
+    if parts.has_fragment:
+        set out = out + "#" + parts.fragment
+    return out
+
+# The address a reference names on a page at `base` (RFC 3986 5.2 to 5.4, strict), as two things
+# browsers do change it: tabs and line breaks inside the reference are dropped, and white space at its
+# ends is trimmed. An empty reference is the base without its fragment. A character that cannot stand in
+# an address is percent-encoded, a host is kept as written, and an address whose scheme has no `/` after
+# it (`mailto:`, `javascript:`, `data:`) comes back as written.
+#
+# Err E_URL_REFERENCE when the reference cannot be an address (a bad host, brackets or port, or no host
+# where the scheme needs one), and E_URL_BASE when `base` is not an address with a scheme, or has none of
+# the path a relative reference would need.
+pub fn url_resolve(base: Text, reference: Text) -> Result[Text, StdError]:
+    var wanted = reference
+    for ch in ["\t", "\n", "\r"]:
+        if text_contains(wanted, ch):
+            set wanted = text_replace(wanted, ch, "")
+    set wanted = text_trim(wanted)
+    var target = url_split(wanted)
+    if target.has_authority and target.scheme != "" and not url_good_authority(target.scheme, target.authority):
+        return Err(std_error("E_URL_REFERENCE", "the reference has a host or port that cannot be one"))
+    let from = url_split(base)
+    if from.scheme == "" or (from.has_authority and not url_good_authority(from.scheme, from.authority)):
+        return Err(std_error("E_URL_BASE", "the base is not a whole address, such as https://example.org/page"))
+    if target.scheme != "":
+        if not target.has_authority and not text_starts_with(target.path, "/"):
+            return Ok(wanted)
+        set target.path = url_remove_dots(target.path)
+    else if target.has_authority:
+        if not url_good_authority(from.scheme, target.authority):
+            return Err(std_error("E_URL_REFERENCE", "the reference has a host or port that cannot be one"))
+        set target.scheme = from.scheme
+        set target.path = url_remove_dots(target.path)
+    else:
+        let opaque = not from.has_authority and not text_starts_with(from.path, "/")
+        if opaque and (target.path != "" or target.has_query):
+            return Err(std_error("E_URL_BASE", "a relative reference needs a base with a path, and this base has none"))
+        set target.scheme = from.scheme
+        set target.has_authority = from.has_authority
+        set target.authority = from.authority
+        if target.path == "":
+            set target.path = from.path
+            if not target.has_query:
+                set target.has_query = from.has_query
+                set target.query = from.query
+        else if text_starts_with(target.path, "/"):
+            set target.path = url_remove_dots(target.path)
+        else if from.has_authority and from.path == "":
+            set target.path = url_remove_dots("/" + target.path)
+        else:
+            let pieces = text_split(from.path, "/")
+            set target.path = url_remove_dots(text_join(list_push(list_slice(pieces, 0, len(pieces) - 1), target.path), "/"))
+    set target.path = url_writable(target.path)
+    set target.query = url_writable(target.query)
+    set target.fragment = url_writable(target.fragment)
+    return Ok(url_join(target))
