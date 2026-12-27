@@ -646,3 +646,52 @@ fn damaged_workbooks_at_length() {
         started.elapsed()
     );
 }
+
+#[test]
+fn the_cells_one_formula_fills_are_kept_in_both_formats() {
+    let cell = |row, column, value: f64, formula: &str| Cell {
+        row,
+        column,
+        value: CellValue::Number(value),
+        formula: formula.to_owned(),
+        ..Cell::default()
+    };
+    let range = |first_row, first_column, last_row, last_column| Range {
+        first_row,
+        first_column,
+        last_row,
+        last_column,
+    };
+    let book = Workbook {
+        sheets: vec![Sheet {
+            name: "S".to_owned(),
+            cells: vec![
+                cell(0, 0, 1.0, ""),
+                cell(0, 2, 2.0, "A1:A2*2"),
+                cell(0, 4, 6.0, "SUM(A1:A2*2)"),
+                cell(1, 0, 2.0, ""),
+                cell(1, 2, 4.0, ""),
+            ],
+            arrays: vec![range(0, 2, 1, 2), range(0, 4, 0, 4)],
+            ..Sheet::default()
+        }],
+        styles: vec![Style::default()],
+        ..Workbook::default()
+    };
+    for format in ["xlsx", "ods"] {
+        let parts = workbook::write(&book, format).unwrap();
+        let back = workbook::read(&mut package(parts), Limits::default()).unwrap();
+        assert_eq!(back.sheets[0].arrays, book.sheets[0].arrays, "{format}");
+        assert_eq!(back.sheets[0].cells, book.sheets[0].cells, "{format}");
+    }
+    for arrays in [
+        vec![range(0, 0, 1, 0)],
+        vec![range(0, 2, 1, 2), range(0, 2, 0, 2)],
+        vec![range(1, 2, 0, 2)],
+    ] {
+        let mut bad = book.clone();
+        bad.sheets[0].arrays = arrays;
+        let error = workbook::write(&bad, "xlsx").unwrap_err();
+        assert_eq!(error.code, "E_WORKBOOK_INVALID");
+    }
+}

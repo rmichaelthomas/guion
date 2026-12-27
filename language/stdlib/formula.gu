@@ -9,6 +9,7 @@ import "std:formula2_base"
 pub import "std:formula2_format"
 pub import "std:formula2_help"
 pub import "std:formula_sheet"
+pub import "std:formula2_file"
 
 # std:formula: spreadsheet-style formulas, compiled once and evaluated many times, in two versions of the
 # language. Version 1 is OpenFormula's Small Group with strict kinds; version 2 is the spreadsheet
@@ -348,10 +349,14 @@ pub import "std:formula_sheet"
 # hat_(a, b), a% percent_(a), {1,2;3,4} array_(2, 1, 2, 3, 4), #N/A error_("#N/A"), A1# spill_(ref("A1")).
 # A function's "." is written "_" (f_dist_rt).
 #
-# Notation. Beside version 1's: cells of other sheets (Costs!B7, 'My Costs'!B7: the key is
+# Notation. "@" before a range is its cell in the formula's own row or column: single_(range(..)).
+# formula_from_file, formula_one_cell and formula_to_file read and write formulas as .xlsx and .ods files
+# hold them: in a plain cell a range where one value is wanted is read so, and the newer functions have
+# longer names. A sheet's name in quotes may hold any sign; in a file's formula [ and : have a meaning.
+# Beside version 1's: cells of other sheets (Costs!B7, 'My Costs'!B7: the key is
 # My Costs!B7), whole columns and rows (A:A, 2:5, A2:A: the keys are A, 2 and 5), names (Rate: the key is
-# @Rate), columns of tables (Guests[Cost], as typed), blocks, typed errors. "@" and the prefixes that
-# files put before newer functions are read over. -2^2 is 4 and 2^3^2 is 64. Cells of other files and of
+# @Rate), columns of tables (Guests[Cost], as typed), blocks, typed errors. The prefixes that files
+# put before newer functions are read over. -2^2 is 4 and 2^3^2 is 64. Cells of other files and of
 # several sheets at once are errors. What a key names is the caller's business; formula_replace_refs
 # puts range(ref("a"), ref("b")) in the place of a name that stands for several cells.
 #

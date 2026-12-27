@@ -10,19 +10,19 @@ import "std:formula_fn_info"
 # taken from ranges, and conditions such as ">=5" and "a*". The rules are in formula.gu's header.
 
 # What a function gives: a value, or several (value.kind "block", with their rows).
-pub record FOut:
+pub record F2Out:
     value: FValue
     rows: List[List[FValue]]
 
-pub fn f2_one(v: FValue) -> FOut:
-    return FOut(v, [])
+pub fn f2_one(v: FValue) -> F2Out:
+    return F2Out(v, [])
 
-pub fn f2_many(rows: List[List[FValue]]) -> FOut:
+pub fn f2_many(rows: List[List[FValue]]) -> F2Out:
     if len(rows) == 0 or len(rows[0]) == 0:
-        return FOut(fv_error("R_FORMULA_CALC"), [])
+        return F2Out(fv_error("R_FORMULA_CALC"), [])
     if len(rows) == 1 and len(rows[0]) == 1:
-        return FOut(rows[0][0], [])
-    return FOut(FValue("block", Decimal(-1, 0), "", false), rows)
+        return F2Out(rows[0][0], [])
+    return F2Out(FValue("block", Decimal(-1, 0), "", false), rows)
 
 pub fn f2_bad() -> FValue:
     return fv_error("R_FORMULA_TYPE")
@@ -463,18 +463,18 @@ pub fn f2_first_error(cells: List[FValue]) -> FValue:
 # The numbers among some values. unit is what they all are: "number", "money" (code is the currency),
 # "date" or "time"; the numbers of dates are days since the end of 1899. err is an error value when
 # there was one.
-pub record Seq2:
+pub record F2Seq:
     items: List[Decimal]
     unit: Text
     code: Text
     err: FValue
 
-pub fn s2_fail(v: FValue) -> Seq2:
-    return Seq2([], "number", "", v)
+pub fn s2_fail(v: FValue) -> F2Seq:
+    return F2Seq([], "number", "", v)
 
 # The numbers of the arguments from `first` up to `stop`. In a range only numbers, amounts, dates and
 # times count; with `every`, a text counts as 0 and a true as 1. A single value is converted.
-pub fn s2_seq(args: List[FValue], blocks: List[List[List[FValue]]], first: Int, stop: Int, every: Bool) -> Seq2:
+pub fn s2_seq(args: List[FValue], blocks: List[List[List[FValue]]], first: Int, stop: Int, every: Bool) -> F2Seq:
     var items: List[Decimal] = []
     var plain = false
     var dates = false
@@ -532,13 +532,13 @@ pub fn s2_seq(args: List[FValue], blocks: List[List[List[FValue]]], first: Int, 
         set unit = "date"
     else if times and not plain and not dates:
         set unit = "time"
-    return Seq2(items, unit, code, fv_empty())
+    return F2Seq(items, unit, code, fv_empty())
 
-pub fn s2_cells(cells: List[FValue]) -> Seq2:
+pub fn s2_cells(cells: List[FValue]) -> F2Seq:
     return s2_seq([FValue("block", Decimal(0, 0), "", false)], [[cells]], 0, 1, false)
 
 # A number with the unit of the sequence it came from: an amount is rounded to its currency.
-pub fn s2_out(d: Decimal, seq: Seq2) -> FValue:
+pub fn s2_out(d: Decimal, seq: F2Seq) -> FValue:
     if d.exponent >= 99998 or seq.unit == "number":
         return q_out(d)
     if seq.unit == "money":
@@ -738,18 +738,18 @@ pub fn w2_fits(pieces: List[Text], cs: List[Text], at: Int, open: Bool) -> Bool:
 
 # A condition such as 5, ">=5", "<>done" or "a*". op: 0 =, 1 <>, 2 <, 3 <=, 4 >, 5 >=; kind: "value",
 # "pattern", "blank" (empty cells), "nonblank" or "nothing" (empty cells and empty texts).
-pub record Crit2:
+pub record F2Crit:
     op: Int
     kind: Text
     value: FValue
     pieces: List[Text]
     folded: Text
 
-pub fn c2_crit(c: FValue) -> Crit2:
+pub fn c2_crit(c: FValue) -> F2Crit:
     if c.kind == "empty" or c.kind == "missing":
-        return Crit2(0, "value", FValue("number", Decimal(0, 0), "", false), [], "")
+        return F2Crit(0, "value", FValue("number", Decimal(0, 0), "", false), [], "")
     if c.kind != "text":
-        return Crit2(0, "value", c, [], "")
+        return F2Crit(0, "value", c, [], "")
     let s = c.text
     var op = 0
     var skip = 0
@@ -775,29 +775,29 @@ pub fn c2_crit(c: FValue) -> Crit2:
     let rest = text_slice(s, skip, len(s))
     if rest == "":
         if skip == 0:
-            return Crit2(0, "nothing", c, [], "")
+            return F2Crit(0, "nothing", c, [], "")
         if op == 0:
-            return Crit2(0, "blank", c, [], "")
+            return F2Crit(0, "blank", c, [], "")
         if op == 1:
-            return Crit2(1, "nonblank", c, [], "")
+            return F2Crit(1, "nonblank", c, [], "")
     let up = text_upper_native(rest)
     if up == "TRUE" or up == "FALSE":
-        return Crit2(op, "value", fv_bool(up == "TRUE"), [], "")
+        return F2Crit(op, "value", fv_bool(up == "TRUE"), [], "")
     let v = f2_read(rest)
     if v.kind != "error":
-        return Crit2(op, "value", v, [], "")
+        return F2Crit(op, "value", v, [], "")
     if text_slice(rest, 0, 1) == "#":
-        return Crit2(op, "error", fv_text(up), [], "")
+        return F2Crit(op, "error", fv_text(up), [], "")
     if op <= 1 and w2_is(rest):
-        return Crit2(op, "pattern", fv_text(rest), w2_pieces(rest), "")
-    return Crit2(op, "value", fv_text(rest), [], unicode_casefold(rest))
+        return F2Crit(op, "pattern", fv_text(rest), w2_pieces(rest), "")
+    return F2Crit(op, "value", fv_text(rest), [], unicode_casefold(rest))
 
 fn f2_least(a: Int, b: Int) -> Int:
     if a < b:
         return a
     return b
 
-pub fn c2_match(cr: Crit2, cell: FValue) -> Bool:
+pub fn c2_match(cr: F2Crit, cell: FValue) -> Bool:
     let ck = cell.kind
     if cr.kind == "value":
         let want = cr.value

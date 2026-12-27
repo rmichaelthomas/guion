@@ -54,3 +54,7 @@ E_WORKBOOK_INVALID: `a/b` is not a sheet name: 1 to 31 characters without [ ] : 
 E_WORKBOOK_INVALID: a workbook needs at least one sheet
 E_WORKBOOK_FORMAT
 E_WORKBOOK_UNSUPPORTED
+[ArrayFormula(S, CellRange(0, 2, 1, 2))]true
+[ArrayFormula(S, CellRange(0, 2, 1, 2))]true
+E_WORKBOOK_INVALID: an array belongs to the sheet `T`, which is not there
+E_WORKBOOK_INVALID: the array A1:A2 of `S` has no formula in its first cell

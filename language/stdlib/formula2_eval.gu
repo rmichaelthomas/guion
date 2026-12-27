@@ -266,7 +266,7 @@ fn e2_old(id: Int, args: List[FValue], given: FGiven) -> FValue:
     return v
 
 # A function on arguments that are converted: none of its single parameters has several values.
-fn e2_apply(info: F2Info, args0: List[FValue], blocks: List[List[List[FValue]]], given: FGiven, salt: Int) -> FOut:
+fn e2_apply(info: F2Info, args0: List[FValue], blocks: List[List[List[FValue]]], given: FGiven, salt: Int) -> F2Out:
     let id = info.id
     var args = args0
     if info.money:
@@ -293,7 +293,7 @@ fn e2_apply(info: F2Info, args0: List[FValue], blocks: List[List[List[FValue]]],
 
 # A call: arguments are converted to the kinds the parameters take; a range where a single value is
 # taken makes the call once for each of its cells.
-fn e2_call(info: F2Info, args: List[FValue], blocks: List[List[List[FValue]]], given: FGiven, salt: Int) -> FOut:
+fn e2_call(info: F2Info, args: List[FValue], blocks: List[List[List[FValue]]], given: FGiven, salt: Int) -> F2Out:
     let n = len(args)
     let by_condition = info.id == 2
     if by_condition and args[0].kind != "block":
@@ -369,18 +369,18 @@ fn e2_call(info: F2Info, args: List[FValue], blocks: List[List[List[FValue]]], g
             set c = c + 1
         set out = list_push(out, row)
         set r = r + 1
-    return FOut(FValue("block", Decimal(-1, 0), "", false), out)
+    return F2Out(FValue("block", Decimal(-1, 0), "", false), out)
 
 # The cells a formula worked out the place of: from `found`, or the value that asks for them.
-fn e2_need(key: Text, given: FGiven) -> FOut:
+fn e2_need(key: Text, given: FGiven) -> F2Out:
     match map_get(given.found, key):
         Some(rows):
-            return FOut(FValue("block", Decimal(-1, 0), "", false), rows)
+            return F2Out(FValue("block", Decimal(-1, 0), "", false), rows)
         None:
             return f2_one(FValue("need", Decimal(0, 0), key, false))
 
 # OFFSET, INDIRECT and the cells a formula fills: `where` asks for the place instead of the cells.
-fn e2_reach(info: F2Info, args: List[FValue], given: FGiven, where: Bool) -> FOut:
+fn e2_reach(info: F2Info, args: List[FValue], given: FGiven, where: Bool) -> F2Out:
     if args[0].kind == "error":
         return f2_one(args[0])
     if info.id == 750:
@@ -429,7 +429,7 @@ fn e2_reach(info: F2Info, args: List[FValue], given: FGiven, where: Bool) -> FOu
         return f2_one(place)
     return e2_need("at|" + place.text, given)
 
-fn e2_reached(got: FOut, where: Bool) -> FOut:
+fn e2_reached(got: F2Out, where: Bool) -> F2Out:
     if where and got.value.kind == "block":
         return f2_one(got.rows[0][0])
     return got

@@ -397,6 +397,8 @@ struct Pending {
     style: String,
     repeat: u32,
     columns_spanned: u32,
+    /// The rows and columns the cell's formula fills, or 0.
+    matrix: (u32, u32),
     rows_spanned: u32,
     text: String,
     paragraphs: usize,
@@ -695,6 +697,16 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                             style: get("style-name").unwrap_or("").to_owned(),
                             repeat: count("number-columns-repeated"),
                             columns_spanned: count("number-columns-spanned"),
+                            matrix: if get("number-matrix-rows-spanned").is_some()
+                                || get("number-matrix-columns-spanned").is_some()
+                            {
+                                (
+                                    count("number-matrix-rows-spanned"),
+                                    count("number-matrix-columns-spanned"),
+                                )
+                            } else {
+                                (0, 0)
+                            },
                             rows_spanned: count("number-rows-spanned"),
                             text: String::new(),
                             paragraphs: 0,
@@ -790,6 +802,18 @@ pub(super) fn read(parts: &mut dyn Parts, budget: &mut Budget) -> Result<Workboo
                                 last_row: (row + found.rows_spanned - 1).min(MAX_ROWS - 1),
                                 last_column: (column + found.columns_spanned - 1)
                                     .min(MAX_COLUMNS - 1),
+                            });
+                        }
+                        if found.matrix.0 > 0
+                            && !found.formula.is_empty()
+                            && column < MAX_COLUMNS
+                            && row < MAX_ROWS
+                        {
+                            sheet.arrays.push(Range {
+                                first_row: row,
+                                first_column: column,
+                                last_row: (row + found.matrix.0 - 1).min(MAX_ROWS - 1),
+                                last_column: (column + found.matrix.1 - 1).min(MAX_COLUMNS - 1),
                             });
                         }
                         let mut timed = false;

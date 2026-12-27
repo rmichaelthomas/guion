@@ -8,8 +8,8 @@ use super::markup::Markup;
 use super::table::{by_number, numbered, rows_to_write, Table};
 use super::xlsx::BUILTIN_FORMATS;
 use super::{
-    cell_name, column_name, place, range_name, Border, Cell, CellValue, Error, Sheet, Style,
-    StyleSet, Workbook,
+    array_at, array_starts, cell_name, column_name, place, range_name, Border, Cell, CellValue,
+    Error, Range, Sheet, Style, StyleSet, Workbook,
 };
 use std::fmt::Write as _;
 
@@ -292,7 +292,7 @@ struct Writing<'a> {
 }
 
 impl Writing<'_> {
-    fn cell(&mut self, out: &mut String, cell: &Cell) -> Result<(), Error> {
+    fn cell(&mut self, out: &mut String, cell: &Cell, array: Option<Range>) -> Result<(), Error> {
         let plain = Style::default();
         let style = self
             .workbook
@@ -341,7 +341,11 @@ impl Writing<'_> {
         }
         out.push('>');
         if let Some(formula) = formula {
-            out.s("<f>").v(&formula).s("</f>");
+            out.s("<f");
+            if let Some(range) = array {
+                out.s(" t=\"array\"").attr("ref", range_name(&range));
+            }
+            out.s(">").v(&formula).s("</f>");
         }
         if let Some(value) = value {
             out.s("<v>").v(&value).s("</v>");
@@ -399,6 +403,7 @@ impl Writing<'_> {
             }
             out.push_str("</cols>");
         }
+        let arrays = array_starts(sheet);
         out.push_str("<sheetData>");
         let heights = by_number(sheet.row_heights.clone());
         let sized = heights.iter().map(|h| h.0).collect();
@@ -409,7 +414,7 @@ impl Writing<'_> {
             }
             out.push('>');
             for cell in &cells[start..end] {
-                self.cell(&mut out, cell)?;
+                self.cell(&mut out, cell, array_at(&arrays, cell))?;
             }
             out.push_str("</row>");
         }

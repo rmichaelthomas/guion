@@ -754,6 +754,8 @@ native_unicode_segments(Text, Text) -> Result[List[Text], Record[StdError]]
 native_unicode_sort_key(Text, Text) -> Result[Bytes, Record[StdError]]
 native_unicode_version() -> Text
 native_unicode_width(Text) -> Int
+native_workbook_file_read(Bytes, List[Int]) -> Result[Record[WorkbookFile], Record[StdError]]
+native_workbook_file_write(Record[WorkbookFile], Text) -> Result[Bytes, Record[StdError]]
 native_workbook_read(Bytes, List[Int]) -> Result[Record[Workbook], Record[StdError]]
 native_workbook_write(Record[Workbook], Text) -> Result[Bytes, Record[StdError]]
 native_xlsx_shared_strings(Bytes, List[Int]) -> Result[List[Text], Record[StdError]]
@@ -1151,10 +1153,10 @@ std:formula — pub fn formula_refs(f: Formula) -> List[Text]
 std:formula — pub fn formula_ranges(f: Formula) -> List[FRange]
 std:formula — pub fn formula_source(f: Formula) -> Text
 std:formula — pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue
-std:formula2_array — pub fn r2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]], seed: Int) -> FOut
-std:formula2_array — pub fn r2_list(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut
-std:formula2_base — pub fn f2_one(v: FValue) -> FOut
-std:formula2_base — pub fn f2_many(rows: List[List[FValue]]) -> FOut
+std:formula2_array — pub fn r2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]], seed: Int) -> F2Out
+std:formula2_array — pub fn r2_list(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out
+std:formula2_base — pub fn f2_one(v: FValue) -> F2Out
+std:formula2_base — pub fn f2_many(rows: List[List[FValue]]) -> F2Out
 std:formula2_base — pub fn f2_bad() -> FValue
 std:formula2_base — pub fn f2_num_error() -> FValue
 std:formula2_base — pub fn f2_na() -> FValue
@@ -1202,10 +1204,10 @@ std:formula2_base — pub fn a2_text(args: List[FValue], i: Int, otherwise: Text
 std:formula2_base — pub fn a2_rows(args: List[FValue], blocks: List[List[List[FValue]]], i: Int) -> List[List[FValue]]
 std:formula2_base — pub fn a2_cells(args: List[FValue], blocks: List[List[List[FValue]]], i: Int) -> List[FValue]
 std:formula2_base — pub fn f2_first_error(cells: List[FValue]) -> FValue
-std:formula2_base — pub fn s2_fail(v: FValue) -> Seq2
-std:formula2_base — pub fn s2_seq(args: List[FValue], blocks: List[List[List[FValue]]], first: Int, stop: Int, every: Bool) -> Seq2
-std:formula2_base — pub fn s2_cells(cells: List[FValue]) -> Seq2
-std:formula2_base — pub fn s2_out(d: Decimal, seq: Seq2) -> FValue
+std:formula2_base — pub fn s2_fail(v: FValue) -> F2Seq
+std:formula2_base — pub fn s2_seq(args: List[FValue], blocks: List[List[List[FValue]]], first: Int, stop: Int, every: Bool) -> F2Seq
+std:formula2_base — pub fn s2_cells(cells: List[FValue]) -> F2Seq
+std:formula2_base — pub fn s2_out(d: Decimal, seq: F2Seq) -> FValue
 std:formula2_base — pub fn s2_sum(items: List[Decimal]) -> Decimal
 std:formula2_base — pub fn s2_mean(items: List[Decimal]) -> Decimal
 std:formula2_base — pub fn s2_squares(items: List[Decimal]) -> Decimal
@@ -1216,8 +1218,8 @@ std:formula2_base — pub fn f2_same(a: FValue, b: FValue) -> Bool
 std:formula2_base — pub fn w2_is(text: Text) -> Bool
 std:formula2_base — pub fn w2_pieces(pattern: Text) -> List[Text]
 std:formula2_base — pub fn w2_fits(pieces: List[Text], cs: List[Text], at: Int, open: Bool) -> Bool
-std:formula2_base — pub fn c2_crit(c: FValue) -> Crit2
-std:formula2_base — pub fn c2_match(cr: Crit2, cell: FValue) -> Bool
+std:formula2_base — pub fn c2_crit(c: FValue) -> F2Crit
+std:formula2_base — pub fn c2_match(cr: F2Crit, cell: FValue) -> Bool
 std:formula2_date — pub fn y2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue
 std:formula2_dist — pub fn d2_lgamma(x0: Decimal) -> Decimal
 std:formula2_dist — pub fn d2_gamma_lower(a: Decimal, x: Decimal) -> Decimal
@@ -1228,6 +1230,9 @@ std:formula2_dist — pub fn d2_t_upper(t: Decimal, free: Decimal) -> Decimal
 std:formula2_dist — pub fn d2_f_upper(x: Decimal, a: Decimal, b: Decimal) -> Decimal
 std:formula2_dist — pub fn d2_call(id: Int, args: List[FValue]) -> FValue
 std:formula2_eval — pub fn f2_answer(f: Formula, given: FGiven) -> FAnswer
+std:formula2_file — pub fn formula_one_cell(source: Text, many: List[Text]) -> Result[Text, FormulaError]
+std:formula2_file — pub fn formula_from_file(text: Text, format: Text) -> Result[SheetFormula, FormulaError]
+std:formula2_file — pub fn formula_to_file(source: Text, names: Map[Text, Text], many: List[Text], format: Text) -> Result[FileFormula, FormulaError]
 std:formula2_format — pub fn formula_text(value: FValue, code: Text) -> FValue
 std:formula2_help — pub fn formula_functions() -> List[FormulaHelp]
 std:formula2_math — pub fn m2_gcd(a: Int, b: Int) -> Int
@@ -1240,10 +1245,15 @@ std:formula2_math — pub fn m2_random_whole(seed: Int, low: Int, high: Int) -> 
 std:formula2_math — pub fn fu_sign(x: Decimal) -> Int
 std:formula2_math — pub fn m2_call(id: Int, args: List[FValue], seed: Int) -> FValue
 std:formula2_money — pub fn o2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
+std:formula2_names — pub fn m3_to_file(name: Text, format: Text) -> Text
+std:formula2_names — pub fn m3_from_ods(name: Text) -> Text
 std:formula2_registry — pub fn f2_lookup(name: Text) -> Option[F2Info]
 std:formula2_sheet — pub fn f2_from_sheet(text: Text, separator: Text) -> Result[List[List[Text]], FormulaError]
+std:formula2_sheet — pub fn f2_from_words(text: Text, separator: Text, format: Text) -> Result[List[List[Text]], FormulaError]
 std:formula2_sheet — pub fn f2_replace(source: Text, keys: Map[Text, Text], texts: Map[Text, Text]) -> Result[Text, FormulaError]
+std:formula2_sheet — pub fn f2_shown_name(name: Text) -> Text
 std:formula2_sheet — pub fn f2_to_sheet(source: Text, names: Map[Text, Text], separator: Text) -> Result[Text, FormulaError]
+std:formula2_sheet — pub fn f2_to_words(source: Text, names: Map[Text, Text], format: Text) -> Result[Text, FormulaError]
 std:formula2_stats — pub fn s2_median(sorted: List[Decimal]) -> Decimal
 std:formula2_stats — pub fn s2_subtotal(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
 std:formula2_stats — pub fn s2_logical(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue
@@ -1941,6 +1951,9 @@ std:workbook — pub fn workbook_read_limited(data: Bytes, limits: WorkbookLimit
 std:workbook — pub fn workbook_read(data: Bytes) -> Result[Workbook, StdError]
 std:workbook — pub fn workbook_write(workbook: Workbook) -> Result[Bytes, StdError]
 std:workbook — pub fn workbook_write_ods(workbook: Workbook) -> Result[Bytes, StdError]
+std:workbook — pub fn workbook_file_read(data: Bytes) -> Result[WorkbookFile, StdError]
+std:workbook — pub fn workbook_file_read_limited(data: Bytes, limits: WorkbookLimits) -> Result[WorkbookFile, StdError]
+std:workbook — pub fn workbook_file_write(file: WorkbookFile, format: Text) -> Result[Bytes, StdError]
 std:workbook — pub fn cell_border(line: Text = "", color: Text = "") -> CellBorder
 std:workbook — pub fn cell_style() -> CellStyle
 std:workbook — pub fn cell_new(row: Int, column: Int, value: CellValue) -> Cell
@@ -2317,6 +2330,7 @@ E_FONT_MISSING
 E_FONT_TABLE
 E_FONT_TRUNCATED
 E_FORMULA_ARITY
+E_FORMULA_FILE
 E_FORMULA_FUNCTION
 E_FORMULA_LIMIT
 E_FORMULA_RANGE
@@ -3107,4 +3121,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:bf8bf421fd7d9a19290db882b35df5f6285ebb2bec8cadf64a5440be389438dd. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:9848977a7b301e2a6e605ced9e6f29959ca415538ca5c638621db943db3b8dbf. Validated by `cargo xtask agent-reference --check`. -->

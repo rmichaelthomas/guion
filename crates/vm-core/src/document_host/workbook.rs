@@ -1,4 +1,4 @@
-//! `WorkbookRead` and `WorkbookWrite`: `guion-office`'s workbooks, with the packages read and
+//! `WorkbookRead`, `WorkbookWrite` and the two with array formulas: `guion-office`'s workbooks, with the packages read and
 //! written by this crate's zip. The records here are those of `std:workbook`.
 
 use std::io::Cursor;
@@ -8,7 +8,7 @@ use super::{failure, success, too_large, Operands};
 use crate::zip::{Kind, Method, Writer};
 use crate::{Budget, VmLimits};
 use guion_model::{RuntimeError, Value};
-use guion_workbook::{self as workbook, value, CellValue, Error, Limits};
+use guion_workbook::{self as workbook, CellValue, Error, Limits};
 
 /// Every entry's time: 1980-01-01, the first a zip file can hold, so a workbook's bytes do not
 /// depend on when it was written.
@@ -25,6 +25,7 @@ pub(super) fn read(
     operands: &Operands,
     vm: &VmLimits,
     budget: &Budget,
+    record_of: fn(workbook::Workbook) -> Value,
 ) -> Result<Value, RuntimeError> {
     let data = operands.bytes(0)?;
     let [max_bytes, max_parts, max_cells, max_sheets, max_styles, max_text] = operands.sizes(1)?;
@@ -55,7 +56,8 @@ pub(super) fn read(
             .cells
             .len()
             .max(sheet.merged.len())
-            .max(sheet.row_heights.len());
+            .max(sheet.row_heights.len())
+            .max(sheet.arrays.len());
         if longest > vm.max_collection_items {
             return Ok(refused(Error::limit(
                 "cells in one sheet than the runtime's largest list",
@@ -74,13 +76,16 @@ pub(super) fn read(
             size = size.saturating_add(CELL_WEIGHT + said + cell.formula.len());
         }
         size = size.saturating_add(
-            256 * (sheet.merged.len() + sheet.column_widths.len() + sheet.row_heights.len()),
+            256 * (sheet.merged.len()
+                + sheet.column_widths.len()
+                + sheet.row_heights.len()
+                + sheet.arrays.len()),
         );
     }
     if !budget.allocate(size) {
         return Ok(too_large("E_WORKBOOK_LIMIT"));
     }
-    Ok(success(value::record_of(found)))
+    Ok(success(record_of(found)))
 }
 
 // ---- Writing ------------------------------------------------------------------------------------
@@ -112,9 +117,10 @@ pub(super) fn write(
     operands: &Operands,
     vm: &VmLimits,
     budget: &Budget,
+    workbook_of: fn(&Value) -> Result<workbook::Workbook, &'static str>,
 ) -> Result<Value, RuntimeError> {
     let format = operands.text(1)?;
-    let found = value::workbook_of(&operands.values[0]).map_err(|what| operands.invalid(what))?;
+    let found = workbook_of(&operands.values[0]).map_err(|what| operands.invalid(what))?;
     let parts = match workbook::write(&found, format) {
         Ok(parts) => parts,
         Err(error) => return Ok(refused(error)),

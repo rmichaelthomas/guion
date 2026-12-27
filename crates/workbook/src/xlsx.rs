@@ -9,7 +9,7 @@ use super::dates::{self, Shows};
 use super::table::{by_number, Table};
 use super::{
     finish_sheet, parse_cell, parse_range, shift_formula, Border, Budget, Cell, CellValue, Error,
-    Name, Sheet, Style, StyleSet, Workbook, MAX_COLUMNS, MAX_ROWS,
+    Name, Range, Sheet, Style, StyleSet, Workbook, MAX_COLUMNS, MAX_ROWS,
 };
 use guion_office::xml::{parse, Node};
 use guion_office::Parts;
@@ -525,6 +525,7 @@ struct Pending {
     inline: Option<String>,
     formula: String,
     shared: Option<String>,
+    array: Option<Range>,
     has_formula: bool,
 }
 
@@ -766,6 +767,9 @@ fn sheet(
                     }
                     (Some(Within::Cell), "f") => {
                         cell.has_formula = get("t") != Some("dataTable");
+                        if get("t") == Some("array") {
+                            cell.array = get("ref").and_then(parse_range);
+                        }
                         if get("t") == Some("shared") {
                             cell.shared = get("si").map(str::to_owned);
                         }
@@ -796,8 +800,15 @@ fn sheet(
             }
             Piece::End => {
                 if open.pop() == Some(Within::Cell) {
+                    let array = cell.array.take();
                     let done =
                         finish_cell(std::mem::take(&mut cell), context, &mut shared, budget)?;
+                    if let Some(range) = array.filter(|r| {
+                        !done.formula.is_empty()
+                            && (r.first_row, r.first_column) == (done.row, done.column)
+                    }) {
+                        sheet.arrays.push(range);
+                    }
                     sheet.cells.push(done);
                 }
             }

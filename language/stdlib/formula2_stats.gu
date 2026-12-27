@@ -166,7 +166,7 @@ fn s2_kind(kind: Int, cells: List[FValue]) -> FValue:
         return seq.err
     return s2_kind_seq(kind, seq)
 
-fn s2_kind_seq(kind: Int, seq: Seq2) -> FValue:
+fn s2_kind_seq(kind: Int, seq: F2Seq) -> FValue:
     match kind:
         1:
             return s2_out(s2_mean(seq.items), seq)
@@ -191,13 +191,13 @@ fn s2_kind_seq(kind: Int, seq: Seq2) -> FValue:
         _:
             return f2_bad()
 
-fn s2_out_or_zero(d: Decimal, seq: Seq2) -> FValue:
+fn s2_out_or_zero(d: Decimal, seq: F2Seq) -> FValue:
     if len(seq.items) == 0:
         return fu_int_value(0)
     return s2_out(d, seq)
 
 # A standard deviation: money for money, days for dates.
-fn s2_spread(seq: Seq2, sample: Bool) -> FValue:
+fn s2_spread(seq: F2Seq, sample: Bool) -> FValue:
     let d = q_sqrt(s2_variance(seq.items, sample))
     if seq.unit == "money":
         return s2_out(d, seq)
@@ -280,7 +280,7 @@ fn s2_aggregate(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
 # ---- Conditions ------------------------------------------------------------------------------------------
 
 # The cells of `take` (or of the first range) beside which every condition holds.
-fn s2_picked(take: List[List[FValue]], tests: List[List[List[FValue]]], crits: List[Crit2]) -> List[FValue]:
+fn s2_picked(take: List[List[FValue]], tests: List[List[List[FValue]]], crits: List[F2Crit]) -> List[FValue]:
     var out: List[FValue] = []
     let rows = tests[0]
     var r = 0
@@ -307,7 +307,7 @@ fn s2_same_shape(a: List[List[FValue]], b: List[List[FValue]]) -> Bool:
 
 fn s2_conditions(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
     var tests: List[List[List[FValue]]] = []
-    var crits: List[Crit2] = []
+    var crits: List[F2Crit] = []
     var take: List[List[FValue]] = []
     let single = id == 420 or id == 422 or id == 424
     var i = 0
@@ -355,28 +355,28 @@ fn s2_conditions(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) 
 
 # ---- Two ranges beside each other ------------------------------------------------------------------------
 
-record Pairs:
+record F2Pairs:
     x: List[Decimal]
     y: List[Decimal]
     err: FValue
 
 # The pairs of numbers of two ranges, by their places; a place where one is not a number is left out.
-fn s2_pairs(a: List[FValue], b: List[FValue]) -> Pairs:
+fn s2_pairs(a: List[FValue], b: List[FValue]) -> F2Pairs:
     var x: List[Decimal] = []
     var y: List[Decimal] = []
     if len(a) != len(b):
-        return Pairs(x, y, f2_na())
+        return F2Pairs(x, y, f2_na())
     var i = 0
     while i < len(a):
         if a[i].kind == "error":
-            return Pairs(x, y, a[i])
+            return F2Pairs(x, y, a[i])
         if b[i].kind == "error":
-            return Pairs(x, y, b[i])
+            return F2Pairs(x, y, b[i])
         if s2_numbers([a[i], b[i]]) == 2:
             set x = list_push(x, f2_number(a[i]).number)
             set y = list_push(y, f2_number(b[i]).number)
         set i = i + 1
-    return Pairs(x, y, fv_empty())
+    return F2Pairs(x, y, fv_empty())
 
 # The sum of the products of the distances from the two means.
 fn s2_products(x: List[Decimal], y: List[Decimal]) -> Decimal:

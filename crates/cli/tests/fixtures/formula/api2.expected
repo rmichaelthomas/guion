@@ -36,7 +36,7 @@
 =IF(A1,,)  ->  if(ref("A1"), , )  [A1]
 =NOW( )  ->  now()  ->  =NOW()
 ='It''s'!A1  ->  ref("It's!A1")  [It's!A1]
-='[a.xlsx]S'!A1  !E_FORMULA_SYNTAX 1 12 a cell of another file cannot be read
+='[a.xlsx]S'!A1  ->  ref("[a.xlsx]S!A1")  [[a.xlsx]S!A1]
 =Costs!  !E_FORMULA_SYNTAX 1 7 a cell is expected after a sheet's name
 ={1,2;3}  !E_FORMULA_SYNTAX 1 8 every row between { and } has as many values as the first
 ={1,A1}  !E_FORMULA_SYNTAX 4 6 only numbers, texts, TRUE and FALSE stand between { and }
@@ -200,5 +200,143 @@ General  =  -1234.565  0.375  0
 00-00  =  -12-35  00-00  00-00
 @  =  -1234.565  0.375  0
 417 functions, versions [1, 2]
+---- in files
+A1:A3*2  ->  range(ref("A1"), ref("A3")) * 2
+  in one cell  single_(range(ref("A1"), ref("A3"))) * 2
+  xlsx  one value  A1:A3*2
+  ods  one value  A1:A3*2
+  xlsx  array  A1:A3*2
+  ods  array  A1:A3*2
+SUM(A1:A3*2)  ->  sum(range(ref("A1"), ref("A3")) * 2)
+  in one cell  sum(single_(range(ref("A1"), ref("A3"))) * 2)
+  xlsx  one value  SUM(A1:A3*2)
+  ods  one value  SUM(A1:A3*2)
+  xlsx  array  SUM(A1:A3*2)
+  ods  array  SUM(A1:A3*2)
+SUMPRODUCT((A1:A3>1)*B1:B3)  ->  sumproduct((range(ref("A1"), ref("A3")) > 1) * range(ref("B1"), ref("B3")))
+  in one cell  sumproduct((range(ref("A1"), ref("A3")) > 1) * range(ref("B1"), ref("B3")))
+  xlsx  one value  SUMPRODUCT((A1:A3>1)*B1:B3)
+  ods  one value  SUMPRODUCT((A1:A3>1)*B1:B3)
+  xlsx  one value  SUMPRODUCT((A1:A3>1)*B1:B3)
+  ods  one value  SUMPRODUCT((A1:A3>1)*B1:B3)
+SUM(IF(A1:A3>1,B1:B3))  ->  sum(if(range(ref("A1"), ref("A3")) > 1, range(ref("B1"), ref("B3"))))
+  in one cell  sum(if(single_(range(ref("A1"), ref("A3"))) > 1, range(ref("B1"), ref("B3"))))
+  xlsx  one value  SUM(IF(A1:A3>1,B1:B3))
+  ods  one value  SUM(IF(A1:A3>1,B1:B3))
+  xlsx  array  SUM(IF(A1:A3>1,B1:B3))
+  ods  array  SUM(IF(A1:A3>1,B1:B3))
+VLOOKUP(A:A,Costs!A:B,2,0)  ->  vlookup(range(ref("A"), ref("A")), range(ref("Costs!A"), ref("Costs!B")), 2, 0)
+  in one cell  vlookup(single_(range(ref("A"), ref("A"))), range(ref("Costs!A"), ref("Costs!B")), 2, 0)
+  xlsx  one value  VLOOKUP(A:A,Costs!A:B,2,0)
+  ods  one value  VLOOKUP(A:A,Costs!A:B,2,0)
+  xlsx  array  VLOOKUP(A:A,Costs!A:B,2,0)
+  ods  array  VLOOKUP(A:A,Costs!A:B,2,0)
+LOOKUP(2,1/(A1:A9<>""),B1:B9)  ->  lookup(2, 1 / (range(ref("A1"), ref("A9")) != ""), range(ref("B1"), ref("B9")))
+  in one cell  lookup(2, 1 / (range(ref("A1"), ref("A9")) != ""), range(ref("B1"), ref("B9")))
+  xlsx  one value  LOOKUP(2,1/(A1:A9<>""),B1:B9)
+  ods  one value  LOOKUP(2,1/(A1:A9<>""),B1:B9)
+  xlsx  one value  LOOKUP(2,1/(A1:A9<>""),B1:B9)
+  ods  one value  LOOKUP(2,1/(A1:A9<>""),B1:B9)
+IF(A1>1,SUM(B1:B3),C1:C3)  ->  if(ref("A1") > 1, sum(range(ref("B1"), ref("B3"))), range(ref("C1"), ref("C3")))
+  in one cell  single_(if(ref("A1") > 1, sum(range(ref("B1"), ref("B3"))), range(ref("C1"), ref("C3"))))
+  xlsx  one value  IF(A1>1,SUM(B1:B3),C1:C3)
+  ods  one value  IF(A1>1,SUM(B1:B3),C1:C3)
+  xlsx  array  IF(A1>1,SUM(B1:B3),C1:C3)
+  ods  array  IF(A1>1,SUM(B1:B3),C1:C3)
+ROW(A1:A3)  ->  row(range(ref("A1"), ref("A3")))
+  in one cell  single_(row(range(ref("A1"), ref("A3"))))
+  xlsx  one value  ROW(A1:A3)
+  ods  one value  ROW(A1:A3)
+  xlsx  array  ROW(A1:A3)
+  ods  array  ROW(A1:A3)
+TRANSPOSE(A1:B2)  ->  transpose(range(ref("A1"), ref("B2")))
+  in one cell  single_(transpose(range(ref("A1"), ref("B2"))))
+  xlsx  one value  TRANSPOSE(A1:B2)
+  ods  one value  TRANSPOSE(A1:B2)
+  xlsx  array  TRANSPOSE(A1:B2)
+  ods  array  TRANSPOSE(A1:B2)
+COUNTIF(A1:A9,A1:A9)  ->  countif(range(ref("A1"), ref("A9")), range(ref("A1"), ref("A9")))
+  in one cell  countif(range(ref("A1"), ref("A9")), single_(range(ref("A1"), ref("A9"))))
+  xlsx  one value  COUNTIF(A1:A9,A1:A9)
+  ods  one value  COUNTIF(A1:A9,A1:A9)
+  xlsx  array  COUNTIF(A1:A9,A1:A9)
+  ods  array  COUNTIF(A1:A9,A1:A9)
+Several*2  ->  ref("@Several") * 2
+  in one cell  single_(ref("@Several")) * 2
+  xlsx  one value  Several*2
+  ods  one value  Several*2
+  xlsx  array  Several*2
+  ods  array  Several*2
+Rate*2  ->  ref("@Rate") * 2
+  in one cell  ref("@Rate") * 2
+  xlsx  one value  Rate*2
+  ods  one value  Rate*2
+  xlsx  one value  Rate*2
+  ods  one value  Rate*2
+_xlfn.LET(_xlpm.x,A1,_xlpm.x*A1:A3)  ->  let(x, ref("A1"), x * range(ref("A1"), ref("A3")))
+  in one cell  let(x, ref("A1"), x * single_(range(ref("A1"), ref("A3"))))
+  xlsx  one value  _xlfn.LET(_xlpm.x,A1,_xlpm.x*A1:A3)
+  ods  one value  COM.MICROSOFT.LET(x,A1,x*A1:A3)
+  xlsx  array  _xlfn.LET(_xlpm.x,A1,_xlpm.x*A1:A3)
+  ods  array  COM.MICROSOFT.LET(x,A1,x*A1:A3)
+_xlfn.SINGLE(A1:A3)+1  ->  single_(range(ref("A1"), ref("A3"))) + 1
+  in one cell  single_(range(ref("A1"), ref("A3"))) + 1
+  xlsx  one value  A1:A3+1
+  ods  one value  A1:A3+1
+  xlsx  one value  A1:A3+1
+  ods  one value  A1:A3+1
+SUM(_xlfn.ANCHORARRAY(A1))  ->  sum(spill_(ref("A1")))
+  in one cell  sum(spill_(ref("A1")))
+  xlsx  one value  SUM(_xlfn.ANCHORARRAY(A1))
+  ods  !a file of this kind has no function ANCHORARRAY
+  xlsx  one value  SUM(_xlfn.ANCHORARRAY(A1))
+  ods  !a file of this kind has no function ANCHORARRAY
+_xlfn._xlws.FILTER(A1:A9,B1:B9>1)  ->  filter(range(ref("A1"), ref("A9")), range(ref("B1"), ref("B9")) > 1)
+  in one cell  single_(filter(range(ref("A1"), ref("A9")), range(ref("B1"), ref("B9")) > 1))
+  xlsx  one value  _xlfn._xlws.FILTER(A1:A9,B1:B9>1)
+  ods  one value  COM.MICROSOFT.FILTER(A1:A9,B1:B9>1)
+  xlsx  array  _xlfn._xlws.FILTER(A1:A9,B1:B9>1)
+  ods  array  COM.MICROSOFT.FILTER(A1:A9,B1:B9>1)
+'[a.xlsx]S'!A1  !E_FORMULA_SHEET_REF a cell of another file cannot be read
+'Jan:Mar'!A1  !E_FORMULA_SHEET_REF cells of several sheets at once cannot be read
+SUM(Jan:Mar!A1)  !E_FORMULA_SHEET_REF cells of several sheets at once cannot be read
+AND(A1>1,NOT(OR(A2:A3>1)))  ->  and(ref("A1") > 1, not(or(range(ref("A2"), ref("A3")) > 1)))
+  in one cell  and(ref("A1") > 1, not(or(single_(range(ref("A2"), ref("A3"))) > 1)))
+  xlsx  one value  AND(A1>1,NOT(OR(A2:A3>1)))
+  ods  one value  AND(A1>1,NOT(OR(A2:A3>1)))
+  xlsx  array  AND(A1>1,NOT(OR(A2:A3>1)))
+  ods  array  AND(A1>1,NOT(OR(A2:A3>1)))
+=@A1:A3  ->  single_(range(ref("A1"), ref("A3")))  ->  =@A1:A3
+  xlsx  one value  A1:A3
+  ods  one value  A1:A3
+=@A1*2  ->  ref("A1") * 2  ->  =A1*2
+  xlsx  one value  A1*2
+  ods  one value  A1*2
+=-@Rate^2  ->  hat_(-single_(ref("@Rate")), 2)  ->  =-@Rate^2
+  xlsx  array  -_xlfn.SINGLE(Rate)^2
+  ods  !a file of this kind has no function SINGLE
+=@SEQUENCE(3)  ->  single_(sequence(3))  ->  =@SEQUENCE(3)
+  xlsx  one value  _xlfn.SEQUENCE(3)
+  ods  one value  COM.MICROSOFT.SEQUENCE(3)
+=JOIN(",",A1:A3)  ->  join(",", range(ref("A1"), ref("A3")))  ->  =JOIN(",",A1:A3)
+  xlsx  one value  _xlfn.TEXTJOIN(",",FALSE,A1:A3)
+    reads as textjoin(",", false, range(ref("A1"), ref("A3")))
+  ods  one value  COM.MICROSOFT.TEXTJOIN(",",FALSE,A1:A3)
+    reads as textjoin(",", false, range(ref("A1"), ref("A3")))
+=SPLIT("a b"," ")  ->  split("a b", " ")  ->  =SPLIT("a b"," ")
+  xlsx  !a file of this kind has no function SPLIT
+  ods  !a file of this kind has no function SPLIT
+=FDIST(1,2,3)+F.DIST(1,2,3,TRUE)  ->  fdist(1, 2, 3) + f_dist(1, 2, 3, true)  ->  =FDIST(1,2,3)+F.DIST(1,2,3,TRUE)
+  xlsx  one value  FDIST(1,2,3)+_xlfn.F.DIST(1,2,3,TRUE)
+  ods  one value  LEGACY.FDIST(1,2,3)+FDIST(1,2,3,TRUE)
+=ARRAYFORMULA(A1:A3*2)  ->  arrayformula(range(ref("A1"), ref("A3")) * 2)  ->  =ARRAYFORMULA(A1:A3*2)
+  xlsx  array  A1:A3*2
+    reads as range(ref("A1"), ref("A3")) * 2
+  ods  array  A1:A3*2
+    reads as range(ref("A1"), ref("A3")) * 2
+=(@(A1:A3*2))  ->  (single_((range(ref("A1"), ref("A3")) * 2)))  ->  =(@(A1:A3*2))
+  xlsx  array  (_xlfn.SINGLE((A1:A3*2)))
+  ods  !a file of this kind has no function SINGLE
+an operator, a comma or a closing parenthesis is expected here
 ---- version 1 as it was
 number 11

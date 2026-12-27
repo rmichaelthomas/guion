@@ -110,6 +110,30 @@ fn main() -> Int:
     for c in ["0", "0.00", "#,##0.00", "0%", "0.0E+0", "# ??/??", "# ?/8", "$#,##0;[Red]-$#,##0", "0.00_);(0.00)", "yyyy", "General", "\"n: \"0", "00-00", "@"]:
         print(c + "  =  " + formula_text(fv_number(num("-1234.565")), c).text + "  " + formula_text(fv_number(num("0.375")), c).text + "  " + formula_text(fv_number(num("0")), c).text)
     print(f"{len(formula_functions())} functions, versions {formula_versions()}")
+    print("---- in files")
+    for t in ["A1:A3*2", "SUM(A1:A3*2)", "SUMPRODUCT((A1:A3>1)*B1:B3)", "SUM(IF(A1:A3>1,B1:B3))", "VLOOKUP(A:A,Costs!A:B,2,0)", "LOOKUP(2,1/(A1:A9<>\"\"),B1:B9)", "IF(A1>1,SUM(B1:B3),C1:C3)", "ROW(A1:A3)", "TRANSPOSE(A1:B2)", "COUNTIF(A1:A9,A1:A9)", "Several*2", "Rate*2", "_xlfn.LET(_xlpm.x,A1,_xlpm.x*A1:A3)", "_xlfn.SINGLE(A1:A3)+1", "SUM(_xlfn.ANCHORARRAY(A1))", "_xlfn._xlws.FILTER(A1:A9,B1:B9>1)", "'[a.xlsx]S'!A1", "'Jan:Mar'!A1", "SUM(Jan:Mar!A1)", "AND(A1>1,NOT(OR(A2:A3>1)))"]:
+        match formula_from_file(t, "xlsx"):
+            Err(e):
+                print(t + "  !" + e.code + " " + e.message)
+            Ok(read):
+                print(t + "  ->  " + read.source)
+                match formula_one_cell(read.source, ["@Several"]):
+                    Err(e):
+                        print("  !" + e.message)
+                    Ok(one):
+                        print("  in one cell  " + one)
+                        for source in [one, read.source]:
+                            for format in ["xlsx", "ods"]:
+                                in_file(source, format)
+    for t in ["=@A1:A3", "=@A1*2", "=-@Rate^2", "=@SEQUENCE(3)", "=JOIN(\",\",A1:A3)", "=SPLIT(\"a b\",\" \")", "=FDIST(1,2,3)+F.DIST(1,2,3,TRUE)", "=ARRAYFORMULA(A1:A3*2)", "=(@(A1:A3*2))"]:
+        match formula_from_spreadsheet(t, ",", 2):
+            Err(e):
+                print(t + "  !" + e.message)
+            Ok(read):
+                print(t + "  ->  " + read.source + "  ->  " + result_text(formula_to_spreadsheet(read.source, 2, {}, ",")))
+                for format in ["xlsx", "ods"]:
+                    in_file(read.source, format)
+    print(result_text(formula_one_cell("(1) and (2)", [])))
     print("---- version 1 as it was")
     match formula_compile("sum(ref(\"a\"), 1) + power(2, 3)", 1):
         Ok(f):
@@ -117,6 +141,25 @@ fn main() -> Int:
         Err(e):
             print(e.message)
     return 0
+
+fn in_file(source: Text, format: Text) -> Unit:
+    match formula_to_file(source, {}, ["@Several"], format):
+        Err(e):
+            print("  " + format + "  !" + e.message)
+        Ok(f):
+            var way = "one value"
+            if f.array:
+                set way = "array"
+            print("  " + format + "  " + way + "  " + f.text)
+            match formula_from_file(f.text, format):
+                Err(e):
+                    print("    !" + e.message)
+                Ok(back):
+                    var again = back.source
+                    if not f.array:
+                        set again = result_text(formula_one_cell(again, ["@Several"]))
+                    if again != source:
+                        print("    reads as " + again)
 
 fn result_text(r: Result[Text, FormulaError]) -> Text:
     match r:

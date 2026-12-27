@@ -10,263 +10,263 @@ import "std:formula2_math"
 
 # A unit: what it measures, and how many of that measure's own unit (the gram, metre, second, pascal,
 # newton, joule, watt, tesla, litre, square metre, bit, metre per second) it is.
-record UnitSize:
+record F2UnitSize:
     measure: Text
     size: Text
     prefixes: Bool
 
-fn u2_unit(name: Text) -> Option[UnitSize]:
+fn u2_unit(name: Text) -> Option[F2UnitSize]:
     match name:
         "g":
-            return Some(UnitSize("mass", "1", true))
+            return Some(F2UnitSize("mass", "1", true))
         "sg":
-            return Some(UnitSize("mass", "14593.90293720636", false))
+            return Some(F2UnitSize("mass", "14593.90293720636", false))
         "lbm":
-            return Some(UnitSize("mass", "453.59237", false))
+            return Some(F2UnitSize("mass", "453.59237", false))
         "u":
-            return Some(UnitSize("mass", "1.6605390666e-24", true))
+            return Some(F2UnitSize("mass", "1.6605390666e-24", true))
         "ozm":
-            return Some(UnitSize("mass", "28.349523125", false))
+            return Some(F2UnitSize("mass", "28.349523125", false))
         "grain":
-            return Some(UnitSize("mass", "0.06479891", false))
+            return Some(F2UnitSize("mass", "0.06479891", false))
         "cwt":
-            return Some(UnitSize("mass", "45359.237", false))
+            return Some(F2UnitSize("mass", "45359.237", false))
         "shweight":
-            return Some(UnitSize("mass", "45359.237", false))
+            return Some(F2UnitSize("mass", "45359.237", false))
         "uk_cwt":
-            return Some(UnitSize("mass", "50802.34544", false))
+            return Some(F2UnitSize("mass", "50802.34544", false))
         "lcwt":
-            return Some(UnitSize("mass", "50802.34544", false))
+            return Some(F2UnitSize("mass", "50802.34544", false))
         "hweight":
-            return Some(UnitSize("mass", "50802.34544", false))
+            return Some(F2UnitSize("mass", "50802.34544", false))
         "stone":
-            return Some(UnitSize("mass", "6350.29318", false))
+            return Some(F2UnitSize("mass", "6350.29318", false))
         "ton":
-            return Some(UnitSize("mass", "907184.74", false))
+            return Some(F2UnitSize("mass", "907184.74", false))
         "uk_ton":
-            return Some(UnitSize("mass", "1016046.9088", false))
+            return Some(F2UnitSize("mass", "1016046.9088", false))
         "LTON":
-            return Some(UnitSize("mass", "1016046.9088", false))
+            return Some(F2UnitSize("mass", "1016046.9088", false))
         "brton":
-            return Some(UnitSize("mass", "1016046.9088", false))
+            return Some(F2UnitSize("mass", "1016046.9088", false))
         "m":
-            return Some(UnitSize("distance", "1", true))
+            return Some(F2UnitSize("distance", "1", true))
         "mi":
-            return Some(UnitSize("distance", "1609.344", false))
+            return Some(F2UnitSize("distance", "1609.344", false))
         "Nmi":
-            return Some(UnitSize("distance", "1852", false))
+            return Some(F2UnitSize("distance", "1852", false))
         "in":
-            return Some(UnitSize("distance", "0.0254", false))
+            return Some(F2UnitSize("distance", "0.0254", false))
         "ft":
-            return Some(UnitSize("distance", "0.3048", false))
+            return Some(F2UnitSize("distance", "0.3048", false))
         "yd":
-            return Some(UnitSize("distance", "0.9144", false))
+            return Some(F2UnitSize("distance", "0.9144", false))
         "ang":
-            return Some(UnitSize("distance", "1e-10", true))
+            return Some(F2UnitSize("distance", "1e-10", true))
         "ell":
-            return Some(UnitSize("distance", "1.143", false))
+            return Some(F2UnitSize("distance", "1.143", false))
         "ly":
-            return Some(UnitSize("distance", "9460730472580800", true))
+            return Some(F2UnitSize("distance", "9460730472580800", true))
         "parsec":
-            return Some(UnitSize("distance", "30856775814913672.789139379577965", true))
+            return Some(F2UnitSize("distance", "30856775814913672.789139379577965", true))
         "pc":
-            return Some(UnitSize("distance", "30856775814913672.789139379577965", true))
+            return Some(F2UnitSize("distance", "30856775814913672.789139379577965", true))
         "Picapt":
-            return Some(UnitSize("distance", "0.00035277777777777777777777777777778", false))
+            return Some(F2UnitSize("distance", "0.00035277777777777777777777777777778", false))
         "Pica":
-            return Some(UnitSize("distance", "0.00035277777777777777777777777777778", false))
+            return Some(F2UnitSize("distance", "0.00035277777777777777777777777777778", false))
         "pica":
-            return Some(UnitSize("distance", "0.0042333333333333333333333333333333", false))
+            return Some(F2UnitSize("distance", "0.0042333333333333333333333333333333", false))
         "survey_mi":
-            return Some(UnitSize("distance", "1609.3472186944373888747777495554991", false))
+            return Some(F2UnitSize("distance", "1609.3472186944373888747777495554991", false))
         "yr":
-            return Some(UnitSize("time", "31557600", false))
+            return Some(F2UnitSize("time", "31557600", false))
         "day":
-            return Some(UnitSize("time", "86400", false))
+            return Some(F2UnitSize("time", "86400", false))
         "d":
-            return Some(UnitSize("time", "86400", false))
+            return Some(F2UnitSize("time", "86400", false))
         "hr":
-            return Some(UnitSize("time", "3600", false))
+            return Some(F2UnitSize("time", "3600", false))
         "mn":
-            return Some(UnitSize("time", "60", false))
+            return Some(F2UnitSize("time", "60", false))
         "min":
-            return Some(UnitSize("time", "60", false))
+            return Some(F2UnitSize("time", "60", false))
         "sec":
-            return Some(UnitSize("time", "1", true))
+            return Some(F2UnitSize("time", "1", true))
         "s":
-            return Some(UnitSize("time", "1", true))
+            return Some(F2UnitSize("time", "1", true))
         "Pa":
-            return Some(UnitSize("pressure", "1", true))
+            return Some(F2UnitSize("pressure", "1", true))
         "p":
-            return Some(UnitSize("pressure", "1", true))
+            return Some(F2UnitSize("pressure", "1", true))
         "atm":
-            return Some(UnitSize("pressure", "101325", true))
+            return Some(F2UnitSize("pressure", "101325", true))
         "at":
-            return Some(UnitSize("pressure", "101325", true))
+            return Some(F2UnitSize("pressure", "101325", true))
         "mmHg":
-            return Some(UnitSize("pressure", "133.322", true))
+            return Some(F2UnitSize("pressure", "133.322", true))
         "psi":
-            return Some(UnitSize("pressure", "6894.7572931683613367226734453469", false))
+            return Some(F2UnitSize("pressure", "6894.7572931683613367226734453469", false))
         "Torr":
-            return Some(UnitSize("pressure", "133.32236842105263157894736842105", false))
+            return Some(F2UnitSize("pressure", "133.32236842105263157894736842105", false))
         "N":
-            return Some(UnitSize("force", "1", true))
+            return Some(F2UnitSize("force", "1", true))
         "dyn":
-            return Some(UnitSize("force", "0.00001", true))
+            return Some(F2UnitSize("force", "0.00001", true))
         "dy":
-            return Some(UnitSize("force", "0.00001", true))
+            return Some(F2UnitSize("force", "0.00001", true))
         "lbf":
-            return Some(UnitSize("force", "4.4482216152605", false))
+            return Some(F2UnitSize("force", "4.4482216152605", false))
         "pond":
-            return Some(UnitSize("force", "0.00980665", true))
+            return Some(F2UnitSize("force", "0.00980665", true))
         "J":
-            return Some(UnitSize("energy", "1", true))
+            return Some(F2UnitSize("energy", "1", true))
         "e":
-            return Some(UnitSize("energy", "0.0000001", true))
+            return Some(F2UnitSize("energy", "0.0000001", true))
         "c":
-            return Some(UnitSize("energy", "4.184", true))
+            return Some(F2UnitSize("energy", "4.184", true))
         "cal":
-            return Some(UnitSize("energy", "4.1868", true))
+            return Some(F2UnitSize("energy", "4.1868", true))
         "eV":
-            return Some(UnitSize("energy", "1.602176634e-19", true))
+            return Some(F2UnitSize("energy", "1.602176634e-19", true))
         "ev":
-            return Some(UnitSize("energy", "1.602176634e-19", true))
+            return Some(F2UnitSize("energy", "1.602176634e-19", true))
         "HPh":
-            return Some(UnitSize("energy", "2684519.537696172792", false))
+            return Some(F2UnitSize("energy", "2684519.537696172792", false))
         "hh":
-            return Some(UnitSize("energy", "2684519.537696172792", false))
+            return Some(F2UnitSize("energy", "2684519.537696172792", false))
         "Wh":
-            return Some(UnitSize("energy", "3600", true))
+            return Some(F2UnitSize("energy", "3600", true))
         "wh":
-            return Some(UnitSize("energy", "3600", true))
+            return Some(F2UnitSize("energy", "3600", true))
         "flb":
-            return Some(UnitSize("energy", "1.3558179483314004", false))
+            return Some(F2UnitSize("energy", "1.3558179483314004", false))
         "BTU":
-            return Some(UnitSize("energy", "1055.05585262", false))
+            return Some(F2UnitSize("energy", "1055.05585262", false))
         "btu":
-            return Some(UnitSize("energy", "1055.05585262", false))
+            return Some(F2UnitSize("energy", "1055.05585262", false))
         "HP":
-            return Some(UnitSize("power", "745.69987158227022", false))
+            return Some(F2UnitSize("power", "745.69987158227022", false))
         "h":
-            return Some(UnitSize("power", "745.69987158227022", false))
+            return Some(F2UnitSize("power", "745.69987158227022", false))
         "PS":
-            return Some(UnitSize("power", "735.49875", false))
+            return Some(F2UnitSize("power", "735.49875", false))
         "W":
-            return Some(UnitSize("power", "1", true))
+            return Some(F2UnitSize("power", "1", true))
         "w":
-            return Some(UnitSize("power", "1", true))
+            return Some(F2UnitSize("power", "1", true))
         "T":
-            return Some(UnitSize("magnetism", "1", true))
+            return Some(F2UnitSize("magnetism", "1", true))
         "ga":
-            return Some(UnitSize("magnetism", "0.0001", true))
+            return Some(F2UnitSize("magnetism", "0.0001", true))
         "tsp":
-            return Some(UnitSize("volume", "0.00492892159375", false))
+            return Some(F2UnitSize("volume", "0.00492892159375", false))
         "tspm":
-            return Some(UnitSize("volume", "0.005", false))
+            return Some(F2UnitSize("volume", "0.005", false))
         "tbs":
-            return Some(UnitSize("volume", "0.01478676478125", false))
+            return Some(F2UnitSize("volume", "0.01478676478125", false))
         "oz":
-            return Some(UnitSize("volume", "0.0295735295625", false))
+            return Some(F2UnitSize("volume", "0.0295735295625", false))
         "cup":
-            return Some(UnitSize("volume", "0.2365882365", false))
+            return Some(F2UnitSize("volume", "0.2365882365", false))
         "pt":
-            return Some(UnitSize("volume", "0.473176473", false))
+            return Some(F2UnitSize("volume", "0.473176473", false))
         "us_pt":
-            return Some(UnitSize("volume", "0.473176473", false))
+            return Some(F2UnitSize("volume", "0.473176473", false))
         "uk_pt":
-            return Some(UnitSize("volume", "0.56826125", false))
+            return Some(F2UnitSize("volume", "0.56826125", false))
         "qt":
-            return Some(UnitSize("volume", "0.946352946", false))
+            return Some(F2UnitSize("volume", "0.946352946", false))
         "uk_qt":
-            return Some(UnitSize("volume", "1.1365225", false))
+            return Some(F2UnitSize("volume", "1.1365225", false))
         "gal":
-            return Some(UnitSize("volume", "3.785411784", false))
+            return Some(F2UnitSize("volume", "3.785411784", false))
         "uk_gal":
-            return Some(UnitSize("volume", "4.54609", false))
+            return Some(F2UnitSize("volume", "4.54609", false))
         "l":
-            return Some(UnitSize("volume", "1", true))
+            return Some(F2UnitSize("volume", "1", true))
         "L":
-            return Some(UnitSize("volume", "1", true))
+            return Some(F2UnitSize("volume", "1", true))
         "lt":
-            return Some(UnitSize("volume", "1", true))
+            return Some(F2UnitSize("volume", "1", true))
         "barrel":
-            return Some(UnitSize("volume", "158.987294928", false))
+            return Some(F2UnitSize("volume", "158.987294928", false))
         "bushel":
-            return Some(UnitSize("volume", "35.23907016688", false))
+            return Some(F2UnitSize("volume", "35.23907016688", false))
         "m3":
-            return Some(UnitSize("volume", "1000", false))
+            return Some(F2UnitSize("volume", "1000", false))
         "cm3":
-            return Some(UnitSize("volume", "0.001", false))
+            return Some(F2UnitSize("volume", "0.001", false))
         "mm3":
-            return Some(UnitSize("volume", "0.000001", false))
+            return Some(F2UnitSize("volume", "0.000001", false))
         "ft3":
-            return Some(UnitSize("volume", "28.316846592", false))
+            return Some(F2UnitSize("volume", "28.316846592", false))
         "in3":
-            return Some(UnitSize("volume", "0.016387064", false))
+            return Some(F2UnitSize("volume", "0.016387064", false))
         "yd3":
-            return Some(UnitSize("volume", "764.554857984", false))
+            return Some(F2UnitSize("volume", "764.554857984", false))
         "mi3":
-            return Some(UnitSize("volume", "4168181825440.579584", false))
+            return Some(F2UnitSize("volume", "4168181825440.579584", false))
         "ha":
-            return Some(UnitSize("area", "10000", false))
+            return Some(F2UnitSize("area", "10000", false))
         "ar":
-            return Some(UnitSize("area", "100", true))
+            return Some(F2UnitSize("area", "100", true))
         "uk_acre":
-            return Some(UnitSize("area", "4046.8564224", false))
+            return Some(F2UnitSize("area", "4046.8564224", false))
         "us_acre":
-            return Some(UnitSize("area", "4046.8726098742520434416908836262", false))
+            return Some(F2UnitSize("area", "4046.8726098742520434416908836262", false))
         "Morgen":
-            return Some(UnitSize("area", "2500", false))
+            return Some(F2UnitSize("area", "2500", false))
         "m2":
-            return Some(UnitSize("area", "1", false))
+            return Some(F2UnitSize("area", "1", false))
         "km2":
-            return Some(UnitSize("area", "1000000", false))
+            return Some(F2UnitSize("area", "1000000", false))
         "cm2":
-            return Some(UnitSize("area", "0.0001", false))
+            return Some(F2UnitSize("area", "0.0001", false))
         "mm2":
-            return Some(UnitSize("area", "0.000001", false))
+            return Some(F2UnitSize("area", "0.000001", false))
         "ft2":
-            return Some(UnitSize("area", "0.09290304", false))
+            return Some(F2UnitSize("area", "0.09290304", false))
         "in2":
-            return Some(UnitSize("area", "0.00064516", false))
+            return Some(F2UnitSize("area", "0.00064516", false))
         "yd2":
-            return Some(UnitSize("area", "0.83612736", false))
+            return Some(F2UnitSize("area", "0.83612736", false))
         "mi2":
-            return Some(UnitSize("area", "2589988.110336", false))
+            return Some(F2UnitSize("area", "2589988.110336", false))
         "bit":
-            return Some(UnitSize("information", "1", true))
+            return Some(F2UnitSize("information", "1", true))
         "byte":
-            return Some(UnitSize("information", "8", true))
+            return Some(F2UnitSize("information", "8", true))
         "mph":
-            return Some(UnitSize("speed", "0.44704", false))
+            return Some(F2UnitSize("speed", "0.44704", false))
         "kn":
-            return Some(UnitSize("speed", "0.51444444444444444444444444444444", false))
+            return Some(F2UnitSize("speed", "0.51444444444444444444444444444444", false))
         "admkn":
-            return Some(UnitSize("speed", "0.51477333333333333333333333333333", false))
+            return Some(F2UnitSize("speed", "0.51477333333333333333333333333333", false))
         "m/s":
-            return Some(UnitSize("speed", "1", true))
+            return Some(F2UnitSize("speed", "1", true))
         "m/sec":
-            return Some(UnitSize("speed", "1", true))
+            return Some(F2UnitSize("speed", "1", true))
         "m/h":
-            return Some(UnitSize("speed", "0.00027777777777777777777777777777778", true))
+            return Some(F2UnitSize("speed", "0.00027777777777777777777777777777778", true))
         "m/hr":
-            return Some(UnitSize("speed", "0.00027777777777777777777777777777778", true))
+            return Some(F2UnitSize("speed", "0.00027777777777777777777777777777778", true))
         "C":
-            return Some(UnitSize("temperature", "1", false))
+            return Some(F2UnitSize("temperature", "1", false))
         "cel":
-            return Some(UnitSize("temperature", "1", false))
+            return Some(F2UnitSize("temperature", "1", false))
         "F":
-            return Some(UnitSize("temperature", "2", false))
+            return Some(F2UnitSize("temperature", "2", false))
         "fah":
-            return Some(UnitSize("temperature", "2", false))
+            return Some(F2UnitSize("temperature", "2", false))
         "K":
-            return Some(UnitSize("temperature", "3", false))
+            return Some(F2UnitSize("temperature", "3", false))
         "kel":
-            return Some(UnitSize("temperature", "3", false))
+            return Some(F2UnitSize("temperature", "3", false))
         "Rank":
-            return Some(UnitSize("temperature", "4", false))
+            return Some(F2UnitSize("temperature", "4", false))
         "Reau":
-            return Some(UnitSize("temperature", "5", false))
+            return Some(F2UnitSize("temperature", "5", false))
         _:
             return None
 
@@ -324,15 +324,15 @@ fn u2_size(t: Text) -> Decimal:
         Err(e):
             return q_bad()
 
-record Scaled:
+record F2Scaled:
     measure: Text
     size: Decimal
 
 # A unit by its name, with a prefix such as k or m, or Ki to Yi before a bit or a byte.
-fn u2_find(name: Text) -> Option[Scaled]:
+fn u2_find(name: Text) -> Option[F2Scaled]:
     match u2_unit(name):
         Some(u):
-            return Some(Scaled(u.measure, u2_size(u.size)))
+            return Some(F2Scaled(u.measure, u2_size(u.size)))
         None:
             pass
     if len(name) > 2 and text_slice(name, 1, 2) == "i":
@@ -340,7 +340,7 @@ fn u2_find(name: Text) -> Option[Scaled]:
         match u2_unit(text_slice(name, 2, len(name))):
             Some(u):
                 if u.measure == "information" and at >= 0:
-                    return Some(Scaled(u.measure, q_mul(u2_size(u.size), q_pow(q_int(2), q_int(10 * (at + 1))))))
+                    return Some(F2Scaled(u.measure, q_mul(u2_size(u.size), q_pow(q_int(2), q_int(10 * (at + 1))))))
             None:
                 pass
     var cut = 1
@@ -350,7 +350,7 @@ fn u2_find(name: Text) -> Option[Scaled]:
             match u2_unit(text_slice(name, cut, len(name))):
                 Some(u):
                     if u.prefixes:
-                        return Some(Scaled(u.measure, q_mul(u2_size(u.size), Decimal(1, power))))
+                        return Some(F2Scaled(u.measure, q_mul(u2_size(u.size), Decimal(1, power))))
                 None:
                     pass
         set cut = cut + 1

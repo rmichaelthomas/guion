@@ -16,24 +16,24 @@ import "std:formula2_registry"
 # Slots while compiling are formula_syntax.gu's: constants, 100000 and up the reference keys, 200000 and
 # up the temporaries.
 
-record Range2:
+record F2Range:
     ok: Bool
     first: Text
     last: Text
     next: Int
 
 # What starts at token i when it is ref("a") or range(ref("a"), ref("b")): its keys and the token after.
-fn c2_cells(kinds: List[Int], texts: List[Text], i: Int) -> Range2:
+fn c2_cells(kinds: List[Int], texts: List[Text], i: Int) -> F2Range:
     let n = len(kinds)
     if i + 3 < n and kinds[i] == 3 and texts[i] == "ref" and kinds[i + 1] == 10 and kinds[i + 2] == 2 and kinds[i + 3] == 11:
-        return Range2(true, texts[i + 2], texts[i + 2], i + 4)
+        return F2Range(true, texts[i + 2], texts[i + 2], i + 4)
     if i + 11 < n and kinds[i] == 3 and texts[i] == "range" and kinds[i + 1] == 10:
         let a = c2_cells(kinds, texts, i + 2)
         if a.ok and a.next == i + 6 and kinds[i + 6] == 12:
             let b = c2_cells(kinds, texts, i + 7)
             if b.ok and b.next == i + 11 and kinds[i + 11] == 11:
-                return Range2(true, a.first, b.first, i + 12)
-    return Range2(false, "", "", i)
+                return F2Range(true, a.first, b.first, i + 12)
+    return F2Range(false, "", "", i)
 
 fn c2_prec(k: Int) -> Int:
     if k >= 26 and k <= 31:
@@ -223,7 +223,7 @@ pub fn f2_compile(source: Text) -> Result[Formula, FormulaError]:
                                 set askmap = map_set(askmap, akey, slot)
                                 set asks = list_push(asks, FAsk(what, cells.first, cells.last))
                                 set ask_slots = list_push(ask_slots, slot)
-                        set several = what == "formulas" and name == "range"
+                        set several = (what == "formulas" or what == "place") and name == "range"
                         if what == "skip":
                             set mask = slot
                             set slot = -1
@@ -446,6 +446,17 @@ pub fn f2_compile(source: Text) -> Result[Formula, FormulaError]:
                     set oa = list_push(oa, false)
                     set om = list_push(om, -1)
                     set argc = 1
+                if info.id == 955 and os[base] < 100000 and consts[os[base]].kind == "block":
+                    # Where the cells are, and the formula's own place.
+                    let cells = ranges[decimal_to_int(consts[os[base]].number)]
+                    for ask in [FAsk("place", cells.first, cells.last), FAsk("place", "", "")]:
+                        set consts = list_push(consts, fv_empty())
+                        set asks = list_push(asks, ask)
+                        set ask_slots = list_push(ask_slots, len(consts) - 1)
+                        set os = list_push(os, len(consts) - 1)
+                        set oa = list_push(oa, false)
+                        set om = list_push(om, -1)
+                    set argc = 3
                 let first = len(argtab)
                 var j = 0
                 while j < argc:

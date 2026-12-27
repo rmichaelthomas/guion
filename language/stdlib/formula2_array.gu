@@ -40,7 +40,7 @@ fn r2_line(rows: List[List[FValue]]) -> Option[List[FValue]]:
         set out = list_push(out, row[0])
     return Some(out)
 
-fn r2_int(n: Int) -> FOut:
+fn r2_int(n: Int) -> F2Out:
     return f2_one(fu_int_value(n))
 
 fn r2_rows_at(rows: List[List[FValue]], at: List[Int]) -> List[List[FValue]]:
@@ -177,7 +177,7 @@ fn r2_lookup(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F
         return f2_na()
     return rows[i][at - 1]
 
-fn r2_xlookup(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_xlookup(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let look = a2_rows(args, blocks, 1)
     let give = a2_rows(args, blocks, 2)
     match r2_line(look):
@@ -260,7 +260,7 @@ fn r2_picks(args: List[FValue], blocks: List[List[List[FValue]]], i: Int, count:
             set k = k + 1
     return Ok(out)
 
-fn r2_index(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_index(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let rows = a2_rows(args, blocks, 0)
     var row_at = 1
     var col_at = 2
@@ -340,7 +340,7 @@ fn r2_falling(v: FValue) -> Bool:
         return not v.flag
     return n.kind == "number" and n.number.coefficient < 0
 
-fn r2_sort(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_sort(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let across = a2_flag(args, 3, false)
     var rows = a2_rows(args, blocks, 0)
     if across:
@@ -372,7 +372,7 @@ fn r2_sort(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
         return f2_many(r2_flip(out))
     return f2_many(out)
 
-fn r2_sortby(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_sortby(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let rows = a2_rows(args, blocks, 0)
     var keys: List[List[FValue]] = []
     var falling: List[Bool] = []
@@ -411,7 +411,7 @@ fn r2_key(row: List[FValue]) -> Text:
             set parts = list_push(parts, x.kind + f2_text(x))
     return text_join_native(parts, "\t")
 
-fn r2_unique(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_unique(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let across = a2_flag(args, 1, false)
     var rows = a2_rows(args, blocks, 0)
     if across:
@@ -438,7 +438,7 @@ fn r2_unique(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
         return f2_many(r2_flip(out))
     return f2_many(out)
 
-fn r2_filter(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_filter(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let rows = a2_rows(args, blocks, 0)
     let keep = a2_rows(args, blocks, 1)
     match r2_line(keep):
@@ -487,7 +487,7 @@ fn r2_part(n: Int, count: Int, take: Bool) -> List[Int]:
         set to = from
     return list_range(from, to)
 
-fn r2_shape(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_shape(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let rows = a2_rows(args, blocks, 0)
     let nr = len(rows)
     let nc = r2_wide(rows)
@@ -655,7 +655,7 @@ fn r2_mark_list(args: List[FValue], blocks: List[List[List[FValue]]], i: Int) ->
                 set out = list_push(out, f2_text(x))
     return out
 
-fn r2_split(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_split(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let t = a2_text(args, 0, "")
     if id == 713:
         # Google Sheets' SPLIT: numbers come out as numbers.
@@ -711,7 +711,7 @@ fn r2_most(a: Int, b: Int) -> Int:
 
 # ---- Numbers in blocks -------------------------------------------------------------------------------------
 
-fn r2_made(id: Int, args: List[FValue], seed: Int) -> FOut:
+fn r2_made(id: Int, args: List[FValue], seed: Int) -> F2Out:
     let down = a2_int(args, 0, 1)
     let across = a2_int(args, 1, 1)
     if down < 1 or across < 1:
@@ -755,7 +755,7 @@ fn r2_matrix(rows: List[List[FValue]]) -> Option[List[List[Decimal]]]:
         set out = list_push(out, line)
     return Some(out)
 
-fn r2_values(m: List[List[Decimal]]) -> FOut:
+fn r2_values(m: List[List[Decimal]]) -> F2Out:
     var out: List[List[FValue]] = []
     for row in m:
         var line: List[FValue] = []
@@ -780,13 +780,13 @@ fn r2_product(a: List[List[Decimal]], b: List[List[Decimal]]) -> List[List[Decim
         set out = list_push(out, line)
     return out
 
-record Solved:
+record F2Solved:
     inverse: List[List[Decimal]]
     determinant: Decimal
 
 # The inverse and determinant by elimination, taking the largest number of each column as its pivot.
 # The determinant of a matrix that has no inverse is 0.
-fn r2_solve(m0: List[List[Decimal]]) -> Solved:
+fn r2_solve(m0: List[List[Decimal]]) -> F2Solved:
     let n = len(m0)
     var m = m0
     var inv: List[List[Decimal]] = []
@@ -814,7 +814,7 @@ fn r2_solve(m0: List[List[Decimal]]) -> Solved:
                 set p = r
             set r = r + 1
         if most.coefficient == 0 or q_cmp(most, Decimal(1, -28)) < 0:
-            return Solved([], q_int(0))
+            return F2Solved([], q_int(0))
         if p != c:
             let a = m[p]
             set m = list_set(m, p, m[c])
@@ -835,7 +835,7 @@ fn r2_solve(m0: List[List[Decimal]]) -> Solved:
                 set inv = list_set(inv, r, r2_less(inv[r], inv[c], f))
             set r = r + 1
         set c = c + 1
-    return Solved(inv, det)
+    return F2Solved(inv, det)
 
 fn r2_scaled(row: List[Decimal], by: Decimal) -> List[Decimal]:
     var out: List[Decimal] = []
@@ -851,7 +851,7 @@ fn r2_less(row: List[Decimal], other: List[Decimal], times: Decimal) -> List[Dec
         set i = i + 1
     return out
 
-fn r2_matrices(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_matrices(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     if id == 705:
         let n = a2_int(args, 0, 0)
         if n < 1 or n > 1000:
@@ -906,7 +906,7 @@ fn r2_turned(m: List[List[Decimal]]) -> List[List[Decimal]]:
 
 # TREND, GROWTH, LINEST and LOGEST: least squares over one or more columns of x. The points are the
 # rows when y is a column, the columns when it is a row.
-fn r2_curves(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_curves(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let values = id <= 708
     let curve = id == 708 or id == 710
     let y_rows = a2_rows(args, blocks, 0)
@@ -1099,7 +1099,7 @@ fn r2_curves(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F
                 set out = list_push(out, line)
             return f2_many(out)
 
-fn r2_frequency(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_frequency(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let seq = s2_seq(args, blocks, 0, 1, false)
     let limits = s2_seq(args, blocks, 1, 2, false)
     if seq.err.kind == "error":
@@ -1124,7 +1124,7 @@ fn r2_frequency(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
         set out = list_push(out, [fu_int_value(c)])
     return f2_many(out)
 
-fn r2_modes(args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+fn r2_modes(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     let seq = s2_seq(args, blocks, 0, len(args), false)
     if seq.err.kind == "error":
         return f2_one(seq.err)
@@ -1198,7 +1198,7 @@ fn r2_address(args: List[FValue]) -> FValue:
         return fv_text(sheet + "!" + out)
     return fv_text("'" + text_replace_native(sheet, "'", "''") + "'!" + out)
 
-fn r2_place(id: Int, v: FValue, blocks: List[List[List[FValue]]], args: List[FValue]) -> FOut:
+fn r2_place(id: Int, v: FValue, blocks: List[List[List[FValue]]], args: List[FValue]) -> F2Out:
     # ROWS and COLUMNS of any range; ROW and COLUMN of cells.
     if v.kind != "place":
         if v.kind == "error":
@@ -1325,7 +1325,7 @@ fn r2_questions(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -
             let even = fu_to_int(q_round(v.number, 0, "down")) % 2 == 0
             return fv_bool(even == (id == 794))
 
-pub fn r2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]], seed: Int) -> FOut:
+pub fn r2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]], seed: Int) -> F2Out:
     if id <= 701:
         return r2_made(id, args, seed)
     if id <= 705:
@@ -1400,8 +1400,32 @@ fn r2_column(head: List[FValue], v: FValue) -> Int:
         return -1
     return k - 1
 
+# "@": the cell of a range in the formula's own row or column, or the first of several values.
+fn r2_own_cell(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if args[0].kind != "block":
+        return args[0]
+    let rows = a2_rows(args, blocks, 0)
+    if len(args) < 3 or args[1].kind != "place" or args[2].kind != "place":
+        return rows[0][0]
+    var at: List[Int] = []
+    for p in list_concat(list_slice(text_split_native(args[1].text, "|"), 0, 4), list_slice(text_split_native(args[2].text, "|"), 0, 2)):
+        set at = list_push(at, q_floor(f2_read(p).number))
+    var r = 0
+    var c = 0
+    if at[2] > at[0]:
+        set r = at[4] - at[0]
+        if r < 0 or at[4] > at[2]:
+            return f2_bad()
+    if at[3] > at[1]:
+        set c = at[5] - at[1]
+        if c < 0 or at[5] > at[3]:
+            return f2_bad()
+    if r >= len(rows) or c >= len(rows[r]):
+        return fv_empty()
+    return rows[r][c]
+
 # DSUM and its kin, and a block written out in a formula, {1,2;3,4}.
-pub fn r2_list(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FOut:
+pub fn r2_list(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
     if id == 950:
         let wide = q_floor(args[0].number)
         var out: List[List[FValue]] = []
@@ -1409,7 +1433,9 @@ pub fn r2_list(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) ->
         while at < len(args):
             set out = list_push(out, list_slice(args, at, r2_least(at + wide, len(args))))
             set at = at + wide
-        return FOut(FValue("block", Decimal(-1, 0), "", false), out)
+        return F2Out(FValue("block", Decimal(-1, 0), "", false), out)
+    if id == 955:
+        return f2_one(r2_own_cell(args, blocks))
     if id == 953:
         return f2_one(fv_error(r2_error_code(a2_text(args, 0, ""))))
     let list = a2_rows(args, blocks, 0)
