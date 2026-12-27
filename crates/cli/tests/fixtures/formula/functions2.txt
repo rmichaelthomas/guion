@@ -1,0 +1,445 @@
+# The functions of std:formula version 2: gen_registry2.py turns this file into
+# language/stdlib/formula2_registry.gu and language/stdlib/formula2_help.gu.
+#
+#   id NAME params min flags | arguments | what it does
+#
+# params: one letter for each parameter; a last "*k" repeats the last k letters without end.
+#   n number   m number or money   t text   b true or false   d a day   a any single value
+#   N numbers from cells and ranges   A any value or range   R a range
+#   A range given where a small letter stands makes the call once for each of its cells.
+# min: the fewest arguments. flags: e takes error values itself, r may give several values,
+# u plain amounts beside money are money, v changes by itself, s the compiler has its own form.
+@Math
+1 SUM N*1 1 - | number1, [number2], ... | Adds numbers.
+12 ABS m 1 - | number | The number without its minus sign.
+26 INT m 1 - | number | Rounds down to a whole number.
+33 ROUND mn 1 - | number, digits | Rounds to a number of decimal places.
+300 ROUNDUP mn 1 - | number, digits | Rounds away from zero.
+301 ROUNDDOWN mn 1 - | number, digits | Rounds towards zero.
+35 TRUNC mn 1 - | number, [digits] | Cuts off the decimal places.
+302 MROUND mm 2 u | number, multiple | Rounds to the nearest multiple.
+303 CEILING mm 1 u | number, [multiple] | Rounds up to a multiple.
+304 FLOOR mm 1 u | number, [multiple] | Rounds down to a multiple.
+305 CEILING.MATH mmn 1 u | number, [multiple], [mode] | Rounds up to a multiple.
+305 CEILING.PRECISE mm 1 u | number, [multiple] | Rounds up to a multiple.
+305 ISO.CEILING mm 1 u | number, [multiple] | Rounds up to a multiple.
+306 FLOOR.MATH mmn 1 u | number, [multiple], [mode] | Rounds down to a multiple.
+306 FLOOR.PRECISE mm 1 u | number, [multiple] | Rounds down to a multiple.
+400 PRODUCT N*1 1 - | number1, [number2], ... | Multiplies numbers.
+401 SUMPRODUCT R*1 1 - | range1, [range2], ... | Multiplies ranges cell by cell and adds the results.
+402 SUMSQ N*1 1 - | number1, [number2], ... | Adds the squares of numbers.
+403 SUBTOTAL nN*1 2 - | what, range1, [range2], ... | Adds or counts a range, leaving out other subtotals in it. 9 adds, 1 averages, 2 and 3 count.
+404 AGGREGATE nnNn 3 - | what, leave_out, range, [k] | Adds, counts or ranks a range. 6 leaves out errors.
+30 MOD nn 2 - | number, divisor | What is left after a division.
+308 QUOTIENT nn 2 - | number, divisor | The whole part of a division.
+307 SIGN n 1 - | number | 1, 0 or -1: whether a number is above, at or below zero.
+34 SQRT n 1 - | number | The square root.
+330 SQRTPI n 1 - | number | The square root of the number times pi.
+3 POWER nn 2 - | number, power | The number raised to a power.
+24 EXP n 1 - | number | e raised to a power.
+27 LN n 1 - | number | The natural logarithm.
+28 LOG nn 1 - | number, [base] | The logarithm to a base, 10 if none is given.
+29 LOG10 n 1 - | number | The logarithm to base 10.
+31 PI - 0 - | | The number pi.
+22 EVEN n 1 - | number | Rounds away from zero to an even number.
+23 ODD n 1 - | number | Rounds away from zero to an odd number.
+25 FACT n 1 - | number | The factorial.
+315 FACTDOUBLE n 1 - | number | The double factorial.
+311 COMBIN nn 2 - | number, chosen | How many ways there are to choose some of a number of things.
+312 COMBINA nn 2 - | number, chosen | The same, where a thing may be chosen again.
+313 PERMUT nn 2 - | number, chosen | How many ways there are to choose and order some things.
+314 PERMUTATIONA nn 2 - | number, chosen | The same, where a thing may be chosen again.
+405 MULTINOMIAL N*1 1 - | number1, [number2], ... | The factorial of a sum over the product of factorials.
+406 GCD N*1 1 - | number1, [number2], ... | The greatest common divisor.
+407 LCM N*1 1 - | number1, [number2], ... | The least common multiple.
+340 RAND - 0 v | | A random number from 0 up to 1.
+341 RANDBETWEEN nn 2 v | bottom, top | A random whole number between two numbers.
+700 RANDARRAY nnnnb 0 vr | [rows], [columns], [min], [max], [whole] | A block of random numbers.
+701 SEQUENCE nnnn 1 r | rows, [columns], [start], [step] | A block of numbers that count up.
+18 SIN n 1 - | angle | The sine of an angle in radians.
+17 COS n 1 - | angle | The cosine of an angle in radians.
+19 TAN n 1 - | angle | The tangent of an angle in radians.
+14 ASIN n 1 - | number | The angle with this sine.
+13 ACOS n 1 - | number | The angle with this cosine.
+15 ATAN n 1 - | number | The angle with this tangent.
+16 ATAN2 nn 2 - | x, y | The angle to a point.
+322 SEC n 1 - | angle | The secant.
+323 CSC n 1 - | angle | The cosecant.
+324 COT n 1 - | angle | The cotangent.
+325 ACOT n 1 - | number | The angle with this cotangent.
+316 SINH n 1 - | number | The hyperbolic sine.
+317 COSH n 1 - | number | The hyperbolic cosine.
+318 TANH n 1 - | number | The hyperbolic tangent.
+319 ASINH n 1 - | number | The inverse hyperbolic sine.
+320 ACOSH n 1 - | number | The inverse hyperbolic cosine.
+321 ATANH n 1 - | number | The inverse hyperbolic tangent.
+326 SECH n 1 - | number | The hyperbolic secant.
+327 CSCH n 1 - | number | The hyperbolic cosecant.
+328 COTH n 1 - | number | The hyperbolic cotangent.
+329 ACOTH n 1 - | number | The inverse hyperbolic cotangent.
+20 DEGREES n 1 - | angle | Radians as degrees.
+21 RADIANS n 1 - | angle | Degrees as radians.
+331 BASE nnn 2 - | number, base, [length] | A number written in another base.
+332 DECIMAL tn 2 - | text, base | A number read from another base.
+333 ROMAN nn 1 - | number, [form] | A number in Roman numerals.
+334 ARABIC t 1 - | text | A number read from Roman numerals.
+408 SERIESSUM nnnR 4 - | x, first, step, coefficients | The sum of a power series.
+409 SUMXMY2 RR 2 - | range1, range2 | The sum of the squares of the differences.
+410 SUMX2MY2 RR 2 - | range1, range2 | The sum of the differences of the squares.
+411 SUMX2PY2 RR 2 - | range1, range2 | The sum of the sums of the squares.
+702 MMULT RR 2 r | matrix1, matrix2 | The product of two matrices.
+703 MINVERSE R 1 r | matrix | The inverse of a matrix.
+704 MDETERM R 1 - | matrix | The determinant of a matrix.
+705 MUNIT n 1 r | size | A unit matrix.
+@Conditions
+2 IF bAA 1 ers | condition, if_true, [if_false] | One value when a condition holds and another when it does not.
+780 IFERROR aa 2 e | value, instead | The value, or something else when it is an error.
+781 IFNA aa 2 e | value, instead | The value, or something else when it is #N/A.
+782 IFS ba*2 2 e | condition1, value1, [condition2, value2], ... | The value of the first condition that holds.
+783 SWITCH aaa*1 3 e | value, case1, result1, [case2, result2], ..., [otherwise] | The result beside the case that is the value.
+784 AND A*1 1 - | condition1, [condition2], ... | Whether every condition holds.
+785 OR A*1 1 - | condition1, [condition2], ... | Whether any condition holds.
+786 XOR A*1 1 - | condition1, [condition2], ... | Whether an odd number of conditions hold.
+787 NOT b 1 - | condition | The opposite.
+788 TRUE - 0 - | | TRUE.
+789 FALSE - 0 - | | FALSE.
+790 LET A*1 3 ers | name1, value1, [name2, value2], ..., result | Gives names to values and uses them in the last part.
+420 SUMIF RaR 2 - | range, condition, [sum_range] | Adds the cells that fit a condition.
+421 SUMIFS RRa*2 3 - | sum_range, range1, condition1, [range2, condition2], ... | Adds the cells that fit every condition.
+422 COUNTIF Ra 2 - | range, condition | Counts the cells that fit a condition.
+423 COUNTIFS Ra*2 2 - | range1, condition1, [range2, condition2], ... | Counts the rows that fit every condition.
+424 AVERAGEIF RaR 2 - | range, condition, [average_range] | The average of the cells that fit a condition.
+425 AVERAGEIFS RRa*2 3 - | average_range, range1, condition1, [range2, condition2], ... | The average of the cells that fit every condition.
+426 MAXIFS RRa*2 3 - | max_range, range1, condition1, [range2, condition2], ... | The largest of the cells that fit every condition.
+427 MINIFS RRa*2 3 - | min_range, range1, condition1, [range2, condition2], ... | The smallest of the cells that fit every condition.
+@Statistics
+430 AVERAGE N*1 1 - | number1, [number2], ... | The average.
+431 AVERAGEA A*1 1 - | value1, [value2], ... | The average, with text as 0 and TRUE as 1.
+432 COUNT A*1 1 e | value1, [value2], ... | How many numbers there are.
+433 COUNTA A*1 1 e | value1, [value2], ... | How many cells are not empty.
+434 COUNTBLANK R 1 - | range | How many cells are empty.
+435 MAX N*1 1 - | number1, [number2], ... | The largest.
+436 MIN N*1 1 - | number1, [number2], ... | The smallest.
+437 MAXA A*1 1 - | value1, [value2], ... | The largest, with text as 0 and TRUE as 1.
+438 MINA A*1 1 - | value1, [value2], ... | The smallest, with text as 0 and TRUE as 1.
+439 MEDIAN N*1 1 - | number1, [number2], ... | The one in the middle.
+440 MODE N*1 1 - | number1, [number2], ... | The number that comes most often.
+440 MODE.SNGL N*1 1 - | number1, [number2], ... | The number that comes most often.
+706 MODE.MULT N*1 1 r | number1, [number2], ... | The numbers that come most often.
+441 LARGE Nn 2 - | range, k | The k-th largest.
+442 SMALL Nn 2 - | range, k | The k-th smallest.
+443 RANK mNn 2 - | number, range, [order] | The place of a number among others.
+443 RANK.EQ mNn 2 - | number, range, [order] | The place of a number among others.
+444 RANK.AVG mNn 2 - | number, range, [order] | The place of a number, equal ones sharing the average place.
+445 PERCENTILE Nn 2 - | range, k | The value below which a share of the numbers lies.
+445 PERCENTILE.INC Nn 2 - | range, k | The value below which a share of the numbers lies.
+446 PERCENTILE.EXC Nn 2 - | range, k | The same, leaving out 0 and 1.
+447 QUARTILE Nn 2 - | range, quarter | The quarter points of the numbers.
+447 QUARTILE.INC Nn 2 - | range, quarter | The quarter points of the numbers.
+448 QUARTILE.EXC Nn 2 - | range, quarter | The same, leaving out 0 and 4.
+449 PERCENTRANK Nnn 2 - | range, number, [digits] | The share of the numbers below a number.
+449 PERCENTRANK.INC Nnn 2 - | range, number, [digits] | The share of the numbers below a number.
+450 PERCENTRANK.EXC Nnn 2 - | range, number, [digits] | The same, leaving out 0 and 1.
+451 STDEV N*1 1 - | number1, [number2], ... | The standard deviation of a sample.
+451 STDEV.S N*1 1 - | number1, [number2], ... | The standard deviation of a sample.
+452 STDEVP N*1 1 - | number1, [number2], ... | The standard deviation of everything.
+452 STDEV.P N*1 1 - | number1, [number2], ... | The standard deviation of everything.
+453 STDEVA A*1 1 - | value1, [value2], ... | The standard deviation of a sample, with text as 0.
+454 STDEVPA A*1 1 - | value1, [value2], ... | The standard deviation of everything, with text as 0.
+455 VAR N*1 1 - | number1, [number2], ... | The variance of a sample.
+455 VAR.S N*1 1 - | number1, [number2], ... | The variance of a sample.
+456 VARP N*1 1 - | number1, [number2], ... | The variance of everything.
+456 VAR.P N*1 1 - | number1, [number2], ... | The variance of everything.
+457 VARA A*1 1 - | value1, [value2], ... | The variance of a sample, with text as 0.
+458 VARPA A*1 1 - | value1, [value2], ... | The variance of everything, with text as 0.
+459 GEOMEAN N*1 1 - | number1, [number2], ... | The geometric average.
+460 HARMEAN N*1 1 - | number1, [number2], ... | The harmonic average.
+461 TRIMMEAN Nn 2 - | range, share | The average without a share of the largest and smallest.
+462 AVEDEV N*1 1 - | number1, [number2], ... | The average distance from the average.
+463 DEVSQ N*1 1 - | number1, [number2], ... | The sum of the squares of the distances from the average.
+464 SKEW N*1 1 - | number1, [number2], ... | How far the numbers lean to one side.
+465 SKEW.P N*1 1 - | number1, [number2], ... | The same, for everything instead of a sample.
+466 KURT N*1 1 - | number1, [number2], ... | How heavy the ends of the numbers are.
+470 CORREL RR 2 - | range1, range2 | How closely two ranges follow each other.
+470 PEARSON RR 2 - | range1, range2 | How closely two ranges follow each other.
+471 COVAR RR 2 - | range1, range2 | The covariance of everything.
+471 COVARIANCE.P RR 2 - | range1, range2 | The covariance of everything.
+472 COVARIANCE.S RR 2 - | range1, range2 | The covariance of a sample.
+473 SLOPE RR 2 - | known_y, known_x | The slope of the line through the points.
+474 INTERCEPT RR 2 - | known_y, known_x | Where the line through the points crosses zero.
+475 RSQ RR 2 - | known_y, known_x | How well a line fits the points.
+476 STEYX RR 2 - | known_y, known_x | The standard error of the line through the points.
+477 FORECAST nRR 3 - | x, known_y, known_x | A value read off the line through the points.
+477 FORECAST.LINEAR nRR 3 - | x, known_y, known_x | A value read off the line through the points.
+707 TREND RRRb 1 r | known_y, [known_x], [new_x], [constant] | Values along the line through the points.
+708 GROWTH RRRb 1 r | known_y, [known_x], [new_x], [constant] | Values along a growth curve through the points.
+709 LINEST RRbb 1 r | known_y, [known_x], [constant], [details] | The slope and start of the line through the points.
+710 LOGEST RRbb 1 r | known_y, [known_x], [constant], [details] | The rate and start of the growth curve through the points.
+711 FREQUENCY RR 2 r | range, limits | How many numbers lie between each pair of limits.
+478 PROB RRnn 3 - | range, chances, lower, [upper] | The chance that a value lies between limits.
+500 STANDARDIZE nnn 3 - | x, mean, deviation | How many standard deviations a number is from the mean.
+501 NORM.DIST nnnb 4 - | x, mean, deviation, running | The normal distribution.
+501 NORMDIST nnnb 4 - | x, mean, deviation, running | The normal distribution.
+502 NORM.INV nnn 3 - | chance, mean, deviation | The value with a chance in the normal distribution.
+502 NORMINV nnn 3 - | chance, mean, deviation | The value with a chance in the normal distribution.
+503 NORM.S.DIST nb 2 - | z, running | The standard normal distribution.
+503 NORMSDIST n 1 - | z | The standard normal distribution.
+504 NORM.S.INV n 1 - | chance | The value with a chance in the standard normal distribution.
+504 NORMSINV n 1 - | chance | The value with a chance in the standard normal distribution.
+505 PHI n 1 - | x | The height of the standard normal curve.
+506 GAUSS n 1 - | z | The chance of lying between the mean and z deviations.
+507 BINOM.DIST nnnb 4 - | wins, tries, chance, running | The chance of a number of wins.
+507 BINOMDIST nnnb 4 - | wins, tries, chance, running | The chance of a number of wins.
+508 BINOM.INV nnn 3 - | tries, chance, limit | The fewest wins that reach a limit.
+508 CRITBINOM nnn 3 - | tries, chance, limit | The fewest wins that reach a limit.
+509 BINOM.DIST.RANGE nnnn 3 - | tries, chance, wins, [wins2] | The chance that the wins lie between two numbers.
+510 NEGBINOM.DIST nnnb 4 - | losses, wins, chance, running | The chance of losses before a number of wins.
+510 NEGBINOMDIST nnn 3 - | losses, wins, chance | The chance of losses before a number of wins.
+511 HYPGEOM.DIST nnnnb 5 - | wins, sample, all_wins, all, running | The chance of wins in a sample not put back.
+511 HYPGEOMDIST nnnn 4 - | wins, sample, all_wins, all | The chance of wins in a sample not put back.
+512 POISSON.DIST nnb 3 - | x, mean, running | The Poisson distribution.
+512 POISSON nnb 3 - | x, mean, running | The Poisson distribution.
+513 EXPON.DIST nnb 3 - | x, rate, running | The exponential distribution.
+513 EXPONDIST nnb 3 - | x, rate, running | The exponential distribution.
+514 GAMMA n 1 - | number | The gamma function.
+515 GAMMALN n 1 - | number | The natural logarithm of the gamma function.
+515 GAMMALN.PRECISE n 1 - | number | The natural logarithm of the gamma function.
+516 GAMMA.DIST nnnb 4 - | x, alpha, beta, running | The gamma distribution.
+516 GAMMADIST nnnb 4 - | x, alpha, beta, running | The gamma distribution.
+517 GAMMA.INV nnn 3 - | chance, alpha, beta | The value with a chance in the gamma distribution.
+517 GAMMAINV nnn 3 - | chance, alpha, beta | The value with a chance in the gamma distribution.
+518 BETA.DIST nnnbnn 4 - | x, alpha, beta, running, [from], [to] | The beta distribution.
+519 BETADIST nnnnn 3 - | x, alpha, beta, [from], [to] | The beta distribution.
+520 BETA.INV nnnnn 3 - | chance, alpha, beta, [from], [to] | The value with a chance in the beta distribution.
+520 BETAINV nnnnn 3 - | chance, alpha, beta, [from], [to] | The value with a chance in the beta distribution.
+521 WEIBULL.DIST nnnb 4 - | x, alpha, beta, running | The Weibull distribution.
+521 WEIBULL nnnb 4 - | x, alpha, beta, running | The Weibull distribution.
+522 LOGNORM.DIST nnnb 4 - | x, mean, deviation, running | The lognormal distribution.
+522 LOGNORMDIST nnn 3 - | x, mean, deviation | The lognormal distribution.
+523 LOGNORM.INV nnn 3 - | chance, mean, deviation | The value with a chance in the lognormal distribution.
+523 LOGINV nnn 3 - | chance, mean, deviation | The value with a chance in the lognormal distribution.
+524 T.DIST nnb 3 - | x, freedom, running | Student's t distribution.
+525 T.DIST.RT nn 2 - | x, freedom | The right end of Student's t distribution.
+526 T.DIST.2T nn 2 - | x, freedom | Both ends of Student's t distribution.
+527 TDIST nnn 3 - | x, freedom, ends | One or both ends of Student's t distribution.
+528 T.INV nn 2 - | chance, freedom | The value with a chance in Student's t distribution.
+529 T.INV.2T nn 2 - | chance, freedom | The value with a chance in both ends of Student's t distribution.
+529 TINV nn 2 - | chance, freedom | The value with a chance in both ends of Student's t distribution.
+530 CHISQ.DIST nnb 3 - | x, freedom, running | The chi-squared distribution.
+531 CHISQ.DIST.RT nn 2 - | x, freedom | The right end of the chi-squared distribution.
+531 CHIDIST nn 2 - | x, freedom | The right end of the chi-squared distribution.
+532 CHISQ.INV nn 2 - | chance, freedom | The value with a chance in the chi-squared distribution.
+533 CHISQ.INV.RT nn 2 - | chance, freedom | The value with a chance in the right end of the chi-squared distribution.
+533 CHIINV nn 2 - | chance, freedom | The value with a chance in the right end of the chi-squared distribution.
+534 F.DIST nnnb 4 - | x, freedom1, freedom2, running | The F distribution.
+535 F.DIST.RT nnn 3 - | x, freedom1, freedom2 | The right end of the F distribution.
+535 FDIST nnn 3 - | x, freedom1, freedom2 | The right end of the F distribution.
+536 F.INV nnn 3 - | chance, freedom1, freedom2 | The value with a chance in the F distribution.
+537 F.INV.RT nnn 3 - | chance, freedom1, freedom2 | The value with a chance in the right end of the F distribution.
+537 FINV nnn 3 - | chance, freedom1, freedom2 | The value with a chance in the right end of the F distribution.
+538 CONFIDENCE.NORM nnn 3 - | alpha, deviation, size | Half the width of a confidence interval.
+538 CONFIDENCE nnn 3 - | alpha, deviation, size | Half the width of a confidence interval.
+539 CONFIDENCE.T nnn 3 - | alpha, deviation, size | The same with Student's t distribution.
+540 FISHER n 1 - | x | The Fisher transformation.
+541 FISHERINV n 1 - | y | The inverse of the Fisher transformation.
+480 T.TEST RRnn 4 - | range1, range2, ends, kind | The chance that two samples have the same mean.
+480 TTEST RRnn 4 - | range1, range2, ends, kind | The chance that two samples have the same mean.
+481 F.TEST RR 2 - | range1, range2 | The chance that two samples have the same variance.
+481 FTEST RR 2 - | range1, range2 | The chance that two samples have the same variance.
+482 CHISQ.TEST RR 2 - | seen, expected | The chance that what was seen fits what was expected.
+482 CHITEST RR 2 - | seen, expected | The chance that what was seen fits what was expected.
+483 Z.TEST Rnn 2 - | range, x, [deviation] | The chance that a mean is above a number.
+483 ZTEST Rnn 2 - | range, x, [deviation] | The chance that a mean is above a number.
+@Text
+600 TEXT at 2 - | value, format | A number or a date written in a format, such as "0.00" or "d mmmm yyyy".
+601 TEXTJOIN tbA*1 3 - | between, leave_out_empty, text1, [text2], ... | Joins texts with something between them.
+602 CONCAT A*1 1 - | text1, [text2], ... | Joins texts.
+603 CONCATENATE t*1 1 - | text1, [text2], ... | Joins texts.
+604 JOIN tA*1 2 - | between, text1, [text2], ... | Joins texts with something between them.
+72 LEFT tn 1 - | text, [count] | The first characters of a text.
+79 RIGHT tn 1 - | text, [count] | The last characters of a text.
+75 MID tnn 3 - | text, start, count | Characters from the middle of a text.
+73 LEN t 1 - | text | How many characters a text has.
+74 LOWER t 1 - | text | The text in small letters.
+82 UPPER t 1 - | text | The text in capitals.
+76 PROPER t 1 - | text | The text with a capital at the start of each word.
+605 TRIM t 1 - | text | The text without extra spaces.
+606 CLEAN t 1 - | text | The text without characters that do not print.
+71 FIND ttn 2 - | find, text, [start] | Where one text is in another, minding capitals.
+607 SEARCH ttn 2 - | find, text, [start] | Where one text is in another. * and ? stand for any characters.
+80 SUBSTITUTE tttn 3 - | text, old, new, [which] | Puts new text in the place of old.
+77 REPLACE tnnt 4 - | text, start, count, new | Puts new text in the place of some characters.
+78 REPT tn 2 - | text, times | The text again and again.
+70 EXACT tt 2 - | text1, text2 | Whether two texts are the same, minding capitals.
+608 VALUE a 1 - | text | The number a text shows.
+609 NUMBERVALUE ttt 1 - | text, [decimal_mark], [group_mark] | The number a text shows, with the marks given.
+610 FIXED nnb 1 - | number, [digits], [no_commas] | A number as text with a number of decimal places.
+611 DOLLAR mn 1 - | number, [digits] | An amount of money as text.
+612 CHAR n 1 - | number | The character with a number.
+613 CODE t 1 - | text | The number of the first character.
+612 UNICHAR n 1 - | number | The character with a number.
+613 UNICODE t 1 - | text | The number of the first character.
+614 T a 1 - | value | The value if it is text, and nothing if not.
+615 TEXTBEFORE tAnnba 2 - | text, mark, [which], [any_case], [to_end], [if_not_found] | The text before a mark.
+616 TEXTAFTER tAnnba 2 - | text, mark, [which], [any_case], [to_end], [if_not_found] | The text after a mark.
+712 TEXTSPLIT tAAbna 2 r | text, column_mark, [row_mark], [leave_out_empty], [any_case], [fill] | A text split into cells.
+713 SPLIT ttbb 2 r | text, marks, [each_character], [leave_out_empty] | A text split into cells.
+617 REGEXTEST ttn 2 - | text, pattern, [any_case] | Whether a text fits a pattern.
+617 REGEXMATCH tt 2 - | text, pattern | Whether a text fits a pattern.
+618 REGEXEXTRACT tt 2 - | text, pattern | The part of a text that fits a pattern.
+619 REGEXREPLACE ttt 3 - | text, pattern, new | Puts new text where a pattern fits.
+620 VALUETOTEXT an 1 - | value, [form] | Any value as text.
+621 ENCODEURL t 1 - | text | A text as part of a web address.
+@Dates and times
+650 TODAY - 0 v | | Today's date.
+651 NOW - 0 v | | The date and the time now.
+652 DATE nnn 3 - | year, month, day | A date from its parts.
+653 TIME nnn 3 - | hour, minute, second | A time from its parts.
+110 YEAR d 1 - | date | The year of a date.
+104 MONTH d 1 - | date | The month of a date, from 1 to 12.
+101 DAY d 1 - | date | The day of the month of a date.
+102 HOUR n 1 - | time | The hour of a time.
+103 MINUTE n 1 - | time | The minute of a time.
+105 SECOND n 1 - | time | The second of a time.
+109 WEEKDAY dn 1 - | date, [kind] | The day of the week, 1 for Sunday unless a kind is given.
+654 WEEKNUM dn 1 - | date, [kind] | The number of the week in the year.
+655 ISOWEEKNUM d 1 - | date | The ISO number of the week in the year.
+656 DATEVALUE t 1 - | text | The date a text shows.
+657 TIMEVALUE t 1 - | text | The time a text shows.
+658 DAYS dd 2 - | end, start | The days between two dates.
+659 DAYS360 ddb 2 - | start, end, [european] | The days between two dates in a year of 360 days.
+660 DATEDIF ddt 3 - | start, end, unit | The whole years "Y", months "M" or days "D" between two dates.
+661 EDATE dn 2 - | start, months | The same day some months later.
+662 EOMONTH dn 2 - | start, months | The last day of the month some months later.
+663 NETWORKDAYS ddA 2 - | start, end, [holidays] | The working days between two dates.
+664 NETWORKDAYS.INTL ddaA 2 - | start, end, [weekend], [holidays] | The same with other days as the weekend.
+665 WORKDAY dnA 2 - | start, days, [holidays] | The date some working days later.
+666 WORKDAY.INTL dnaA 2 - | start, days, [weekend], [holidays] | The same with other days as the weekend.
+667 YEARFRAC ddn 2 - | start, end, [basis] | The share of a year between two dates.
+@Finding values
+720 XLOOKUP aRRann 3 r | value, look_in, give_back, [if_not_found], [match], [order] | Finds a value and gives back what is beside it.
+721 VLOOKUP aRnb 3 - | value, table, column, [nearest] | Finds a value in the first column and gives back one from the same row.
+722 HLOOKUP aRnb 3 - | value, table, row, [nearest] | Finds a value in the first row and gives back one from the same column.
+723 LOOKUP aRR 2 - | value, look_in, [give_back] | Finds a value in a sorted range.
+724 MATCH aRn 2 - | value, range, [kind] | The place of a value in a range. 0 finds it exactly.
+725 XMATCH aRnn 2 - | value, range, [match], [order] | The place of a value in a range.
+726 INDEX RAAn 1 r | range, [row], [column], [area] | The cell at a place in a range.
+727 CHOOSE nA*1 2 r | which, value1, [value2], ... | One of the values, by its number.
+728 FILTER RRA 2 r | range, keep, [if_none] | The rows that fit a condition.
+729 SORT RAAb 1 r | range, [column], [order], [by_column] | The rows in order. -1 puts the largest first.
+730 SORTBY RRn*2 2 r | range, by1, [order1], [by2, order2], ... | The rows in the order of other ranges.
+731 UNIQUE Rbb 1 r | range, [by_column], [only_once] | Each different row once.
+732 TAKE Rnn 2 r | range, rows, [columns] | The first rows or columns, or the last with a minus.
+733 DROP Rnn 2 r | range, rows, [columns] | A range without its first rows or columns.
+734 CHOOSECOLS RA*1 2 r | range, column1, [column2], ... | Some of the columns.
+735 CHOOSEROWS RA*1 2 r | range, row1, [row2], ... | Some of the rows.
+736 VSTACK A*1 1 r | range1, [range2], ... | Ranges one below the other.
+737 HSTACK A*1 1 r | range1, [range2], ... | Ranges side by side.
+738 TOCOL Rnb 1 r | range, [leave_out], [by_column] | A range as one column.
+739 TOROW Rnb 1 r | range, [leave_out], [by_column] | A range as one row.
+740 WRAPROWS Rna 2 r | range, count, [fill] | A line of cells wrapped into rows.
+741 WRAPCOLS Rna 2 r | range, count, [fill] | A line of cells wrapped into columns.
+742 EXPAND Rnna 2 r | range, rows, [columns], [fill] | A range made larger.
+743 TRANSPOSE R 1 r | range | Rows as columns and columns as rows.
+744 ROWS R 1 s | range | How many rows a range has.
+745 COLUMNS R 1 s | range | How many columns a range has.
+746 ROW A 0 rs | [cell] | The number of a cell's row.
+747 COLUMN A 0 rs | [cell] | The number of a cell's column.
+748 ADDRESS nnnbt 2 - | row, column, [kind], [letters], [sheet] | The name of a cell as text.
+749 OFFSET Annnn 3 rs | cell, rows, columns, [height], [width] | A range some rows and columns away.
+750 INDIRECT tb 1 rs | text, [letters] | The cell or range a text names.
+751 FORMULATEXT A 1 s | cell | The formula of a cell as text.
+752 HYPERLINK ta 1 - | address, [text] | The text of a link.
+753 ARRAYFORMULA A 1 r | value | The value itself, for every cell of a range.
+754 SHEET A 0 s | [cell] | The number of a sheet.
+755 SHEETS - 0 s | | How many sheets there are.
+@Information
+791 ISBLANK a 1 e | value | Whether a cell is empty.
+792 ISERROR a 1 e | value | Whether a value is an error.
+50 ISERR a 1 e | value | Whether a value is an error other than #N/A.
+51 ISNA a 1 e | value | Whether a value is #N/A.
+793 ISNUMBER a 1 e | value | Whether a value is a number.
+55 ISTEXT a 1 e | value | Whether a value is text.
+53 ISNONTEXT a 1 e | value | Whether a value is not text.
+52 ISLOGICAL a 1 e | value | Whether a value is TRUE or FALSE.
+794 ISEVEN n 1 - | number | Whether a number is even.
+795 ISODD n 1 - | number | Whether a number is odd.
+756 ISFORMULA A 1 s | cell | Whether a cell has a formula.
+757 ISREF A 1 s | value | Whether something is a cell or a range.
+57 NA - 0 - | | The error #N/A.
+796 N a 1 - | value | The value as a number.
+797 TYPE A 1 e | value | The kind of a value as a number.
+798 ERROR.TYPE a 1 e | error | The number of an error.
+@Money
+172 PMT nnmmn 3 u | rate, periods, amount, [end_amount], [start_of_period] | The payment for a loan.
+800 IPMT nnnmmn 4 u | rate, period, periods, amount, [end_amount], [start_of_period] | The interest in one payment.
+801 PPMT nnnmmn 4 u | rate, period, periods, amount, [end_amount], [start_of_period] | The part of one payment that pays the loan off.
+802 CUMIPMT nnmnnn 6 - | rate, periods, amount, first, last, start_of_period | The interest in several payments.
+803 CUMPRINC nnmnnn 6 - | rate, periods, amount, first, last, start_of_period | What several payments pay off.
+170 FV nnmmn 3 u | rate, periods, payment, [amount], [start_of_period] | What savings come to.
+171 PV nnmmn 3 u | rate, periods, payment, [end_amount], [start_of_period] | What payments are worth now.
+173 NPER nmmmn 3 u | rate, payment, amount, [end_amount], [start_of_period] | How many payments a loan takes.
+174 RATE nmmmnn 3 u | periods, payment, amount, [end_amount], [start_of_period], [guess] | The rate of a loan.
+804 NPV nN*1 2 - | rate, value1, [value2], ... | What later amounts are worth now.
+805 XNPV nRR 3 - | rate, amounts, dates | What amounts on given dates are worth.
+806 IRR Nn 1 - | amounts, [guess] | The rate at which amounts come to nothing.
+807 XIRR RRn 2 - | amounts, dates, [guess] | The same for amounts on given dates.
+808 MIRR Nnn 3 - | amounts, borrow_rate, invest_rate | The rate with money borrowed and invested at other rates.
+178 SLN mmn 3 u | cost, end_value, life | What a thing loses each period, evenly.
+179 SYD mmnn 4 u | cost, end_value, life, period | What a thing loses in a period, by the sum of the years.
+177 DDB mmnnn 4 u | cost, end_value, life, period, [factor] | What a thing loses in a period, at double speed.
+809 DB mmnnn 4 u | cost, end_value, life, period, [months] | What a thing loses in a period, at a fixed rate.
+810 VDB mmnnnnb 5 u | cost, end_value, life, from, to, [factor], [no_switch] | What a thing loses between two times.
+811 EFFECT nn 2 - | rate, times | The yearly rate with the interest added several times a year.
+812 NOMINAL nn 2 - | rate, times | The yearly rate without the interest added.
+813 RRI nmm 3 u | periods, start, end | The steady growth between two amounts.
+814 PDURATION nmm 3 u | rate, start, end | How long an amount takes to grow to another.
+815 FVSCHEDULE mA 2 - | amount, rates | What an amount comes to at changing rates.
+816 ISPMT nnnm 4 - | rate, period, periods, amount | The interest in a period of a loan paid off evenly.
+817 DOLLARDE nn 2 - | price, fraction | A price in fractions as a decimal number.
+818 DOLLARFR nn 2 - | price, fraction | A decimal price in fractions.
+@Units and codes
+850 CONVERT ntt 3 - | number, from, to | A measure in another unit, such as "mi" to "km".
+851 DEC2BIN nn 1 - | number, [length] | A number in base 2.
+852 DEC2OCT nn 1 - | number, [length] | A number in base 8.
+853 DEC2HEX nn 1 - | number, [length] | A number in base 16.
+854 BIN2DEC t 1 - | text | A number read from base 2.
+855 BIN2OCT tn 1 - | text, [length] | Base 2 as base 8.
+856 BIN2HEX tn 1 - | text, [length] | Base 2 as base 16.
+857 OCT2BIN tn 1 - | text, [length] | Base 8 as base 2.
+858 OCT2DEC t 1 - | text | A number read from base 8.
+859 OCT2HEX tn 1 - | text, [length] | Base 8 as base 16.
+860 HEX2BIN tn 1 - | text, [length] | Base 16 as base 2.
+861 HEX2OCT tn 1 - | text, [length] | Base 16 as base 8.
+862 HEX2DEC t 1 - | text | A number read from base 16.
+335 BITAND nn 2 - | number1, number2 | The bits both numbers have.
+336 BITOR nn 2 - | number1, number2 | The bits either number has.
+337 BITXOR nn 2 - | number1, number2 | The bits only one of the numbers has.
+338 BITLSHIFT nn 2 - | number, places | The bits moved to the left.
+339 BITRSHIFT nn 2 - | number, places | The bits moved to the right.
+344 DELTA nn 1 - | number1, [number2] | 1 when two numbers are equal, 0 when not.
+345 GESTEP nn 1 - | number, [step] | 1 when a number reaches a step, 0 when not.
+542 ERF nn 1 - | from, [to] | The error function.
+542 ERF.PRECISE n 1 - | x | The error function.
+543 ERFC n 1 - | x | 1 less the error function.
+543 ERFC.PRECISE n 1 - | x | 1 less the error function.
+@Lists with headings
+900 DSUM RaR 3 - | list, column, conditions | Adds a column of the rows that fit.
+901 DCOUNT RaR 3 - | list, column, conditions | Counts the numbers in a column of the rows that fit.
+902 DCOUNTA RaR 3 - | list, column, conditions | Counts the filled cells in a column of the rows that fit.
+903 DAVERAGE RaR 3 - | list, column, conditions | The average of a column of the rows that fit.
+904 DMAX RaR 3 - | list, column, conditions | The largest in a column of the rows that fit.
+905 DMIN RaR 3 - | list, column, conditions | The smallest in a column of the rows that fit.
+906 DGET RaR 3 - | list, column, conditions | The value in the one row that fits.
+907 DPRODUCT RaR 3 - | list, column, conditions | Multiplies a column of the rows that fit.
+908 DSTDEV RaR 3 - | list, column, conditions | The standard deviation of a column of the rows that fit.
+909 DSTDEVP RaR 3 - | list, column, conditions | The same for everything instead of a sample.
+910 DVAR RaR 3 - | list, column, conditions | The variance of a column of the rows that fit.
+911 DVARP RaR 3 - | list, column, conditions | The same for everything instead of a sample.
+@-
+950 ARRAY. nA*1 2 rh | |
+951 HAT. nn 2 h | |
+952 PERCENT. m 1 h | |
+953 ERROR. t 1 h | |
+954 SPILL. A 1 rsh | |
+955 SINGLE. A 1 h | |

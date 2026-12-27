@@ -1,0 +1,616 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula2_base"
+import "std:formula2_math"
+
+# std:formula2_dist: the probability distributions of std:formula version 2 (ids 500 to 549), in
+# Decimal. The gamma function is Stirling's series after a shift; the incomplete gamma and beta
+# functions are their power series or continued fraction, whichever converges; an inverse is found by
+# Newton's method kept between two bounds. Results are given to 28 digits.
+
+fn d2_one() -> Decimal:
+    return Decimal(1, 0)
+
+fn d2_half() -> Decimal:
+    return Decimal(5, -1)
+
+fn d2_tiny() -> Decimal:
+    return Decimal(1, -36)
+
+# ln(gamma(x)) for x above 0: x is moved past 30, then Stirling's series with the Bernoulli numbers
+# up to B28.
+pub fn d2_lgamma(x0: Decimal) -> Decimal:
+    var x = x0
+    var shift = d2_one()
+    while q_cmp(x, q_int(30)) < 0:
+        set shift = q_mul(shift, x)
+        set x = q_add(x, d2_one())
+    let tops: List[Int] = [1, -1, 1, -1, 5, -691, 7, -3617, 43867, -174611, 854513, -236364091, 8553103, -23749461029]
+    let lows: List[Int] = [6, 30, 42, 30, 66, 2730, 6, 510, 798, 330, 138, 2730, 6, 870]
+    let sq = q_mul(x, x)
+    var power = x
+    var sum = q_int(0)
+    var k = 0
+    while k < len(tops):
+        let m = 2 * (k + 1)
+        set sum = q_add(sum, q_div(q_int(tops[k]), q_mul(q_int(lows[k] * m * (m - 1)), power)))
+        set power = q_mul(power, sq)
+        set k = k + 1
+    let two_pi = q_mul(decimal_pi(), q_int(2))
+    var out = q_sub(q_mul(q_sub(x, d2_half()), q_ln(x)), x)
+    set out = q_add(out, q_add(q_div(q_ln(two_pi), q_int(2)), sum))
+    return q_sub(out, q_ln(shift))
+
+fn d2_gamma(x: Decimal) -> Decimal:
+    if q_whole(x):
+        let n = q_floor(x)
+        if n < 1 or n > 2000:
+            return q_bad()
+        var out = d2_one()
+        var i = 2
+        while i < n:
+            set out = q_mul(out, q_int(i))
+            set i = i + 1
+        return out
+    if x.coefficient < 0:
+        # The mirror: gamma(x) gamma(1 - x) = pi / sin(pi x)
+        match decimal_sin(q_mul(decimal_pi(), x)):
+            Ok(s):
+                return q_div(decimal_pi(), q_mul(s, d2_gamma(q_sub(d2_one(), x))))
+            Err(e):
+                return q_bad()
+    return q_exp(d2_lgamma(x))
+
+# x^a e^-x / gamma(a), without going out of range on the way.
+fn d2_gamma_front(a: Decimal, x: Decimal) -> Decimal:
+    return q_exp(q_sub(q_sub(q_mul(a, q_ln(x)), x), d2_lgamma(a)))
+
+fn d2_gamma_series(a: Decimal, x: Decimal) -> Decimal:
+    var term = q_div(d2_one(), a)
+    var sum = term
+    var n = 1
+    while n < 20000:
+        set term = q_div(q_mul(term, x), q_add(a, q_int(n)))
+        set sum = q_add(sum, term)
+        if q_cmp(term, q_mul(sum, d2_tiny())) < 0:
+            break
+        set n = n + 1
+    return q_mul(sum, d2_gamma_front(a, x))
+
+# The upper part by Lentz's method for the continued fraction.
+fn d2_gamma_fraction(a: Decimal, x: Decimal) -> Decimal:
+    let small = Decimal(1, -300)
+    var b = q_sub(q_add(x, d2_one()), a)
+    var c = q_div(d2_one(), small)
+    var d = q_div(d2_one(), b)
+    var h = d
+    var i = 1
+    while i < 20000:
+        let an = q_mul(q_int(-i), q_sub(q_int(i), a))
+        set b = q_add(b, q_int(2))
+        set d = q_add(q_mul(an, d), b)
+        if d.coefficient == 0:
+            set d = small
+        set c = q_add(b, q_div(an, c))
+        if c.coefficient == 0:
+            set c = small
+        set d = q_div(d2_one(), d)
+        let step = q_mul(d, c)
+        set h = q_mul(h, step)
+        if q_cmp(q_abs(q_sub(step, d2_one())), Decimal(1, -32)) < 0:
+            break
+        set i = i + 1
+    return q_mul(h, d2_gamma_front(a, x))
+
+# The share of the gamma distribution below x, and above it.
+pub fn d2_gamma_lower(a: Decimal, x: Decimal) -> Decimal:
+    if x.coefficient <= 0:
+        return q_int(0)
+    if q_cmp(x, q_add(a, d2_one())) < 0:
+        return d2_gamma_series(a, x)
+    return q_sub(d2_one(), d2_gamma_fraction(a, x))
+
+pub fn d2_gamma_upper(a: Decimal, x: Decimal) -> Decimal:
+    if x.coefficient <= 0:
+        return d2_one()
+    if q_cmp(x, q_add(a, d2_one())) < 0:
+        return q_sub(d2_one(), d2_gamma_series(a, x))
+    return d2_gamma_fraction(a, x)
+
+fn d2_beta_fraction(a: Decimal, b: Decimal, x: Decimal) -> Decimal:
+    let one = d2_one()
+    let small = Decimal(1, -300)
+    let ab = q_add(a, b)
+    var c = one
+    var d = q_sub(one, q_div(q_mul(ab, x), q_add(a, one)))
+    if d.coefficient == 0:
+        set d = small
+    set d = q_div(one, d)
+    var h = d
+    var m = 1
+    while m < 20000:
+        let mm = q_int(m)
+        let a2 = q_add(a, q_int(2 * m))
+        let even = q_div(q_mul(q_mul(mm, q_sub(b, mm)), x), q_mul(q_sub(a2, one), a2))
+        set d = q_add(one, q_mul(even, d))
+        if d.coefficient == 0:
+            set d = small
+        set c = q_add(one, q_div(even, c))
+        if c.coefficient == 0:
+            set c = small
+        set d = q_div(one, d)
+        set h = q_mul(h, q_mul(d, c))
+        let odd = q_neg(q_div(q_mul(q_mul(q_add(a, mm), q_add(ab, mm)), x), q_mul(a2, q_add(a2, one))))
+        set d = q_add(one, q_mul(odd, d))
+        if d.coefficient == 0:
+            set d = small
+        set c = q_add(one, q_div(odd, c))
+        if c.coefficient == 0:
+            set c = small
+        set d = q_div(one, d)
+        let step = q_mul(d, c)
+        set h = q_mul(h, step)
+        if q_cmp(q_abs(q_sub(step, one)), Decimal(1, -32)) < 0:
+            break
+        set m = m + 1
+    return h
+
+# The share of the beta distribution below x.
+pub fn d2_beta_lower(a: Decimal, b: Decimal, x: Decimal) -> Decimal:
+    let one = d2_one()
+    if x.coefficient <= 0:
+        return q_int(0)
+    if q_cmp(x, one) >= 0:
+        return one
+    let y = q_sub(one, x)
+    let front = q_exp(q_add(q_sub(q_sub(d2_lgamma(q_add(a, b)), d2_lgamma(a)), d2_lgamma(b)), q_add(q_mul(a, q_ln(x)), q_mul(b, q_ln(y)))))
+    if q_cmp(x, q_div(q_add(a, one), q_add(q_add(a, b), q_int(2)))) < 0:
+        return q_div(q_mul(front, d2_beta_fraction(a, b, x)), a)
+    return q_sub(one, q_div(q_mul(front, d2_beta_fraction(b, a, y)), b))
+
+# The share of the standard normal distribution below z.
+pub fn d2_normal(z: Decimal) -> Decimal:
+    let half = q_div(q_mul(z, z), q_int(2))
+    if z.coefficient < 0:
+        return q_div(d2_gamma_upper(d2_half(), half), q_int(2))
+    return q_sub(d2_one(), q_div(d2_gamma_upper(d2_half(), half), q_int(2)))
+
+fn d2_bell(z: Decimal) -> Decimal:
+    let half = q_div(q_mul(z, z), q_int(2))
+    return q_div(q_exp(q_neg(half)), q_sqrt(q_mul(q_int(2), decimal_pi())))
+
+# The share of Student's t distribution above t, for t from 0 up.
+pub fn d2_t_upper(t: Decimal, free: Decimal) -> Decimal:
+    let x = q_div(free, q_add(free, q_mul(t, t)))
+    return q_div(d2_beta_lower(q_div(free, q_int(2)), d2_half(), x), q_int(2))
+
+fn d2_t_below(t: Decimal, free: Decimal) -> Decimal:
+    if t.coefficient < 0:
+        return d2_t_upper(q_neg(t), free)
+    return q_sub(d2_one(), d2_t_upper(t, free))
+
+fn d2_t_height(t: Decimal, free: Decimal) -> Decimal:
+    let two = q_int(2)
+    let top = d2_lgamma(q_div(q_add(free, d2_one()), two))
+    let low = d2_lgamma(q_div(free, two))
+    let side = q_mul(q_div(q_add(free, d2_one()), two), q_ln(q_add(d2_one(), q_div(q_mul(t, t), free))))
+    return q_div(q_exp(q_sub(q_sub(top, low), side)), q_sqrt(q_mul(free, decimal_pi())))
+
+fn d2_f_below(x: Decimal, a: Decimal, b: Decimal) -> Decimal:
+    let ax = q_mul(a, x)
+    return d2_beta_lower(q_div(a, q_int(2)), q_div(b, q_int(2)), q_div(ax, q_add(ax, b)))
+
+# The share of the F distribution above x.
+pub fn d2_f_upper(x: Decimal, a: Decimal, b: Decimal) -> Decimal:
+    let ax = q_mul(a, x)
+    return d2_beta_lower(q_div(b, q_int(2)), q_div(a, q_int(2)), q_div(b, q_add(ax, b)))
+
+fn d2_beta_height(x: Decimal, a: Decimal, b: Decimal) -> Decimal:
+    let one = d2_one()
+    let front = q_sub(q_sub(d2_lgamma(q_add(a, b)), d2_lgamma(a)), d2_lgamma(b))
+    return q_exp(q_add(front, q_add(q_mul(q_sub(a, one), q_ln(x)), q_mul(q_sub(b, one), q_ln(q_sub(one, x))))))
+
+# The share below x of a distribution: 1 gamma(a) with scale 1, 2 beta(a, b), 3 standard normal,
+# 4 t(a), 5 F(a, b); and the height of its curve there.
+fn d2_below(which: Int, x: Decimal, a: Decimal, b: Decimal) -> Decimal:
+    match which:
+        1:
+            return d2_gamma_lower(a, x)
+        2:
+            return d2_beta_lower(a, b, x)
+        3:
+            return d2_normal(x)
+        4:
+            return d2_t_below(x, a)
+        _:
+            return d2_f_below(x, a, b)
+
+fn d2_height(which: Int, x: Decimal, a: Decimal, b: Decimal) -> Decimal:
+    match which:
+        1:
+            if x.coefficient <= 0:
+                return q_int(0)
+            return q_div(d2_gamma_front(a, x), x)
+        2:
+            if x.coefficient <= 0 or q_cmp(x, d2_one()) >= 0:
+                return q_int(0)
+            return d2_beta_height(x, a, b)
+        3:
+            return d2_bell(x)
+        4:
+            return d2_t_height(x, a)
+        _:
+            if x.coefficient <= 0:
+                return q_int(0)
+            # d/dx of the beta share at y = ax / (ax + b)
+            let ax = q_mul(a, x)
+            let low = q_add(ax, b)
+            let y = q_div(ax, low)
+            return q_mul(d2_beta_height(y, q_div(a, q_int(2)), q_div(b, q_int(2))), q_div(q_mul(a, b), q_mul(low, low)))
+
+# The x below which a share p lies: Newton's steps, and the middle of the bounds where a step leaves
+# them.
+fn d2_inverse(which: Int, p: Decimal, a: Decimal, b: Decimal) -> Decimal:
+    var low = q_int(0)
+    var high = d2_one()
+    if which >= 3 and which <= 4:
+        # A share below a half is the mirror of one above it, which keeps its digits.
+        if q_cmp(p, d2_half()) == 0:
+            return q_int(0)
+        set low = q_int(-1)
+        while q_cmp(d2_below(which, low, a, b), p) > 0:
+            set high = low
+            set low = q_mul(low, q_int(2))
+            if q_size(low) > 200:
+                return q_bad()
+    if which != 2:
+        while q_cmp(d2_below(which, high, a, b), p) < 0:
+            set low = high
+            if high.coefficient <= 0:
+                set high = d2_one()
+            else:
+                set high = q_mul(high, q_int(2))
+            if q_size(high) > 200:
+                return q_bad()
+    var x = q_div(q_add(low, high), q_int(2))
+    var i = 0
+    while i < 200:
+        let gap = q_sub(d2_below(which, x, a, b), p)
+        if gap.coefficient == 0:
+            return x
+        if gap.coefficient > 0:
+            set high = x
+        else:
+            set low = x
+        let step = q_div(gap, d2_height(which, x, a, b))
+        var next = q_sub(x, step)
+        if q_failed(step) or q_cmp(next, low) <= 0 or q_cmp(next, high) >= 0:
+            set next = q_div(q_add(low, high), q_int(2))
+        let moved = q_abs(q_sub(next, x))
+        set x = next
+        if q_cmp(moved, q_mul(q_abs(x), Decimal(1, -29))) <= 0:
+            return x
+        set i = i + 1
+    return x
+
+fn d2_open_share(p: Decimal) -> Bool:
+    return p.coefficient > 0 and q_cmp(p, d2_one()) < 0
+
+fn d2_choose(n: Int, k: Int) -> Decimal:
+    match decimal_from_int(m2_choose(n, k)):
+        Ok(d):
+            return d
+        Err(e):
+            return q_bad()
+
+fn d2_whole_power(x: Decimal, n: Int) -> Decimal:
+    if n == 0:
+        return d2_one()
+    if x.coefficient == 0:
+        return q_int(0)
+    return q_pow(x, q_int(n))
+
+fn d2_binomial(k: Int, n: Int, p: Decimal) -> Decimal:
+    return q_mul(d2_choose(n, k), q_mul(d2_whole_power(p, k), d2_whole_power(q_sub(d2_one(), p), n - k)))
+
+fn d2_binomial_sum(from: Int, to: Int, n: Int, p: Decimal) -> Decimal:
+    var acc = q_int(0)
+    var k = from
+    while k <= to:
+        set acc = q_add(acc, d2_binomial(k, n, p))
+        set k = k + 1
+    return acc
+
+fn d2_hyper(k: Int, n: Int, m: Int, all: Int) -> Decimal:
+    if k < 0 or k > n or k > m or n - k > all - m:
+        return q_int(0)
+    return q_div(q_mul(d2_choose(m, k), d2_choose(all - m, n - k)), d2_choose(all, n))
+
+fn d2_erf(x: Decimal) -> Decimal:
+    let y = d2_gamma_lower(d2_half(), q_mul(x, x))
+    if x.coefficient < 0:
+        return q_neg(y)
+    return y
+
+fn d2_erfc(x: Decimal) -> Decimal:
+    if x.coefficient < 0:
+        return q_sub(q_int(2), d2_gamma_upper(d2_half(), q_mul(x, x)))
+    return d2_gamma_upper(d2_half(), q_mul(x, x))
+
+pub fn d2_call(id: Int, args: List[FValue]) -> FValue:
+    let one = d2_one()
+    let two = q_int(2)
+    let zero = q_int(0)
+    let x = a2_num(args, 0, zero)
+    let a = a2_num(args, 1, zero)
+    let b = a2_num(args, 2, zero)
+    let running = a2_flag(args, 3, false)
+    let bad = f2_num_error()
+    if id == 500 or id == 501 or id == 502 or id == 522 or id == 523:
+        # x, mean, deviation
+        if b.coefficient <= 0:
+            return bad
+        if id == 502:
+            if not d2_open_share(x):
+                return bad
+            return q_out_near(q_add(a, q_mul(b, d2_inverse(3, x, zero, zero))))
+        if id == 523:
+            if not d2_open_share(x):
+                return bad
+            return q_out_near(q_exp(q_add(a, q_mul(b, d2_inverse(3, x, zero, zero)))))
+        var at = x
+        if id == 522:
+            if x.coefficient <= 0:
+                return bad
+            set at = q_ln(x)
+        let z = q_div(q_sub(at, a), b)
+        if id == 500:
+            return q_out(z)
+        if len(args) < 4 or running:
+            return q_out_near(d2_normal(z))
+        if id == 522:
+            return q_out_near(q_div(d2_bell(z), q_mul(b, x)))
+        return q_out_near(q_div(d2_bell(z), b))
+    if id == 503:
+        if a2_flag(args, 1, true):
+            return q_out_near(d2_normal(x))
+        return q_out_near(d2_bell(x))
+    if id == 504:
+        if not d2_open_share(x):
+            return bad
+        return q_out_near(d2_inverse(3, x, zero, zero))
+    if id == 505:
+        return q_out_near(d2_bell(x))
+    if id == 506:
+        return q_out_near(q_sub(d2_normal(x), d2_half()))
+    if id >= 507 and id <= 512:
+        let k = q_floor(x)
+        let n = q_floor(a)
+        if id == 507:
+            if k < 0 or k > n or n > 100000 or b.coefficient < 0 or q_cmp(b, one) > 0:
+                return bad
+            if running:
+                return q_out_near(d2_binomial_sum(0, k, n, b))
+            return q_out_near(d2_binomial(k, n, b))
+        if id == 508:
+            # tries, chance, limit
+            if k < 0 or k > 100000 or a.coefficient < 0 or q_cmp(a, one) > 0 or b.coefficient < 0 or q_cmp(b, one) > 0:
+                return bad
+            var acc = zero
+            var i = 0
+            while i <= k:
+                set acc = q_add(acc, d2_binomial(i, k, a))
+                if q_cmp(acc, b) >= 0:
+                    return fu_int_value(i)
+                set i = i + 1
+            return fu_int_value(k)
+        if id == 509:
+            # tries, chance, wins, wins2
+            let from = q_floor(b)
+            let to = a2_int(args, 3, from)
+            if k < 0 or k > 100000 or a.coefficient < 0 or q_cmp(a, one) > 0 or from < 0 or from > k or to < from or to > k:
+                return bad
+            return q_out_near(d2_binomial_sum(from, to, k, a))
+        if id == 510:
+            # losses, wins, chance
+            if k < 0 or n < 1 or k + n > 100000 or b.coefficient < 0 or q_cmp(b, one) > 0:
+                return bad
+            var acc = zero
+            var i = k
+            if running:
+                set i = 0
+            while i <= k:
+                set acc = q_add(acc, q_mul(d2_choose(i + n - 1, i), q_mul(d2_whole_power(b, n), d2_whole_power(q_sub(one, b), i))))
+                set i = i + 1
+            return q_out_near(acc)
+        if id == 511:
+            # wins, sample, all wins, all
+            let m = q_floor(b)
+            let all = a2_int(args, 3, 0)
+            if k < 0 or n <= 0 or n > all or m <= 0 or m > all or all > 100000 or k > n or k > m:
+                return bad
+            var acc = zero
+            var i = k
+            if a2_flag(args, 4, false):
+                set i = 0
+            while i <= k:
+                set acc = q_add(acc, d2_hyper(i, n, m, all))
+                set i = i + 1
+            return q_out_near(acc)
+        # x, mean, running
+        if k < 0 or a.coefficient < 0:
+            return bad
+        if a2_flag(args, 2, false):
+            return q_out_near(d2_gamma_upper(q_int(k + 1), a))
+        if a.coefficient == 0:
+            if k == 0:
+                return fu_int_value(1)
+            return fu_int_value(0)
+        return q_out_near(q_exp(q_sub(q_sub(q_mul(q_int(k), q_ln(a)), a), d2_lgamma(q_int(k + 1)))))
+    if id == 513:
+        if x.coefficient < 0 or a.coefficient <= 0:
+            return bad
+        let e = q_exp(q_neg(q_mul(a, x)))
+        if a2_flag(args, 2, false):
+            return q_out_near(q_sub(one, e))
+        return q_out_near(q_mul(a, e))
+    if id == 514:
+        return q_out_near(d2_gamma(x))
+    if id == 515:
+        if x.coefficient <= 0:
+            return bad
+        return q_out_near(q_round(d2_lgamma(x), 30, "half_even"))
+    if id == 516 or id == 517 or id == 521:
+        # x, alpha, beta
+        if a.coefficient <= 0 or b.coefficient <= 0 or x.coefficient < 0:
+            return bad
+        if id == 517:
+            if q_cmp(x, one) >= 0:
+                return bad
+            if x.coefficient == 0:
+                return fu_int_value(0)
+            return q_out_near(q_mul(b, d2_inverse(1, x, a, zero)))
+        let z = q_div(x, b)
+        if id == 521:
+            if x.coefficient == 0:
+                if running or q_cmp(a, one) > 0:
+                    return fu_int_value(0)
+                if q_cmp(a, one) < 0:
+                    return bad
+                return q_out(q_div(one, b))
+            let e = q_exp(q_neg(q_pow(z, a)))
+            if running:
+                return q_out_near(q_sub(one, e))
+            return q_out_near(q_mul(q_mul(q_div(a, b), q_pow(z, q_sub(a, one))), e))
+        if running:
+            return q_out_near(d2_gamma_lower(a, z))
+        if x.coefficient == 0:
+            if q_cmp(a, one) > 0:
+                return fu_int_value(0)
+            if q_cmp(a, one) < 0:
+                return bad
+            return q_out(q_div(one, b))
+        return q_out_near(q_div(d2_gamma_front(a, z), x))
+    if id >= 518 and id <= 520:
+        var at = 3
+        if id == 518:
+            set at = 4
+        let low = a2_num(args, at, zero)
+        let high = a2_num(args, at + 1, one)
+        let wide = q_sub(high, low)
+        if a.coefficient <= 0 or b.coefficient <= 0 or wide.coefficient <= 0:
+            return bad
+        if id == 520:
+            if not d2_open_share(x):
+                return bad
+            return q_out_near(q_add(low, q_mul(wide, d2_inverse(2, x, a, b))))
+        if q_cmp(x, low) < 0 or q_cmp(x, high) > 0:
+            return bad
+        let z = q_div(q_sub(x, low), wide)
+        if id == 519 or running:
+            return q_out_near(d2_beta_lower(a, b, z))
+        if not d2_open_share(z):
+            return fu_int_value(0)
+        return q_out_near(q_div(d2_beta_height(z, a, b), wide))
+    if id >= 524 and id <= 529:
+        # Student's t: x or a chance, then the degrees of freedom, a whole number
+        let free = q_int(q_floor(a))
+        if free.coefficient < 1:
+            return bad
+        if id == 524:
+            if a2_flag(args, 2, false):
+                return q_out_near(d2_t_below(x, free))
+            return q_out_near(d2_t_height(x, free))
+        if id == 525:
+            return q_out_near(d2_t_below(q_neg(x), free))
+        if id == 526 or id == 527:
+            if x.coefficient < 0:
+                return bad
+            var ends = 2
+            if id == 527:
+                set ends = q_floor(b)
+            if ends != 1 and ends != 2:
+                return bad
+            return q_out_near(q_mul(q_int(ends), d2_t_upper(x, free)))
+        if x.coefficient <= 0 or q_cmp(x, one) > 0 or (id == 528 and q_cmp(x, one) == 0):
+            return bad
+        if id == 528:
+            return q_out_near(d2_inverse(4, x, free, zero))
+        if q_cmp(x, one) == 0:
+            return fu_int_value(0)
+        return q_out_near(q_neg(d2_inverse(4, q_div(x, two), free, zero)))
+    if id >= 530 and id <= 533:
+        let half = q_div(q_int(q_floor(a)), two)
+        if half.coefficient <= 0 or x.coefficient < 0:
+            return bad
+        let z = q_div(x, two)
+        if id == 530:
+            if a2_flag(args, 2, false):
+                return q_out_near(d2_gamma_lower(half, z))
+            if x.coefficient == 0:
+                if q_cmp(half, one) == 0:
+                    return q_out(d2_half())
+                if q_cmp(half, one) > 0:
+                    return fu_int_value(0)
+                return bad
+            return q_out_near(q_div(d2_gamma_front(half, z), x))
+        if id == 531:
+            return q_out_near(d2_gamma_upper(half, z))
+        if q_cmp(x, one) > 0:
+            return bad
+        var share = x
+        if id == 533:
+            set share = q_sub(one, x)
+        if share.coefficient == 0:
+            return fu_int_value(0)
+        if q_cmp(share, one) >= 0:
+            return bad
+        return q_out_near(q_mul(two, d2_inverse(1, share, half, zero)))
+    if id >= 534 and id <= 537:
+        let fa = q_int(q_floor(a))
+        let fb = q_int(q_floor(b))
+        if fa.coefficient < 1 or fb.coefficient < 1 or x.coefficient < 0:
+            return bad
+        if id == 534:
+            if running:
+                return q_out_near(d2_f_below(x, fa, fb))
+            return q_out_near(d2_height(5, x, fa, fb))
+        if id == 535:
+            return q_out_near(d2_f_upper(x, fa, fb))
+        if q_cmp(x, one) > 0:
+            return bad
+        var share = x
+        if id == 537:
+            set share = q_sub(one, x)
+        if share.coefficient == 0:
+            return fu_int_value(0)
+        if q_cmp(share, one) >= 0:
+            return bad
+        return q_out_near(d2_inverse(5, share, fa, fb))
+    if id == 538 or id == 539:
+        # alpha, deviation, size
+        let n = q_floor(b)
+        if not d2_open_share(x) or a.coefficient <= 0 or n < 1 or (id == 539 and n < 2):
+            return bad
+        var z = q_int(0)
+        if id == 538:
+            set z = d2_inverse(3, q_div(x, two), zero, zero)
+        else:
+            set z = d2_inverse(4, q_div(x, two), q_int(n - 1), zero)
+        return q_out_near(q_neg(q_mul(z, q_div(a, q_sqrt(q_int(n))))))
+    if id == 540:
+        if q_cmp(q_abs(x), one) >= 0:
+            return bad
+        return q_out_near(q_div(q_ln(q_div(q_add(one, x), q_sub(one, x))), two))
+    if id == 541:
+        let e = q_exp(q_mul(two, x))
+        return q_out_near(q_div(q_sub(e, one), q_add(e, one)))
+    if id == 542:
+        if a2_has(args, 1):
+            return q_out_near(q_sub(d2_erf(a), d2_erf(x)))
+        return q_out_near(d2_erf(x))
+    if id == 543:
+        return q_out_near(d2_erfc(x))
+    return fv_error("E_FORMULA_FUNCTION")

@@ -9,12 +9,15 @@ evaluates the same in every later Guion release.
 A case's expected result never changes. Cases are only ever added.
 
 A change to `std:formula` that alters any result recorded here is not a change to version 1: it is a new
-version, `formula-2`, added beside this directory (`language/conformance/formula-2/`), and
+version (version 2 has its known answers in `crates/cli/tests/fixtures/formula/table2.tsv`), and
 `formula_compile(source, 1)` keeps version 1's behaviour for ever. Every commit after the one that added
 this corpus must pass it (`cargo test -p guion-cli --test stdlib_formula`, tests
 `formula_1_corpus_passes_every_case` and `formula_1_function_list_is_the_registry`).
 
 A case that looks wrong is not edited: version 1 is what it is, and a correction ships as version 2.
+
+Version 2 exists since 2026-12-27. Two cases, `compile_error-00046` and `compile_error-00051`, said that
+the version number 2 is unknown, which is no fact about version 1; they ask for version 98 since.
 
 ## What is in this directory
 

@@ -96,3 +96,12 @@ fn main() -> Unit:
     print(written(workbook_write(workbook_new([]))))
     print(outcome(workbook_read(bytes_from_text("PK nonsense"))))
     print(outcome(workbook_read(bytes_from_text("name,fee\n"))))
+    # A formula that fills several cells, both ways; workbook_read reads its cells as before.
+    let filled = sheet_new("S", [cell_new(0, 0, NumberCell(1.0)), cell_new(1, 0, NumberCell(2.0)), Cell(0, 2, NumberCell(2.0), "A1:A2*2", cell_style()), cell_new(1, 2, NumberCell(4.0))])
+    let file = WorkbookFile(workbook_new([filled]), [ArrayFormula("S", CellRange(0, 2, 1, 2))])
+    for format in ["xlsx", "ods"]:
+        let data = unwrap(workbook_file_write(file, format))
+        let again = unwrap(workbook_file_read(data))
+        print(to_text(again.arrays) + to_text(again.workbook == unwrap(workbook_read(data))))
+    print(written(workbook_file_write(WorkbookFile(file.workbook, [ArrayFormula("T", CellRange(0, 2, 1, 2))]), "xlsx")))
+    print(written(workbook_file_write(WorkbookFile(file.workbook, [ArrayFormula("S", CellRange(0, 0, 1, 0))]), "xlsx")))

@@ -102,6 +102,12 @@ pub record DefinedName:
     refers_to: Text
     sheet: Text
 
+# The cells of `sheet` that one formula fills; its first cell holds the formula, and the others their
+# values. A formula that works on blocks and comes to one value has a range of one cell.
+pub record ArrayFormula:
+    sheet: Text
+    range: CellRange
+
 # `format` is "xlsx", "xlsm" or "ods" for a workbook that was read. `properties` may hold title,
 # subject, creator, keywords, description, last_modified_by, created and modified; the two times
 # are yours to give ("2026-01-31T12:00:00Z"), so that the same workbook writes the same bytes.
@@ -113,6 +119,11 @@ pub record Workbook:
     date_1904: Bool
     properties: Map[Text, Text]
     has_macros: Bool
+
+# A workbook with its array formulas.
+pub record WorkbookFile:
+    workbook: Workbook
+    arrays: List[ArrayFormula]
 
 pub record WorkbookLimits:
     max_bytes: Int
@@ -144,6 +155,18 @@ pub fn workbook_write(workbook: Workbook) -> Result[Bytes, StdError]:
 # has, and a number format keeps its first section without colours or conditions.
 pub fn workbook_write_ods(workbook: Workbook) -> Result[Bytes, StdError]:
     return native_workbook_write(workbook, "ods")
+
+# The same with array formulas: workbook_read does not say which formulas fill more than their own
+# cell, and workbook_write writes each as its own cell's.
+pub fn workbook_file_read(data: Bytes) -> Result[WorkbookFile, StdError]:
+    return workbook_file_read_limited(data, workbook_limits_default())
+
+pub fn workbook_file_read_limited(data: Bytes, limits: WorkbookLimits) -> Result[WorkbookFile, StdError]:
+    return native_workbook_file_read(data, [limits.max_bytes, limits.max_part_bytes, limits.max_cells, limits.max_sheets, limits.max_styles, limits.max_text_bytes])
+
+# `format` is "xlsx" or "ods".
+pub fn workbook_file_write(file: WorkbookFile, format: Text) -> Result[Bytes, StdError]:
+    return native_workbook_file_write(file, format)
 
 # ---- Making one ----------------------------------------------------------------------------------
 

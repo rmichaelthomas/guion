@@ -228,6 +228,8 @@ pub struct Sheet {
     pub frozen_columns: u32,
     pub merged: Vec<Range>,
     pub autofilter: Option<Range>,
+    /// The cells that one formula fills, its first cell holding it.
+    pub arrays: Vec<Range>,
     /// `visible`, `hidden` or `very-hidden`.
     pub visibility: String,
 }
@@ -253,6 +255,8 @@ pub struct Workbook {
     pub has_macros: bool,
     /// The distinct styles; the first is the plain one.
     pub styles: Vec<Style>,
+    /// The sheet an array was given for that is not in the workbook.
+    pub stray_array: Option<String>,
 }
 
 /// Collects distinct styles.
@@ -552,10 +556,38 @@ fn check(workbook: &Workbook) -> Result<(), Error> {
         for range in &sheet.merged {
             check_range(range, "a merged range")?;
         }
-        check_overlaps(&sheet.merged)?;
+        check_overlaps(&sheet.merged, "merged ranges")?;
         if let Some(range) = &sheet.autofilter {
             check_range(range, "the autofilter")?;
         }
+        if !sheet.arrays.is_empty() {
+            let mut held: Vec<u64> = sheet
+                .cells
+                .iter()
+                .filter(|c| !c.formula.is_empty())
+                .map(|c| place(c.row, c.column))
+                .collect();
+            held.cold_sort();
+            for range in &sheet.arrays {
+                check_range(range, "an array")?;
+                if held
+                    .binary_search(&place(range.first_row, range.first_column))
+                    .is_err()
+                {
+                    return Err(Error::invalid(format!(
+                        "the array {} of `{name}` has no formula in its first cell",
+                        range_name(range)
+                    )));
+                }
+            }
+        }
+        check_overlaps(&sheet.arrays, "arrays")?;
+    }
+    if let Some(sheet) = &workbook.stray_array {
+        return Err(Error::invalid(format!(
+            "an array belongs to the sheet `{}`, which is not there",
+            shorten(sheet)
+        )));
     }
     let mut defined = Names::default();
     for entry in &workbook.names {
@@ -601,6 +633,24 @@ pub(crate) fn place(row: u32, column: u32) -> u64 {
     u64::from(row) << 32 | u64::from(column)
 }
 
+/// The arrays of a sheet by the place of their first cell.
+pub(crate) fn array_starts(sheet: &Sheet) -> Vec<(u64, Range)> {
+    let mut out: Vec<(u64, Range)> = sheet
+        .arrays
+        .iter()
+        .map(|r| (place(r.first_row, r.first_column), *r))
+        .collect();
+    out.cold_sort_by_key(|a| a.0);
+    out
+}
+
+pub(crate) fn array_at(arrays: &[(u64, Range)], cell: &Cell) -> Option<Range> {
+    let at = arrays
+        .binary_search_by_key(&place(cell.row, cell.column), |a| a.0)
+        .ok()?;
+    Some(arrays[at].1)
+}
+
 /// The first of the cells whose place an earlier one has.
 fn second_cell(cells: &[Cell]) -> Option<usize> {
     let mut places: Vec<(u64, usize)> = cells
@@ -616,9 +666,9 @@ fn second_cell(cells: &[Cell]) -> Option<usize> {
         .min()
 }
 
-/// Merged ranges that share a cell, found by sweeping down the rows.
-fn check_overlaps(merged: &[Range]) -> Result<(), Error> {
-    let mut sorted: Vec<&Range> = merged.iter().collect();
+/// Ranges that share a cell, found by sweeping down the rows.
+fn check_overlaps(ranges: &[Range], what: &str) -> Result<(), Error> {
+    let mut sorted: Vec<&Range> = ranges.iter().collect();
     sorted.cold_sort_by_key(|r| place(r.first_row, r.first_column));
     let mut open: Vec<&Range> = Vec::new();
     let mut work = 0usize;
@@ -626,13 +676,13 @@ fn check_overlaps(merged: &[Range]) -> Result<(), Error> {
         open.retain(|o| o.last_row >= range.first_row);
         work = work.saturating_add(open.len());
         if work > 20_000_000 {
-            return Err(Error::invalid("too many merged ranges lie side by side"));
+            return Err(Error::invalid(format!("too many {what} lie side by side")));
         }
         if open
             .iter()
             .any(|o| o.first_column <= range.last_column && range.first_column <= o.last_column)
         {
-            return Err(Error::invalid("two merged ranges overlap"));
+            return Err(Error::invalid(format!("two {what} overlap")));
         }
         open.push(range);
     }

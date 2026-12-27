@@ -1,0 +1,845 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula2_base"
+import "std:formula2_math"
+import "std:formula2_dist"
+
+# std:formula2_stats: the functions of std:formula version 2 that take many cells and give one value
+# (ids 400 to 499): sums, counts, conditions, orders and regressions.
+
+# ---- Single results over a sequence ----------------------------------------------------------------------
+
+fn s2_product(items: List[Decimal]) -> Decimal:
+    if len(items) == 0:
+        return q_int(0)
+    var acc = q_int(1)
+    for x in items:
+        set acc = q_mul(acc, x)
+    return acc
+
+fn s2_extreme(items: List[Decimal], most: Bool) -> Decimal:
+    if len(items) == 0:
+        return q_int(0)
+    var best = items[0]
+    for x in items:
+        let c = decimal_compare(x, best)
+        if (most and c > 0) or (not most and c < 0):
+            set best = x
+    return best
+
+# The variance: of a sample, or of everything.
+fn s2_variance(items: List[Decimal], sample: Bool) -> Decimal:
+    var n = len(items)
+    if sample:
+        set n = n - 1
+    if n < 1:
+        return q_div(q_int(1), q_int(0))
+    return q_div(s2_squares(items), q_int(n))
+
+pub fn s2_median(sorted: List[Decimal]) -> Decimal:
+    let n = len(sorted)
+    if n == 0:
+        return q_bad()
+    if n % 2 == 1:
+        return sorted[n // 2]
+    return q_div(q_add(sorted[n // 2 - 1], sorted[n // 2]), q_int(2))
+
+# The number that comes most often, the first of them where several do; failed when none comes twice.
+fn s2_mode(items: List[Decimal]) -> Decimal:
+    let sorted = s2_sorted(items)
+    var most = 1
+    var i = 0
+    var tops: Map[Text, Bool] = {}
+    while i < len(sorted):
+        var j = i
+        while j < len(sorted) and decimal_compare(sorted[j], sorted[i]) == 0:
+            set j = j + 1
+        if j - i > most:
+            set most = j - i
+            set tops = {}
+        if j - i == most and most > 1:
+            set tops = map_set(tops, decimal_to_text(fv_norm(sorted[i])), true)
+        set i = j
+    if most == 1:
+        return q_bad()
+    for x in items:
+        if map_has(tops, decimal_to_text(fv_norm(x))):
+            return x
+    return q_bad()
+
+# The value a share k of the way through the sorted numbers: counting from the first to the last, or,
+# without the ends, from before the first to after the last.
+fn s2_percentile(sorted: List[Decimal], k: Decimal, ends: Bool) -> Decimal:
+    let n = len(sorted)
+    if n == 0 or k.coefficient < 0 or q_cmp(k, q_int(1)) > 0:
+        return q_bad()
+    var at = q_mul(k, q_int(n - 1))
+    if not ends:
+        set at = q_sub(q_mul(k, q_int(n + 1)), q_int(1))
+        if at.coefficient < 0 or q_cmp(at, q_int(n - 1)) > 0:
+            return q_bad()
+    let low = q_floor(at)
+    if low >= n - 1:
+        return sorted[n - 1]
+    let part = q_sub(at, q_int(low))
+    return q_add(sorted[low], q_mul(part, q_sub(sorted[low + 1], sorted[low])))
+
+# The share of the way through at which x lies, cut to so many digits.
+fn s2_percentrank(sorted: List[Decimal], x: Decimal, digits: Int, ends: Bool) -> FValue:
+    let n = len(sorted)
+    if n == 0 or digits < 1:
+        return f2_num_error()
+    if q_cmp(x, sorted[0]) < 0 or q_cmp(x, sorted[n - 1]) > 0:
+        return f2_na()
+    var i = 0
+    while i < n and decimal_compare(sorted[i], x) < 0:
+        set i = i + 1
+    var at = q_int(i)
+    if decimal_compare(sorted[i], x) != 0:
+        set at = q_add(q_int(i - 1), q_div(q_sub(x, sorted[i - 1]), q_sub(sorted[i], sorted[i - 1])))
+    var share = q_int(1)
+    if ends:
+        if n > 1:
+            set share = q_div(at, q_int(n - 1))
+    else:
+        set share = q_div(q_add(at, q_int(1)), q_int(n + 1))
+    return q_out(q_round(share, digits, "down"))
+
+# The k-th largest or smallest.
+fn s2_kth(items: List[Decimal], k: Decimal, largest: Bool) -> Decimal:
+    let n = len(items)
+    var at = fu_to_int(q_round(k, 0, "ceiling"))
+    if at < 1 or at > n:
+        return q_bad()
+    let sorted = s2_sorted(items)
+    if largest:
+        return sorted[n - at]
+    return sorted[at - 1]
+
+fn s2_moment(items: List[Decimal], power: Int) -> Decimal:
+    let mean = s2_mean(items)
+    var acc = q_int(0)
+    for x in items:
+        let d = q_sub(x, mean)
+        var p = d
+        var i = 1
+        while i < power:
+            set p = q_mul(p, d)
+            set i = i + 1
+        set acc = q_add(acc, p)
+    return acc
+
+fn s2_skew(items: List[Decimal], sample: Bool) -> Decimal:
+    let n = len(items)
+    if n < 3:
+        return q_div(q_int(1), q_int(0))
+    let v = s2_variance(items, sample)
+    let s = q_sqrt(v)
+    let cubes = q_div(s2_moment(items, 3), q_mul(v, s))
+    if sample:
+        return q_div(q_mul(cubes, q_int(n)), q_int((n - 1) * (n - 2)))
+    return q_div(cubes, q_int(n))
+
+fn s2_kurt(items: List[Decimal]) -> Decimal:
+    let n = len(items)
+    if n < 4:
+        return q_div(q_int(1), q_int(0))
+    let v = s2_variance(items, true)
+    let fourth = q_div(s2_moment(items, 4), q_mul(v, v))
+    let a = q_div(q_mul(fourth, q_int(n * (n + 1))), q_int((n - 1) * (n - 2) * (n - 3)))
+    return q_sub(a, q_div(q_int(3 * (n - 1) * (n - 1)), q_int((n - 2) * (n - 3))))
+
+# One of the eleven things SUBTOTAL works out.
+fn s2_kind(kind: Int, cells: List[FValue]) -> FValue:
+    if kind == 3:
+        var n = 0
+        for x in cells:
+            if x.kind != "empty":
+                set n = n + 1
+        return fu_int_value(n)
+    if kind == 2:
+        return fu_int_value(s2_numbers(cells))
+    let seq = s2_cells(cells)
+    if seq.err.kind == "error":
+        return seq.err
+    return s2_kind_seq(kind, seq)
+
+fn s2_kind_seq(kind: Int, seq: F2Seq) -> FValue:
+    match kind:
+        1:
+            return s2_out(s2_mean(seq.items), seq)
+        4:
+            return s2_out_or_zero(s2_extreme(seq.items, true), seq)
+        5:
+            return s2_out_or_zero(s2_extreme(seq.items, false), seq)
+        6:
+            return q_out(s2_product(seq.items))
+        7:
+            return s2_spread(seq, true)
+        8:
+            return s2_spread(seq, false)
+        9:
+            if seq.unit == "date":
+                return q_out(s2_sum(seq.items))
+            return s2_out(s2_sum(seq.items), seq)
+        10:
+            return q_out(s2_variance(seq.items, true))
+        11:
+            return q_out(s2_variance(seq.items, false))
+        _:
+            return f2_bad()
+
+fn s2_out_or_zero(d: Decimal, seq: F2Seq) -> FValue:
+    if len(seq.items) == 0:
+        return fu_int_value(0)
+    return s2_out(d, seq)
+
+# A standard deviation: money for money, days for dates.
+fn s2_spread(seq: F2Seq, sample: Bool) -> FValue:
+    let d = q_sqrt(s2_variance(seq.items, sample))
+    if seq.unit == "money":
+        return s2_out(d, seq)
+    return q_out(d)
+
+fn s2_numbers(cells: List[FValue]) -> Int:
+    var n = 0
+    for x in cells:
+        if x.kind == "number" or x.kind == "money" or x.kind == "date" or x.kind == "time":
+            set n = n + 1
+    return n
+
+# SUBTOTAL: what, the ranges, then for each argument the cells it leaves out (true), or "missing".
+pub fn s2_subtotal(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let n = len(args) // 2
+    let what = f2_number(args[0])
+    if what.kind == "error":
+        return what
+    var kind = q_floor(what.number)
+    if kind > 100:
+        set kind = kind - 100
+    if kind < 1 or kind > 11:
+        return f2_bad()
+    var cells: List[FValue] = []
+    var i = 1
+    while i < n:
+        let own = a2_cells(args, blocks, i)
+        if args[n + i].kind == "missing":
+            for x in own:
+                set cells = list_push(cells, x)
+        else:
+            let out = a2_cells(args, blocks, n + i)
+            var j = 0
+            for x in own:
+                if j >= len(out) or out[j].kind != "bool" or not out[j].flag:
+                    set cells = list_push(cells, x)
+                set j = j + 1
+        set i = i + 1
+    return s2_kind(kind, cells)
+
+fn s2_aggregate(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let kind = q_floor(args[0].number)
+    let leave = a2_int(args, 1, 0)
+    if leave < 0 or leave > 7:
+        return f2_bad()
+    var cells: List[FValue] = []
+    for x in a2_cells(args, blocks, 2):
+        if x.kind == "error":
+            if leave == 2 or leave == 3 or leave == 6 or leave == 7:
+                continue
+            return x
+        set cells = list_push(cells, x)
+    if kind >= 1 and kind <= 11:
+        return s2_kind(kind, cells)
+    let seq = s2_cells(cells)
+    if kind == 12:
+        return s2_out(s2_median(s2_sorted(seq.items)), seq)
+    if kind == 13:
+        let m = s2_mode(seq.items)
+        if q_failed(m):
+            return f2_na()
+        return s2_out(m, seq)
+    if kind < 14 or kind > 19 or not a2_has(args, 3):
+        return f2_bad()
+    let k = args[3].number
+    match kind:
+        14:
+            return s2_out(s2_kth(seq.items, k, true), seq)
+        15:
+            return s2_out(s2_kth(seq.items, k, false), seq)
+        16:
+            return s2_out(s2_percentile(s2_sorted(seq.items), k, true), seq)
+        17:
+            return s2_out(s2_percentile(s2_sorted(seq.items), q_div(q_int(q_floor(k)), q_int(4)), true), seq)
+        18:
+            return s2_out(s2_percentile(s2_sorted(seq.items), k, false), seq)
+        _:
+            return s2_out(s2_percentile(s2_sorted(seq.items), q_div(q_int(q_floor(k)), q_int(4)), false), seq)
+
+# ---- Conditions ------------------------------------------------------------------------------------------
+
+# The cells of `take` (or of the first range) beside which every condition holds.
+fn s2_picked(take: List[List[FValue]], tests: List[List[List[FValue]]], crits: List[F2Crit]) -> List[FValue]:
+    var out: List[FValue] = []
+    let rows = tests[0]
+    var r = 0
+    while r < len(rows):
+        var c = 0
+        while c < len(rows[r]):
+            var holds = true
+            var i = 0
+            while holds and i < len(crits):
+                if not c2_match(crits[i], tests[i][r][c]):
+                    set holds = false
+                set i = i + 1
+            if holds:
+                if r < len(take) and c < len(take[r]):
+                    set out = list_push(out, take[r][c])
+                else:
+                    set out = list_push(out, fv_empty())
+            set c = c + 1
+        set r = r + 1
+    return out
+
+fn s2_same_shape(a: List[List[FValue]], b: List[List[FValue]]) -> Bool:
+    return len(a) == len(b) and (len(a) == 0 or len(a[0]) == len(b[0]))
+
+fn s2_conditions(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    var tests: List[List[List[FValue]]] = []
+    var crits: List[F2Crit] = []
+    var take: List[List[FValue]] = []
+    let single = id == 420 or id == 422 or id == 424
+    var i = 0
+    if not single and id != 423:
+        set i = 1
+    let counting = id == 422 or id == 423
+    if single:
+        set tests = [a2_rows(args, blocks, 0)]
+        set crits = [c2_crit(args[1])]
+        set take = tests[0]
+        if a2_has(args, 2):
+            set take = a2_rows(args, blocks, 2)
+    else:
+        if (len(args) - i) % 2 != 0:
+            return f2_bad()
+        while i < len(args):
+            set tests = list_push(tests, a2_rows(args, blocks, i))
+            set crits = list_push(crits, c2_crit(args[i + 1]))
+            if not s2_same_shape(tests[len(tests) - 1], tests[0]):
+                return f2_bad()
+            set i = i + 2
+        if not counting:
+            set take = a2_rows(args, blocks, 0)
+            if not s2_same_shape(take, tests[0]):
+                return f2_bad()
+    if counting:
+        var n = 0
+        if len(crits) == 1:
+            for row in tests[0]:
+                for x in row:
+                    if c2_match(crits[0], x):
+                        set n = n + 1
+            return fu_int_value(n)
+        return fu_int_value(len(s2_picked([], tests, crits)))
+    let seq = s2_cells(s2_picked(take, tests, crits))
+    if seq.err.kind == "error":
+        return seq.err
+    if id == 420 or id == 421:
+        return s2_kind_seq(9, seq)
+    if id == 424 or id == 425:
+        return s2_kind_seq(1, seq)
+    if id == 426:
+        return s2_kind_seq(4, seq)
+    return s2_kind_seq(5, seq)
+
+# ---- Two ranges beside each other ------------------------------------------------------------------------
+
+record F2Pairs:
+    x: List[Decimal]
+    y: List[Decimal]
+    err: FValue
+
+# The pairs of numbers of two ranges, by their places; a place where one is not a number is left out.
+fn s2_pairs(a: List[FValue], b: List[FValue]) -> F2Pairs:
+    var x: List[Decimal] = []
+    var y: List[Decimal] = []
+    if len(a) != len(b):
+        return F2Pairs(x, y, f2_na())
+    var i = 0
+    while i < len(a):
+        if a[i].kind == "error":
+            return F2Pairs(x, y, a[i])
+        if b[i].kind == "error":
+            return F2Pairs(x, y, b[i])
+        if s2_numbers([a[i], b[i]]) == 2:
+            set x = list_push(x, f2_number(a[i]).number)
+            set y = list_push(y, f2_number(b[i]).number)
+        set i = i + 1
+    return F2Pairs(x, y, fv_empty())
+
+# The sum of the products of the distances from the two means.
+fn s2_products(x: List[Decimal], y: List[Decimal]) -> Decimal:
+    let mx = s2_mean(x)
+    let my = s2_mean(y)
+    var acc = q_int(0)
+    var i = 0
+    while i < len(x):
+        set acc = q_add(acc, q_mul(q_sub(x[i], mx), q_sub(y[i], my)))
+        set i = i + 1
+    return acc
+
+fn s2_regression(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    var first = 0
+    if id == 477:
+        set first = 1
+    let p = s2_pairs(a2_cells(args, blocks, first), a2_cells(args, blocks, first + 1))
+    if p.err.kind == "error":
+        return p.err
+    let n = len(p.x)
+    if n == 0 or (id == 472 and n < 2) or (id == 476 and n < 3):
+        return fv_error("R_DIV_ZERO")
+    let xy = s2_products(p.x, p.y)
+    if id == 471:
+        return q_out(q_div(xy, q_int(n)))
+    if id == 472:
+        return q_out(q_div(xy, q_int(n - 1)))
+    let xx = s2_squares(p.x)
+    let yy = s2_squares(p.y)
+    if id == 470:
+        return q_out(q_div(xy, q_sqrt(q_mul(xx, yy))))
+    if id == 475:
+        return q_out(q_div(q_mul(xy, xy), q_mul(xx, yy)))
+    # Below, x is the first range (the known y's) and y the second (the known x's).
+    let slope = q_div(xy, yy)
+    if id == 473:
+        return q_out(slope)
+    if id == 474:
+        return q_out(q_sub(s2_mean(p.x), q_mul(slope, s2_mean(p.y))))
+    if id == 476:
+        return q_out(q_sqrt(q_div(q_sub(xx, q_div(q_mul(xy, xy), yy)), q_int(n - 2))))
+    return q_out(q_add(s2_mean(p.x), q_mul(slope, q_sub(args[0].number, s2_mean(p.y)))))
+
+fn s2_tests(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let a = s2_cells(a2_cells(args, blocks, 0))
+    if a.err.kind == "error":
+        return a.err
+    if id == 483:
+        # Z.TEST: the chance of a mean above x
+        let n = len(a.items)
+        if n == 0:
+            return f2_na()
+        let spread = a2_num(args, 2, q_sqrt(s2_variance(a.items, true)))
+        let z = q_div(q_sub(s2_mean(a.items), args[1].number), q_div(spread, q_sqrt(q_int(n))))
+        if q_failed(z):
+            return q_out(z)
+        return q_out_near(d2_normal(q_neg(z)))
+    let b = s2_cells(a2_cells(args, blocks, 1))
+    if b.err.kind == "error":
+        return b.err
+    if id == 482:
+        # CHISQ.TEST: seen against expected
+        let seen = a2_rows(args, blocks, 0)
+        let hoped = a2_rows(args, blocks, 1)
+        if not s2_same_shape(seen, hoped) or len(a.items) != len(b.items) or len(a.items) < 2:
+            return f2_na()
+        var acc = q_int(0)
+        var i = 0
+        while i < len(a.items):
+            let d = q_sub(a.items[i], b.items[i])
+            set acc = q_add(acc, q_div(q_mul(d, d), b.items[i]))
+            set i = i + 1
+        var free = (len(seen) - 1) * (len(seen[0]) - 1)
+        if len(seen) == 1 or len(seen[0]) == 1:
+            set free = len(a.items) - 1
+        if q_failed(acc):
+            return q_out(acc)
+        return q_out_near(d2_gamma_upper(q_div(q_int(free), q_int(2)), q_div(acc, q_int(2))))
+    if len(a.items) < 2 or len(b.items) < 2:
+        return fv_error("R_DIV_ZERO")
+    let va = s2_variance(a.items, true)
+    let vb = s2_variance(b.items, true)
+    if id == 481:
+        # F.TEST: both ends
+        if va.coefficient == 0 or vb.coefficient == 0:
+            return fv_error("R_DIV_ZERO")
+        let one = d2_f_upper(q_div(va, vb), q_int(len(a.items) - 1), q_int(len(b.items) - 1))
+        var p = one
+        if q_cmp(p, Decimal(5, -1)) > 0:
+            set p = q_sub(q_int(1), p)
+        return q_out_near(q_mul(p, q_int(2)))
+    # T.TEST: kind 1 pairs, 2 the same variance, 3 different ones
+    let ends = a2_int(args, 2, 2)
+    let kind = a2_int(args, 3, 1)
+    if ends < 1 or ends > 2 or kind < 1 or kind > 3:
+        return f2_num_error()
+    var t = q_int(0)
+    var free = q_int(0)
+    let na = q_int(len(a.items))
+    let nb = q_int(len(b.items))
+    if kind == 1:
+        let p = s2_pairs(a2_cells(args, blocks, 0), a2_cells(args, blocks, 1))
+        if p.err.kind == "error":
+            return p.err
+        var gaps: List[Decimal] = []
+        var i = 0
+        while i < len(p.x):
+            set gaps = list_push(gaps, q_sub(p.x[i], p.y[i]))
+            set i = i + 1
+        set t = q_div(s2_mean(gaps), q_sqrt(q_div(s2_variance(gaps, true), q_int(len(gaps)))))
+        set free = q_int(len(gaps) - 1)
+    else:
+        let ea = q_div(va, na)
+        let eb = q_div(vb, nb)
+        let gap = q_sub(s2_mean(a.items), s2_mean(b.items))
+        if kind == 2:
+            set free = q_sub(q_add(na, nb), q_int(2))
+            let both = q_div(q_add(s2_squares(a.items), s2_squares(b.items)), free)
+            set t = q_div(gap, q_sqrt(q_add(q_div(both, na), q_div(both, nb))))
+        else:
+            set t = q_div(gap, q_sqrt(q_add(ea, eb)))
+            let e = q_add(ea, eb)
+            let low = q_add(q_div(q_mul(ea, ea), q_sub(na, q_int(1))), q_div(q_mul(eb, eb), q_sub(nb, q_int(1))))
+            set free = q_div(q_mul(e, e), low)
+    if q_failed(t) or q_failed(free):
+        return q_out(t)
+    let p = d2_t_upper(q_abs(t), free)
+    if ends == 2:
+        return q_out_near(q_mul(p, q_int(2)))
+    return q_out_near(p)
+
+# ---- The calls ---------------------------------------------------------------------------------------------
+
+fn s2_whole_all(items: List[Decimal]) -> Option[List[Int]]:
+    var out: List[Int] = []
+    for x in items:
+        let n = fu_to_int(q_round(x, 0, "down"))
+        if n < 0 or n > 9007199254740992:
+            return None
+        set out = list_push(out, n)
+    return Some(out)
+
+fn s2_sumproduct(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let first = a2_rows(args, blocks, 0)
+    var i = 0
+    var all: List[List[List[FValue]]] = []
+    while i < len(args):
+        let rows = a2_rows(args, blocks, i)
+        if not s2_same_shape(rows, first):
+            return f2_bad()
+        set all = list_push(all, rows)
+        set i = i + 1
+    var acc = q_int(0)
+    var code = ""
+    var r = 0
+    while r < len(first):
+        var c = 0
+        while c < len(first[r]):
+            var p = q_int(1)
+            for rows in all:
+                let x = rows[r][c]
+                match x.kind:
+                    "number":
+                        set p = q_mul(p, x.number)
+                    "money":
+                        if code != "" and code != x.text:
+                            return fv_error("R_FORMULA_CURRENCY")
+                        set code = x.text
+                        set p = q_mul(p, x.number)
+                    "date":
+                        set p = q_mul(p, f2_number(x).number)
+                    "time":
+                        set p = q_mul(p, x.number)
+                    "error":
+                        return x
+                    _:
+                        # A text, a true or an empty cell counts as 0.
+                        set p = q_int(0)
+            set acc = q_add(acc, p)
+            set c = c + 1
+        set r = r + 1
+    if code != "" and not q_failed(acc):
+        return fu_money(Ok(acc), code)
+    return q_out(acc)
+
+# TRUE and FALSE among values: in a range only they and numbers count.
+fn s2_logic(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    var seen = 0
+    var trues = 0
+    var i = 0
+    while i < len(args):
+        if args[i].kind == "block":
+            for x in a2_cells(args, blocks, i):
+                if x.kind == "error":
+                    return x
+                if x.kind != "text" and x.kind != "empty":
+                    set seen = seen + 1
+                    if f2_bool(x).flag:
+                        set trues = trues + 1
+        else:
+            let b = f2_bool(args[i])
+            if b.kind == "error":
+                return b
+            set seen = seen + 1
+            if b.flag:
+                set trues = trues + 1
+        set i = i + 1
+    if seen == 0:
+        return f2_bad()
+    if id == 784:
+        return fv_bool(trues == seen)
+    if id == 785:
+        return fv_bool(trues > 0)
+    return fv_bool(trues % 2 == 1)
+
+pub fn s2_logical(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    return s2_logic(id, args, blocks)
+
+pub fn s2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if id == 401:
+        return s2_sumproduct(args, blocks)
+    if id == 404:
+        return s2_aggregate(args, blocks)
+    if id >= 420 and id <= 427:
+        return s2_conditions(id, args, blocks)
+    if id >= 470 and id <= 477:
+        return s2_regression(id, args, blocks)
+    if id >= 480 and id <= 483:
+        return s2_tests(id, args, blocks)
+    if id == 432 or id == 433:
+        var n = 0
+        var i = 0
+        while i < len(args):
+            if args[i].kind == "block":
+                let cells = a2_cells(args, blocks, i)
+                if id == 432:
+                    set n = n + s2_numbers(cells)
+                else:
+                    for x in cells:
+                        if x.kind != "empty":
+                            set n = n + 1
+            else if id == 433 or (args[i].kind != "error" and f2_number(args[i]).kind == "number"):
+                set n = n + 1
+            set i = i + 1
+        return fu_int_value(n)
+    if id == 434:
+        var n = 0
+        for x in a2_cells(args, blocks, 0):
+            if x.kind == "empty" or (x.kind == "text" and x.text == ""):
+                set n = n + 1
+        return fu_int_value(n)
+    if id >= 409 and id <= 411:
+        let p = s2_pairs(a2_cells(args, blocks, 0), a2_cells(args, blocks, 1))
+        if p.err.kind == "error":
+            return p.err
+        var acc = q_int(0)
+        var i = 0
+        while i < len(p.x):
+            let x = p.x[i]
+            let y = p.y[i]
+            if id == 409:
+                set acc = q_add(acc, q_mul(q_sub(x, y), q_sub(x, y)))
+            else if id == 410:
+                set acc = q_add(acc, q_sub(q_mul(x, x), q_mul(y, y)))
+            else:
+                set acc = q_add(acc, q_add(q_mul(x, x), q_mul(y, y)))
+            set i = i + 1
+        return q_out(acc)
+    if id == 408:
+        let seq = s2_seq(args, blocks, 3, 4, false)
+        if seq.err.kind == "error":
+            return seq.err
+        var acc = q_int(0)
+        var power = args[1].number
+        for c in seq.items:
+            var p = q_int(1)
+            if power.coefficient != 0:
+                set p = q_pow(args[0].number, power)
+            set acc = q_add(acc, q_mul(c, p))
+            set power = q_add(power, args[2].number)
+        return q_out(acc)
+    if id == 443 or id == 444:
+        # RANK: the number, the range, 0 for the largest first
+        let seq = s2_seq(args, blocks, 1, 2, false)
+        if seq.err.kind == "error":
+            return seq.err
+        let x = f2_number(args[0]).number
+        let rising = a2_num(args, 2, q_int(0)).coefficient != 0
+        var before = 0
+        var same = 0
+        for y in seq.items:
+            let c = decimal_compare(y, x)
+            if c == 0:
+                set same = same + 1
+            else if (c < 0) == rising:
+                set before = before + 1
+        if same == 0:
+            return f2_na()
+        if id == 443:
+            return fu_int_value(before + 1)
+        return q_out(q_add(q_int(before + 1), q_div(q_int(same - 1), q_int(2))))
+    if id == 478:
+        # PROB
+        let p = s2_pairs(a2_cells(args, blocks, 0), a2_cells(args, blocks, 1))
+        if p.err.kind == "error":
+            return p.err
+        var acc = q_int(0)
+        var all = q_int(0)
+        var i = 0
+        while i < len(p.x):
+            if p.y[i].coefficient < 0 or q_cmp(p.y[i], q_int(1)) > 0:
+                return f2_num_error()
+            set all = q_add(all, p.y[i])
+            if q_cmp(p.x[i], args[2].number) >= 0 and q_cmp(p.x[i], a2_num(args, 3, args[2].number)) <= 0:
+                set acc = q_add(acc, p.y[i])
+            set i = i + 1
+        if q_cmp(q_abs(q_sub(all, q_int(1))), Decimal(1, -7)) > 0:
+            return f2_num_error()
+        return q_out(acc)
+    # From here on the first argument, or all of them, are one sequence of numbers.
+    var stop = len(args)
+    if id == 441 or id == 442 or (id >= 445 and id <= 450) or id == 461:
+        set stop = 1
+    let every = id == 431 or id == 437 or id == 438 or id == 453 or id == 454 or id == 457 or id == 458
+    let seq = s2_seq(args, blocks, 0, stop, every)
+    if seq.err.kind == "error":
+        return seq.err
+    let items = seq.items
+    let n = len(items)
+    if id == 400:
+        let p = s2_product(items)
+        if seq.unit == "money" and not q_failed(p):
+            return fu_money(Ok(p), seq.code)
+        return q_out(p)
+    if id == 402:
+        var acc = q_int(0)
+        for x in items:
+            set acc = q_add(acc, q_mul(x, x))
+        return q_out(acc)
+    if id >= 405 and id <= 407:
+        match s2_whole_all(items):
+            None:
+                return f2_num_error()
+            Some(whole):
+                if id == 405:
+                    var total = 0
+                    var out = 1
+                    for k in whole:
+                        set total = total + k
+                        if total > 5000:
+                            return f2_num_error()
+                        set out = out * m2_choose(total, k)
+                    match decimal_from_int(out):
+                        Ok(d):
+                            return fv_number(d)
+                        Err(e):
+                            return f2_num_error()
+                var out = 0
+                if id == 407:
+                    set out = 1
+                for k in whole:
+                    if id == 406:
+                        set out = m2_gcd(out, k)
+                    else if k == 0:
+                        return fu_int_value(0)
+                    else:
+                        set out = out // m2_gcd(out, k) * k
+                return q_out(q_of_int(out))
+    match id:
+        430:
+            return s2_kind_seq(1, seq)
+        431:
+            return s2_kind_seq(1, seq)
+        435:
+            return s2_kind_seq(4, seq)
+        436:
+            return s2_kind_seq(5, seq)
+        437:
+            return s2_kind_seq(4, seq)
+        438:
+            return s2_kind_seq(5, seq)
+        439:
+            return s2_out(s2_median(s2_sorted(items)), seq)
+        440:
+            let m = s2_mode(items)
+            if q_failed(m):
+                return f2_na()
+            return s2_out(m, seq)
+        441:
+            return s2_out(s2_kth(items, args[1].number, true), seq)
+        442:
+            return s2_out(s2_kth(items, args[1].number, false), seq)
+        445:
+            return s2_out(s2_percentile(s2_sorted(items), args[1].number, true), seq)
+        446:
+            return s2_out(s2_percentile(s2_sorted(items), args[1].number, false), seq)
+        447:
+            return s2_out(s2_percentile(s2_sorted(items), q_div(q_int(q_floor(args[1].number)), q_int(4)), true), seq)
+        448:
+            return s2_out(s2_percentile(s2_sorted(items), q_div(q_int(q_floor(args[1].number)), q_int(4)), false), seq)
+        449:
+            return s2_percentrank(s2_sorted(items), args[1].number, a2_int(args, 2, 3), true)
+        450:
+            return s2_percentrank(s2_sorted(items), args[1].number, a2_int(args, 2, 3), false)
+        451:
+            return s2_spread(seq, true)
+        452:
+            return s2_spread(seq, false)
+        453:
+            return s2_spread(seq, true)
+        454:
+            return s2_spread(seq, false)
+        455:
+            return q_out(s2_variance(items, true))
+        456:
+            return q_out(s2_variance(items, false))
+        457:
+            return q_out(s2_variance(items, true))
+        458:
+            return q_out(s2_variance(items, false))
+        463:
+            if n == 0:
+                return f2_num_error()
+            return q_out(s2_squares(items))
+        464:
+            return q_out(s2_skew(items, true))
+        465:
+            return q_out(s2_skew(items, false))
+        466:
+            return q_out(s2_kurt(items))
+        _:
+            pass
+    if n == 0:
+        return f2_num_error()
+    if id == 459 or id == 460:
+        var acc = q_int(0)
+        for x in items:
+            if x.coefficient <= 0:
+                return f2_num_error()
+            if id == 459:
+                set acc = q_add(acc, q_ln(x))
+            else:
+                set acc = q_add(acc, q_div(q_int(1), x))
+        if id == 459:
+            return s2_out(q_digits(q_exp(q_div(acc, q_int(n))), 28), seq)
+        return s2_out(q_div(q_int(n), acc), seq)
+    if id == 461:
+        let share = args[1].number
+        if share.coefficient < 0 or q_cmp(share, q_int(1)) >= 0:
+            return f2_num_error()
+        let cut = q_floor(q_div(q_mul(q_int(n), share), q_int(2)))
+        return s2_out(s2_mean(list_slice(s2_sorted(items), cut, n - cut)), seq)
+    if id == 462:
+        let mean = s2_mean(items)
+        var acc = q_int(0)
+        for x in items:
+            set acc = q_add(acc, q_abs(q_sub(x, mean)))
+        return q_out(q_div(acc, q_int(n)))
+    return fv_error("E_FORMULA_FUNCTION")
+
+fn q_of_int(n: Int) -> Decimal:
+    match decimal_from_int(n):
+        Ok(d):
+            return d
+        Err(e):
+            return q_bad()

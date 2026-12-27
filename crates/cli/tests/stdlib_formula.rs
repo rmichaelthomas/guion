@@ -409,3 +409,67 @@ fn main() -> Int:
     let out = run_in(&scratch, &["--file-root", root.to_str().unwrap()]);
     assert_eq!(out.trim(), "names 110 unresolved 0");
 }
+
+// ---- version 2 ---------------------------------------------------------------------------------------
+//
+// `functions2.txt` lists the functions and `gen_registry2.py` writes the registry and the help from it.
+// `cases2.txt` holds a small sheet and at least one formula for every function; `table2.tsv` holds their
+// answers, which `compare2.py` compares with a LibreOffice that is installed (run by hand; it prints the
+// formulas whose answers differ, each a known difference between LibreOffice and other spreadsheets).
+
+#[test]
+fn version_2_known_answers_and_round_trips() {
+    let scratch = Scratch::new("table2");
+    for (from, to) in [
+        ("cases2.txt", "cases2.txt"),
+        ("table2_driver.gu", "main.gu"),
+    ] {
+        std::fs::copy(fixtures().join(from), scratch.0.join(to)).unwrap();
+    }
+    let out = run_in(&scratch, &[]);
+    let expected = std::fs::read_to_string(fixtures().join("table2.tsv")).unwrap();
+    let wrong: Vec<String> = out
+        .lines()
+        .zip(expected.lines())
+        .filter(|(a, b)| a != b)
+        .take(20)
+        .map(|(a, b)| format!("got {a}\nnot {b}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(out.lines().count(), expected.lines().count());
+}
+
+#[test]
+fn version_2_notation_kinds_asks_and_formats() {
+    let scratch = Scratch::new("api2");
+    std::fs::copy(fixtures().join("api2.gu"), scratch.0.join("main.gu")).unwrap();
+    let out = run_in(&scratch, &[]);
+    let expected = std::fs::read_to_string(fixtures().join("api2.expected")).unwrap();
+    assert_eq!(out, expected);
+}
+
+/// Every function that people can name has a known answer, a registry entry and its words.
+#[test]
+fn version_2_functions_are_all_covered() {
+    let list = std::fs::read_to_string(fixtures().join("functions2.txt")).unwrap();
+    let cases = std::fs::read_to_string(fixtures().join("cases2.txt")).unwrap();
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib");
+    let registry = std::fs::read_to_string(stdlib.join("formula2_registry.gu")).unwrap();
+    let help = std::fs::read_to_string(stdlib.join("formula2_help.gu")).unwrap();
+    let mut names = 0;
+    for line in list.lines() {
+        if line == "@-" {
+            break;
+        }
+        if line.is_empty() || line.starts_with(['#', '@']) {
+            continue;
+        }
+        let name = line.split(' ').nth(1).unwrap();
+        names += 1;
+        assert!(cases.contains(&format!("{name}(")), "no case for {name}");
+        let key = name.to_lowercase().replace('.', "_");
+        assert!(registry.contains(&format!("\"{key}\"")), "{name}");
+        assert!(help.contains(&format!("\"{name}\"")), "{name}");
+    }
+    assert_eq!(names, 417);
+}

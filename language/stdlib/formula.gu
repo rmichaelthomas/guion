@@ -3,10 +3,18 @@ import "std:formula_syntax"
 import "std:decimal"
 import "std:formula_eval"
 import "std:formula_functions"
+import "std:formula2_syntax"
+import "std:formula2_eval"
+import "std:formula2_base"
+pub import "std:formula2_format"
+pub import "std:formula2_help"
 pub import "std:formula_sheet"
+pub import "std:formula2_file"
 
-# std:formula: spreadsheet-style formulas, compiled once and evaluated many times. Version 1 of the
-# language, written in Guion; no clock, no random numbers, no files and no network are used. The same
+# std:formula: spreadsheet-style formulas, compiled once and evaluated many times, in two versions of the
+# language. Version 1 is OpenFormula's Small Group with strict kinds; version 2 is the spreadsheet
+# people know, with 417 functions, blocks of values and cells of other sheets. This header describes
+# version 1; "Version 2" at its end says what is different there. Written in Guion; no clock, no random numbers, no files and no network are used. The same
 # formula text and the same values always give the same answer.
 #
 # Specification: OpenFormula, Part 4 of OpenDocument Version 1.4 (OASIS Standard, 2025-10-06, with
@@ -15,7 +23,7 @@ pub import "std:formula_sheet"
 #
 # ---- The API --------------------------------------------------------------------------------------
 #
-#   formula_versions() -> List[Int]                     [1]
+#   formula_versions() -> List[Int]                     [1, 2]
 #   formula_compile(source, version) -> Result[Formula, FormulaError]
 #   formula_refs(f) -> List[Text]                       keys of ref("key") uses, distinct, first use first
 #   formula_ranges(f) -> List[FRange]                   distinct range(...) uses, first use first
@@ -320,10 +328,97 @@ pub import "std:formula_sheet"
 # "<>"; "//" and "%" are additions; there are no references to sheets, no implicit intersection, no
 # arrays, no implicit conversion between kinds, and no locale. Comparisons across kinds are errors, not
 # FALSE. A non-ASCII letter is not part of a name.
-
+#
+# ---- Version 2 --------------------------------------------------------------------------------------
+#
+# formula_compile(source, 2) compiles version 2, whose sources come from spreadsheet notation
+# (formula_from_spreadsheet(text, separator, 2)). It answers as the spreadsheets in common use do.
+#
+#   formula_answer(f, given) -> FAnswer          the answer: one value, several, or a question (below)
+#   formula_asks(f) -> List[FAsk]                what it asks beside the values of its cells
+#   formula_several(f), formula_changes(f), formula_dynamic(f) -> Bool
+#   formula_functions() -> List[FormulaHelp]     every function: its name, arguments, words and group
+#   formula_text(value, format) -> FValue        a value in a number format, as TEXT writes it
+#   formula_read(text) -> FValue                 what a text says as a number, a day or a time
+#   formula_replace_refs(source, keys, texts)    references renamed, or replaced by source
+#   fv_time(days) fv_moment(days) fv_place(sheet, top, left, bottom, right)
+#
+# The source language has the operators + - * / & == != < <= > >= and the prefix -, calls, ref("key")
+# and range(ref("a"), ref("b")) anywhere, arguments left out (f(a, , b)), and the names of let. There is
+# no "//", no "%" and no and, or, not between values. The notation's own forms are calls: a^b is
+# hat_(a, b), a% percent_(a), {1,2;3,4} array_(2, 1, 2, 3, 4), #N/A error_("#N/A"), A1# spill_(ref("A1")).
+# A function's "." is written "_" (f_dist_rt).
+#
+# Notation. "@" before a range is its cell in the formula's own row or column: single_(range(..)).
+# formula_from_file, formula_one_cell and formula_to_file read and write formulas as .xlsx and .ods files
+# hold them: in a plain cell a range where one value is wanted is read so, and the newer functions have
+# longer names. A sheet's name in quotes may hold any sign; in a file's formula [ and : have a meaning.
+# Beside version 1's: cells of other sheets (Costs!B7, 'My Costs'!B7: the key is
+# My Costs!B7), whole columns and rows (A:A, 2:5, A2:A: the keys are A, 2 and 5), names (Rate: the key is
+# @Rate), columns of tables (Guests[Cost], as typed), blocks, typed errors. The prefixes that files
+# put before newer functions are read over. -2^2 is 4 and 2^3^2 is 64. Cells of other files and of
+# several sheets at once are errors. What a key names is the caller's business; formula_replace_refs
+# puts range(ref("a"), ref("b")) in the place of a name that stands for several cells.
+#
+# Values. There is one kind more, "time": a time of day or a length of time, in days. Kinds are turned
+# into each other: a text that reads as a number is one, TRUE is 1, a date counts the days since
+# 1899-12-30 and an empty cell is 0 or "". In a range, SUM and the functions like it take numbers,
+# money, dates and times only. Money beside a plain number stays money, two currencies are
+# R_FORMULA_CURRENCY, and an amount is rounded half-even to its currency's minor units; a date less a date
+# is a number, a time times 24 the number of its hours. Values stand in the order numbers, texts, FALSE,
+# TRUE; texts compare without regard to capitals. A number becomes text with 15 digits, a date as
+# 2024-10-04, a time as 9:30. Arithmetic is version 1's at 34 digits; a result whose last four digits
+# alone keep it from a number of at most 24 digits is that number, so 10 / 3 * 3 is 10. The
+# distributions and other series are right to 28 digits.
+#
+# Blocks. Any operator or function that takes a single value, given a range or a block, works on each
+# cell and gives a block; a side of one row or column serves all of the other. An answer of several values
+# has kind "block" and its rows.
+#
+# Asking. FGiven.asks answers formula_asks in order, each a block of rows: "place" is an fv_place,
+# "formula" a text, "formulas" and "skip" a TRUE or FALSE for each cell, "sheet" and "sheets" numbers.
+# OFFSET, INDIRECT and A1# work the place out first: the answer then has kind "need", its text a key of
+# FGiven.found, and formula_answer is called again with the rows under that key. The keys are
+# "at|top|left|bottom|right|sheet" (those cells), "text|A1:B9" and "rc|R1C1" (the cells a text names),
+# "where text|.." and "where rc|.." (their fv_place alone) and "fill|" with a place (the cells the formula
+# there fills). FGiven.seed gives RAND its numbers: the same seed, the same numbers.
+#
+# Errors. E_FORMULA_SYNTAX, _FUNCTION, _ARITY, _RANGE, _LIMIT and _SHEET_REF with spans as in version 1;
+# in notation they are of the text as typed. Three run-time codes more: R_FORMULA_SPILL (#SPILL!),
+# R_FORMULA_CALC (#CALC!) and R_FORMULA_NULL (#NULL!).
 
 pub fn formula_compile(source: Text, version: Int) -> Result[Formula, FormulaError]:
+    if version == 2:
+        return f2_compile(source)
     return fs_compile(source, version)
+
+# Version 2: what the formula asks about the sheet beside its values (see FAsk), in the order in which
+# FGiven.asks answers.
+pub fn formula_asks(f: Formula) -> List[FAsk]:
+    return f.asks
+
+# Whether the formula may give several values.
+pub fn formula_several(f: Formula) -> Bool:
+    return f.several
+
+# Whether its answer may change by itself: NOW, TODAY, RAND, RANDBETWEEN, RANDARRAY, OFFSET, INDIRECT.
+pub fn formula_changes(f: Formula) -> Bool:
+    return f.changes
+
+# Whether it reads cells that only running it names: INDIRECT, OFFSET, A1#.
+pub fn formula_dynamic(f: Formula) -> Bool:
+    return f.dynamic
+
+# The answer of a version 2 formula: one value, several, or the cells it needs first (see FAnswer).
+pub fn formula_answer(f: Formula, given: FGiven) -> FAnswer:
+    if f.version == 1:
+        return FAnswer(formula_eval(f, given.values, given.blocks, given.now_ms, given.zone), [])
+    return f2_answer(f, given)
+
+# What a text says when it reads as a number, a percentage, an amount of money, a day or a time, as
+# version 2 reads it; else an error value.
+pub fn formula_read(text: Text) -> FValue:
+    return f2_read(text)
 
 pub fn formula_refs(f: Formula) -> List[Text]:
     return f.ref_keys
@@ -336,6 +431,14 @@ pub fn formula_source(f: Formula) -> Text:
     return f.canonical
 
 pub fn formula_eval(f: Formula, values: Map[Text, FValue], blocks: List[List[List[FValue]]], now_ms: Int, zone: Text) -> FValue:
+    if f.version == 2:
+        # One value: of several, the first.
+        let answer = f2_answer(f, FGiven(values, blocks, [], {}, 0, now_ms, zone))
+        if answer.value.kind == "block":
+            return answer.rows[0][0]
+        if answer.value.kind == "need":
+            return fv_error("R_FORMULA_REF")
+        return answer.value
     var regs = f.base
     let keys = f.ref_keys
     let nk = len(keys)

@@ -6737,6 +6737,24 @@
       ],
       "result": "List[Text]",
       "operation": "OfficeTextLosses"
+    },
+    {
+      "name": "native_workbook_file_read",
+      "parameters": [
+        "Bytes",
+        "List[Int]"
+      ],
+      "result": "Result[Record[WorkbookFile], Record[StdError]]",
+      "operation": "WorkbookFileRead"
+    },
+    {
+      "name": "native_workbook_file_write",
+      "parameters": [
+        "Record[WorkbookFile]",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "WorkbookFileWrite"
     }
   ]
 }

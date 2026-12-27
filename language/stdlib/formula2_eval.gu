@@ -1,0 +1,685 @@
+import "std:decimal"
+import "std:types"
+import "std:unicode"
+import "std:formula_types"
+import "std:formula_eval"
+import "std:formula_functions"
+import "std:formula_fn_util"
+import "std:formula2_registry"
+import "std:formula2_syntax"
+import "std:formula2_base"
+import "std:formula2_math"
+import "std:formula2_stats"
+import "std:formula2_dist"
+import "std:formula2_text"
+import "std:formula2_date"
+import "std:formula2_array"
+import "std:formula2_money"
+import "std:formula2_units"
+
+# std:formula2_eval: runs a compiled formula of version 2 (the instructions are listed in
+# formula2_syntax.gu). Two plain numbers take a short path written out in the loop; everything else
+# goes through the operators and the calls below, which carry the rules of formula.gu's header.
+
+# ---- Operators ----------------------------------------------------------------------------------------
+
+# What an operand of an arithmetic operator is: a text is what it says, a true is 1, nothing is 0.
+fn e2_operand(v: FValue) -> FValue:
+    match v.kind:
+        "text":
+            return f2_read(v.text)
+        "bool":
+            return f2_number(v)
+        "empty":
+            return FValue("number", Decimal(0, 0), "", false)
+        "missing":
+            return FValue("number", Decimal(0, 0), "", false)
+        "place":
+            return f2_bad()
+        _:
+            return v
+
+fn e2_unit(kind: Text, d: Decimal, code: Text) -> FValue:
+    let v = q_out(d)
+    if v.kind == "error" or kind == "number":
+        return v
+    return FValue(kind, v.number, code, false)
+
+# + and - of two values that are neither numbers both nor errors.
+fn e2_add(l: FValue, r: FValue, minus: Bool) -> FValue:
+    let lk = l.kind
+    let rk = r.kind
+    if lk == "money" or rk == "money":
+        if lk == "money" and rk == "money" and l.text != r.text:
+            return fv_error("R_FORMULA_CURRENCY")
+        if lk == "date" or rk == "date" or lk == "time" or rk == "time":
+            return f2_bad()
+        var code = l.text
+        if rk == "money":
+            set code = r.text
+        if fu_minor(code) < 0:
+            return fv_error("R_FORMULA_CURRENCY")
+        if minus:
+            return e2_unit("money", q_sub(l.number, r.number), code)
+        return e2_unit("money", q_add(l.number, r.number), code)
+    if minus:
+        let d = q_sub(l.number, r.number)
+        if lk == "date" and rk == "date":
+            return q_out(d)
+        if lk == "date":
+            return e2_unit("date", d, "")
+        if rk == "date":
+            return q_out(q_sub(d, q_int(f2_epoch())))
+        if lk == "time" or rk == "time":
+            return e2_unit("time", d, "")
+        return q_out(d)
+    let d = q_add(l.number, r.number)
+    if lk == "date" and rk == "date":
+        return q_out(q_add(d, q_int(2 * f2_epoch())))
+    if lk == "date" or rk == "date":
+        return e2_unit("date", d, "")
+    if lk == "time" or rk == "time":
+        return e2_unit("time", d, "")
+    return q_out(d)
+
+# A number that turns days into hours, minutes or seconds: an amount of time times it is a number.
+fn e2_scale(d: Decimal) -> Bool:
+    return d.exponent == 0 and (d.coefficient == 24 or d.coefficient == 1440) or (d.exponent == 1 and d.coefficient == 144) or (d.exponent == 2 and d.coefficient == 864)
+
+fn e2_multiply(l: FValue, r: FValue) -> FValue:
+    if l.kind == "money" or r.kind == "money":
+        if l.kind == "money" and r.kind == "money":
+            return f2_bad()
+        let a = f2_number(l)
+        let b = f2_number(r)
+        var code = l.text
+        if r.kind == "money":
+            set code = r.text
+        return e2_money(q_mul(a.number, b.number), code)
+    if (l.kind == "time" and r.kind == "number" and not e2_scale(r.number)) or (r.kind == "time" and l.kind == "number" and not e2_scale(l.number)):
+        return e2_unit("time", q_mul(l.number, r.number), "")
+    return q_out(q_mul(f2_number(l).number, f2_number(r).number))
+
+fn e2_money(d: Decimal, code: Text) -> FValue:
+    if q_failed(d):
+        return q_out(d)
+    return fu_money(Ok(d), code)
+
+fn e2_divide(l: FValue, r: FValue) -> FValue:
+    if l.kind == "money" and r.kind == "money" and l.text != r.text:
+        return fv_error("R_FORMULA_CURRENCY")
+    let d = q_div(f2_number(l).number, f2_number(r).number)
+    if l.kind == "money" and r.kind != "money":
+        return e2_money(d, l.text)
+    if l.kind == "time" and r.kind == "number" and q_cmp(q_abs(r.number), q_int(1)) >= 0:
+        return e2_unit("time", d, "")
+    return q_out(d)
+
+fn e2_truth(op: Int, c: Int) -> Bool:
+    if op == 7:
+        return c == 0
+    if op == 8:
+        return c != 0
+    if op == 9:
+        return c < 0
+    if op == 10:
+        return c <= 0
+    if op == 11:
+        return c > 0
+    return c >= 0
+
+# A binary operator on two single values: the leftmost error wins.
+fn e2_scalar(op: Int, l0: FValue, r0: FValue) -> FValue:
+    if l0.kind == "error":
+        return l0
+    if r0.kind == "error":
+        return r0
+    if op == 5:
+        return fv_text(f2_text(l0) + f2_text(r0))
+    if op >= 7 and op <= 12:
+        if l0.kind == "money" and r0.kind == "money" and l0.text != r0.text:
+            return fv_error("R_FORMULA_CURRENCY")
+        return fv_bool(e2_truth(op, f2_cmp(l0, r0)))
+    let l = e2_operand(l0)
+    if l.kind == "error":
+        return l
+    let r = e2_operand(r0)
+    if r.kind == "error":
+        return r
+    if op == 23:
+        return e2_power(f2_number(l).number, f2_number(r).number)
+    if op == 3:
+        return e2_multiply(l, r)
+    if op == 4:
+        return e2_divide(l, r)
+    return e2_add(l, r, op == 2)
+
+fn e2_power(a: Decimal, b: Decimal) -> FValue:
+    if a.coefficient == 0:
+        if b.coefficient == 0:
+            return f2_num_error()
+        if b.coefficient < 0:
+            return fv_error("R_DIV_ZERO")
+    return q_out(q_pow(a, b))
+
+fn e2_prefix(op: Int, v0: FValue) -> FValue:
+    let v = e2_operand(v0)
+    if v.kind == "error":
+        return v
+    if op == 30:
+        if v.kind == "money":
+            return e2_money(q_div(v.number, q_int(100)), v.text)
+        return q_out(q_div(f2_number(v).number, q_int(100)))
+    if v.kind == "money" or v.kind == "time":
+        return FValue(v.kind, decimal_neg(v.number), v.text, false)
+    return q_out(q_neg(f2_number(v).number))
+
+fn e2_block(v: FValue, blocks: List[List[List[FValue]]]) -> List[List[FValue]]:
+    if v.kind != "block":
+        return [[v]]
+    let at = v.number.coefficient
+    if at >= 0 and at < len(blocks):
+        return blocks[at]
+    return [[fv_error("R_FORMULA_REF")]]
+
+# The cell of a block that a place of the result reads: a block of one row or one column serves every
+# row or column; #N/A beyond the end.
+fn e2_at(rows: List[List[FValue]], r: Int, c: Int) -> FValue:
+    var i = r
+    if len(rows) == 1:
+        set i = 0
+    if i >= len(rows):
+        return f2_na()
+    var j = c
+    if len(rows[i]) == 1:
+        set j = 0
+    if j >= len(rows[i]):
+        return f2_na()
+    return rows[i][j]
+
+fn e2_wide(rows: List[List[FValue]]) -> Int:
+    if len(rows) == 0:
+        return 0
+    return len(rows[0])
+
+fn e2_max(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+# An operator on two values of which one or both are several.
+fn e2_each(op: Int, l: FValue, r: FValue, blocks: List[List[List[FValue]]]) -> List[List[FValue]]:
+    let a = e2_block(l, blocks)
+    let b = e2_block(r, blocks)
+    let nr = e2_max(len(a), len(b))
+    let nc = e2_max(e2_wide(a), e2_wide(b))
+    var out: List[List[FValue]] = []
+    var i = 0
+    while i < nr:
+        var row: List[FValue] = []
+        var j = 0
+        while j < nc:
+            set row = list_push(row, e2_scalar(op, e2_at(a, i, j), e2_at(b, i, j)))
+            set j = j + 1
+        set out = list_push(out, row)
+        set i = i + 1
+    return out
+
+fn e2_each_one(op: Int, v: FValue, blocks: List[List[List[FValue]]]) -> List[List[FValue]]:
+    var out: List[List[FValue]] = []
+    for row in e2_block(v, blocks):
+        var line: List[FValue] = []
+        for x in row:
+            set line = list_push(line, e2_prefix(op, x))
+        set out = list_push(out, line)
+    return out
+
+# ---- Calls --------------------------------------------------------------------------------------------
+
+# Amounts beside plain numbers in the money functions: the plain ones are of the same currency.
+fn e2_same_money(info: F2Info, args: List[FValue]) -> List[FValue]:
+    var code = ""
+    for v in args:
+        if v.kind == "money":
+            set code = v.text
+    if code == "":
+        return args
+    var out = args
+    var i = 0
+    while i < len(args):
+        if f2_param(info, i) == 2 and args[i].kind == "number":
+            set out = list_set(out, i, FValue("money", args[i].number, code, false))
+        set i = i + 1
+    return out
+
+# A function of version 1 on arguments that have the kinds it takes.
+fn e2_old(id: Int, args: List[FValue], given: FGiven) -> FValue:
+    var plain: List[FValue] = []
+    for v in args:
+        if v.kind == "missing":
+            set plain = list_push(plain, fv_empty())
+        else:
+            set plain = list_push(plain, v)
+    let v = ff_call(id, plain, [], given.now_ms, given.zone)
+    if v.kind == "error" and id >= 70 and id < 100 and (v.text == "R_FORMULA_NA" or v.text == "R_FORMULA_NUM"):
+        return f2_bad()
+    return v
+
+# A function on arguments that are converted: none of its single parameters has several values.
+fn e2_apply(info: F2Info, args0: List[FValue], blocks: List[List[List[FValue]]], given: FGiven, salt: Int) -> F2Out:
+    let id = info.id
+    var args = args0
+    if info.money:
+        set args = e2_same_money(info, args)
+    if id < 300:
+        return f2_one(e2_old(id, args, given))
+    if id < 400:
+        return f2_one(m2_call(id, args, given.seed + salt))
+    if id < 500:
+        return f2_one(s2_call(id, args, blocks))
+    if id < 600:
+        return f2_one(d2_call(id, args))
+    if id < 650:
+        return f2_one(t2_call(id, args, blocks))
+    if id < 700:
+        return f2_one(y2_call(id, args, blocks, given.now_ms, given.zone))
+    if id < 800:
+        return r2_call(id, args, blocks, given.seed + salt)
+    if id < 850:
+        return f2_one(o2_call(id, args, blocks))
+    if id < 900:
+        return f2_one(u2_call(id, args))
+    return r2_list(id, args, blocks)
+
+# A call: arguments are converted to the kinds the parameters take; a range where a single value is
+# taken makes the call once for each of its cells.
+fn e2_call(info: F2Info, args: List[FValue], blocks: List[List[List[FValue]]], given: FGiven, salt: Int) -> F2Out:
+    let n = len(args)
+    let by_condition = info.id == 2
+    if by_condition and args[0].kind != "block":
+        let c = f2_bool(args[0])
+        if c.kind == "error":
+            return f2_one(c)
+        var v = fv_bool(false)
+        if c.flag:
+            set v = args[1]
+        else if n > 2:
+            set v = args[2]
+        if v.kind == "missing":
+            return f2_one(FValue("number", Decimal(0, 0), "", false))
+        if v.kind == "block":
+            return f2_many(e2_block(v, blocks))
+        return f2_one(v)
+    var lifted = false
+    var plain: List[FValue] = []
+    var i = 0
+    while i < n:
+        let code = f2_param(info, i)
+        var v = args[i]
+        if v.kind == "block" and (code < 10 or by_condition):
+            set lifted = true
+        else if code < 10:
+            set v = f2_convert(v, code)
+        if v.kind == "error" and not info.errors:
+            return f2_one(v)
+        set plain = list_push(plain, v)
+        set i = i + 1
+    if not lifted:
+        return e2_apply(info, plain, blocks, given, salt)
+    var nr = 1
+    var nc = 1
+    set i = 0
+    while i < n:
+        if plain[i].kind == "block" and (f2_param(info, i) < 10 or by_condition):
+            let rows = e2_block(plain[i], blocks)
+            set nr = e2_max(nr, len(rows))
+            set nc = e2_max(nc, e2_wide(rows))
+        set i = i + 1
+    var out: List[List[FValue]] = []
+    var r = 0
+    while r < nr:
+        var row: List[FValue] = []
+        var c = 0
+        while c < nc:
+            var one: List[FValue] = []
+            var failed = fv_empty()
+            set i = 0
+            while i < n:
+                var v = plain[i]
+                let code = f2_param(info, i)
+                if v.kind == "block" and (code < 10 or by_condition):
+                    set v = e2_at(e2_block(v, blocks), r, c)
+                    if code < 10:
+                        set v = f2_convert(v, code)
+                    if v.kind == "error" and not info.errors and failed.kind != "error":
+                        set failed = v
+                set one = list_push(one, v)
+                set i = i + 1
+            if failed.kind == "error":
+                set row = list_push(row, failed)
+            else if by_condition:
+                let got = e2_call(info, one, blocks, given, salt)
+                set row = list_push(row, got.value)
+            else:
+                let got = e2_apply(info, one, blocks, given, salt + r * 4096 + c + 1)
+                if got.value.kind == "block":
+                    set row = list_push(row, got.rows[0][0])
+                else:
+                    set row = list_push(row, got.value)
+            set c = c + 1
+        set out = list_push(out, row)
+        set r = r + 1
+    return F2Out(FValue("block", Decimal(-1, 0), "", false), out)
+
+# The cells a formula worked out the place of: from `found`, or the value that asks for them.
+fn e2_need(key: Text, given: FGiven) -> F2Out:
+    match map_get(given.found, key):
+        Some(rows):
+            return F2Out(FValue("block", Decimal(-1, 0), "", false), rows)
+        None:
+            return f2_one(FValue("need", Decimal(0, 0), key, false))
+
+# OFFSET, INDIRECT and the cells a formula fills: `where` asks for the place instead of the cells.
+fn e2_reach(info: F2Info, args: List[FValue], given: FGiven, where: Bool) -> F2Out:
+    if args[0].kind == "error":
+        return f2_one(args[0])
+    if info.id == 750:
+        let t = f2_convert(args[0], 3)
+        if t.kind == "error":
+            return f2_one(t)
+        var way = "text|"
+        if a2_has(args, 1) and f2_bool(args[1]).kind == "bool" and not f2_bool(args[1]).flag:
+            set way = "rc|"
+        if where:
+            set way = "where " + way
+        return e2_reached(e2_need(way + t.text, given), where)
+    if args[0].kind != "place":
+        return f2_one(f2_bad())
+    if info.id == 954:
+        return e2_need("fill|" + args[0].text, given)
+    var at: List[Int] = []
+    let parts = text_split_native(args[0].text, "|")
+    for p in list_slice(parts, 0, 4):
+        set at = list_push(at, fu_floor_int(f2_read(p).number))
+    var by: List[Int] = [0, 0, at[2] - at[0] + 1, at[3] - at[1] + 1]
+    var i = 1
+    while i < len(args):
+        if args[i].kind == "block":
+            return f2_one(f2_bad())
+        let v = f2_convert(args[i], 1)
+        if v.kind == "error":
+            return f2_one(v)
+        if v.kind != "missing":
+            set by = list_set(by, i - 1, fu_floor_int(v.number))
+        set i = i + 1
+    var top = at[0] + by[0]
+    var left = at[1] + by[1]
+    var bottom = top + by[2] - 1
+    var right = left + by[3] - 1
+    if by[2] < 0:
+        set bottom = top
+        set top = top + by[2] + 1
+    if by[3] < 0:
+        set right = left
+        set left = left + by[3] + 1
+    if by[2] == 0 or by[3] == 0 or top < 0 or left < 0:
+        return f2_one(fv_error("R_FORMULA_REF"))
+    let place = fv_place(text_join_native(list_slice(parts, 4, len(parts)), "|"), top, left, bottom, right)
+    if where:
+        return f2_one(place)
+    return e2_need("at|" + place.text, given)
+
+fn e2_reached(got: F2Out, where: Bool) -> F2Out:
+    if where and got.value.kind == "block":
+        return f2_one(got.rows[0][0])
+    return got
+
+# ---- The loop -----------------------------------------------------------------------------------------
+
+pub fn f2_answer(f: Formula, given: FGiven) -> FAnswer:
+    var regs = f.base
+    var blocks = given.blocks
+    let keys = f.ref_keys
+    let nk = len(keys)
+    if nk > 0:
+        let values = given.values
+        let rb = f.ref_base
+        var j = 0
+        while j < nk:
+            match map_get(values, keys[j]):
+                Some(v):
+                    set regs = list_set(regs, rb + j, v)
+                None:
+                    set regs = list_set(regs, rb + j, fv_error("R_FORMULA_REF"))
+            set j = j + 1
+    while len(blocks) < len(f.ranges):
+        set blocks = list_push(blocks, [[fv_error("R_FORMULA_REF")]])
+    if len(f.asks) > 0:
+        var j = 0
+        while j < len(f.asks):
+            var v = fv_error("R_FORMULA_REF")
+            if j < len(given.asks):
+                let rows = given.asks[j]
+                if len(rows) == 1 and len(rows[0]) == 1:
+                    set v = rows[0][0]
+                else:
+                    set v = FValue("block", Decimal(len(blocks), 0), "", false)
+                    set blocks = list_push(blocks, rows)
+            set regs = list_set(regs, f.ask_slots[j], v)
+            set j = j + 1
+    let ops = f.ops
+    let dsts = f.dsts
+    let as_ = f.as_
+    let bs = f.bs
+    let n = len(ops)
+    var ip = 0
+    while ip < n:
+        let op = ops[ip]
+        let dst = dsts[ip]
+        let a = as_[ip]
+        let b = bs[ip]
+        set ip = ip + 1
+        if op <= 3:
+            let l = regs[a]
+            let r = regs[b]
+            if l.kind == "number" and r.kind == "number":
+                let ln = l.number
+                let rn = r.number
+                let le = ln.exponent
+                let re = rn.exponent
+                var c = 0
+                var e = le
+                var ok = true
+                if op == 3:
+                    set c = ln.coefficient * rn.coefficient
+                    set e = le + re
+                    set ok = e > -6000 and e < 6000
+                else:
+                    var rc = rn.coefficient
+                    if op == 2:
+                        set rc = -rc
+                    if le == re:
+                        set c = ln.coefficient + rc
+                    else if le > re and le - re <= 3:
+                        let d = le - re
+                        var m = 10
+                        if d == 2:
+                            set m = 100
+                        else if d == 3:
+                            set m = 1000
+                        set c = ln.coefficient * m + rc
+                        set e = re
+                    else if re > le and re - le <= 3:
+                        let d = re - le
+                        var m = 10
+                        if d == 2:
+                            set m = 100
+                        else if d == 3:
+                            set m = 1000
+                        set c = ln.coefficient + rc * m
+                    else:
+                        set ok = false
+                if ok and e > -6000 and e < 6000 and c > -1000000000000000000 and c < 1000000000000000000:
+                    if c % 10 == 0:
+                        if c == 0:
+                            set e = 0
+                        else:
+                            while c % 10 == 0:
+                                set c = c // 10
+                                set e = e + 1
+                    set regs = list_set(regs, dst, FValue("number", Decimal(c, e), "", false))
+                else:
+                    # Two numbers beyond the short path: std:decimal's own operation (what fe_binary
+                    # reaches for two numbers; its results are already normalized).
+                    var res = decimal_add(ln, rn)
+                    if op == 2:
+                        set res = decimal_sub(ln, rn)
+                    else if op == 3:
+                        set res = decimal_mul(ln, rn)
+                    match res:
+                        Ok(d):
+                            set regs = list_set(regs, dst, FValue("number", q_snap(d), "", false))
+                        Err(err):
+                            set regs = list_set(regs, dst, fv_error(err.code))
+            else if l.kind == "block" or r.kind == "block":
+                set regs = list_set(regs, dst, FValue("block", Decimal(len(blocks), 0), "", false))
+                set blocks = list_push(blocks, e2_each(op, l, r, blocks))
+            else:
+                set regs = list_set(regs, dst, e2_scalar(op, l, r))
+        else if op <= 6 or op == 23:
+            let l = regs[a]
+            let r = regs[b]
+            if l.kind == "block" or r.kind == "block":
+                set regs = list_set(regs, dst, FValue("block", Decimal(len(blocks), 0), "", false))
+                set blocks = list_push(blocks, e2_each(op, l, r, blocks))
+            else:
+                set regs = list_set(regs, dst, e2_scalar(op, l, r))
+        else if op <= 12:
+            let l = regs[a]
+            let r = regs[b]
+            if l.kind == "number" and r.kind == "number":
+                let ln = l.number
+                let rn = r.number
+                var cmp = 0
+                if ln.exponent == rn.exponent:
+                    if ln.coefficient < rn.coefficient:
+                        set cmp = -1
+                    else if ln.coefficient > rn.coefficient:
+                        set cmp = 1
+                else:
+                    set cmp = decimal_compare(ln, rn)
+                var truth = false
+                if op == 11:
+                    set truth = cmp > 0
+                else if op == 9:
+                    set truth = cmp < 0
+                else if op == 7:
+                    set truth = cmp == 0
+                else if op == 8:
+                    set truth = cmp != 0
+                else if op == 10:
+                    set truth = cmp <= 0
+                else:
+                    set truth = cmp >= 0
+                if truth:
+                    set regs = list_set(regs, dst, regs[0])
+                else:
+                    set regs = list_set(regs, dst, regs[1])
+            else if l.kind == "block" or r.kind == "block":
+                set regs = list_set(regs, dst, FValue("block", Decimal(len(blocks), 0), "", false))
+                set blocks = list_push(blocks, e2_each(op, l, r, blocks))
+            else:
+                set regs = list_set(regs, dst, e2_scalar(op, l, r))
+        else if op == 17:
+            let v = f2_bool(regs[a])
+            if v.kind == "error":
+                set regs = list_set(regs, dst, v)
+                set ip = f.cs[ip - 1]
+            else if not v.flag:
+                set ip = b
+        else if op == 15:
+            if regs[a].kind == "missing":
+                set regs = list_set(regs, dst, FValue("number", Decimal(0, 0), "", false))
+            else:
+                set regs = list_set(regs, dst, regs[a])
+        else if op == 16:
+            set ip = a
+        else if op == 13 or op == 30:
+            let v = regs[a]
+            if v.kind == "block":
+                set regs = list_set(regs, dst, FValue("block", Decimal(len(blocks), 0), "", false))
+                set blocks = list_push(blocks, e2_each_one(op, v, blocks))
+            else:
+                set regs = list_set(regs, dst, e2_prefix(op, v))
+        else if op == 22:
+            var res = fe_sum_fast(regs, f.args, a, b, blocks)
+            if res.kind == "empty":
+                set res = e2_sum(regs, f.args, a, b, blocks)
+            set regs = list_set(regs, dst, res)
+        else:
+            let info = f.infos[op - 100]
+            let id = info.id
+            var done = false
+            if id == 430 or id == 432 or id == 435 or id == 436:
+                # average, count, max, min over numbers alone: one pass.
+                var old = 120
+                if id == 432:
+                    set old = 122
+                else if id == 435:
+                    set old = 126
+                else if id == 436:
+                    set old = 127
+                let res = fe_reduce_fast(old, regs, f.args, a, b, blocks)
+                if res.kind != "empty":
+                    set regs = list_set(regs, dst, res)
+                    set done = true
+            if not done:
+                var args: List[FValue] = []
+                var k = 0
+                var count = b
+                if id == 403:
+                    set count = 2 * b
+                while k < count:
+                    set args = list_push(args, regs[f.args[a + k]])
+                    set k = k + 1
+                var got = f2_one(fv_empty())
+                if id == 749 or id == 750 or id == 954:
+                    set got = e2_reach(info, args, given, f.cs[ip - 1] == 1)
+                    if got.value.kind == "need":
+                        return FAnswer(got.value, [])
+                else if id == 403:
+                    set got = f2_one(s2_subtotal(args, blocks))
+                else:
+                    set got = e2_call(info, args, blocks, given, ip * 1000003)
+                if got.value.kind == "block":
+                    set regs = list_set(regs, dst, FValue("block", Decimal(len(blocks), 0), "", false))
+                    set blocks = list_push(blocks, got.rows)
+                else:
+                    set regs = list_set(regs, dst, got.value)
+    let v = regs[f.result]
+    if v.kind == "block":
+        let rows = e2_block(v, blocks)
+        if len(rows) == 1 and len(rows[0]) == 1:
+            return FAnswer(rows[0][0], [])
+        return FAnswer(FValue("block", Decimal(-1, 0), "", false), rows)
+    if v.kind == "missing" or v.kind == "place":
+        return FAnswer(f2_bad(), [])
+    return FAnswer(v, [])
+
+fn e2_sum(regs: List[FValue], argtab: List[Int], a: Int, b: Int, blocks: List[List[List[FValue]]]) -> FValue:
+    var args: List[FValue] = []
+    var k = 0
+    while k < b:
+        set args = list_push(args, regs[argtab[a + k]])
+        set k = k + 1
+    for v in args:
+        if v.kind == "error":
+            return v
+        if v.kind == "text" and f2_number(v).kind == "error":
+            return f2_bad()
+    let seq = s2_seq(args, blocks, 0, b, false)
+    if seq.err.kind == "error":
+        return seq.err
+    if seq.unit == "date":
+        return q_out(s2_sum(seq.items))
+    return s2_out(s2_sum(seq.items), seq)

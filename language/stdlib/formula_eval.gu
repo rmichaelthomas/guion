@@ -359,7 +359,7 @@ pub fn fe_sum_fast(regs: List[FValue], argtab: List[Int], a_idx: Int, argc: Int,
                                 return fv_empty()
                         if c <= -1000000000000000000 or c >= 1000000000000000000:
                             return fv_empty()
-                    else if x.kind == "error" or x.kind == "money":
+                    else if x.kind == "error" or x.kind == "money" or x.kind == "date" or x.kind == "time":
                         return fv_empty()
         else if v.kind == "number":
             let xn = v.number
@@ -445,7 +445,7 @@ pub fn fe_reduce_fast(fid: Int, regs: List[FValue], argtab: List[Int], a_idx: In
                                 if (want_max and cmp > 0) or (not want_max and cmp < 0):
                                     set best = xn
                         set n = n + 1
-                    else if xk == "error" or xk == "money":
+                    else if xk == "error" or xk == "money" or xk == "date" or xk == "time":
                         return fv_empty()
         else if v.kind == "number":
             set cells = [v]

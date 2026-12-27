@@ -156,6 +156,20 @@ fn sheet(found: Sheet, styles: &[Value]) -> Value {
     )
 }
 
+/// The `WorkbookFile` record of `found`: its `Workbook` and its array formulas.
+pub fn file_record_of(found: Workbook) -> Value {
+    let mut arrays = Vec::new();
+    for sheet in &found.sheets {
+        for filled in &sheet.arrays {
+            arrays.push(record(
+                "ArrayFormula",
+                vec![text(sheet.name.as_str()), range(filled)],
+            ));
+        }
+    }
+    record("WorkbookFile", vec![record_of(found), list(arrays)])
+}
+
 /// The `Workbook` record of `found`.
 pub fn record_of(found: Workbook) -> Value {
     let mut styles = Vec::with_capacity(found.styles.len());
@@ -352,6 +366,7 @@ impl<'v> Taking {
                 _ => return Err("Option[CellRange]"),
             },
             visibility: self.text(&f[8])?.to_owned(),
+            arrays: Vec::new(),
         })
     }
 
@@ -385,12 +400,32 @@ impl<'v> Taking {
             date_1904: self.flag(&f[3])?,
             properties,
             has_macros: false,
+            stray_array: None,
             styles: styles.styles,
         })
+    }
+
+    fn file(&self, value: &'v Value) -> Result<Workbook, Wrong> {
+        let f = fields(value, 2)?;
+        let mut workbook = self.workbook(&f[0])?;
+        for found in self.items(&f[1])? {
+            let f = fields(found, 2)?;
+            let named = self.text(&f[0])?;
+            match workbook.sheets.iter_mut().find(|s| s.name == named) {
+                Some(sheet) => sheet.arrays.push(self.range(&f[1])?),
+                None => workbook.stray_array = Some(named.to_owned()),
+            }
+        }
+        Ok(workbook)
     }
 }
 
 /// The workbook a `Workbook` record describes.
 pub fn workbook_of(value: &Value) -> Result<Workbook, Wrong> {
     Taking.workbook(value)
+}
+
+/// The workbook a `WorkbookFile` record describes.
+pub fn workbook_of_file(value: &Value) -> Result<Workbook, Wrong> {
+    Taking.file(value)
 }

@@ -135,7 +135,7 @@ fn main() -> Int:
         else if kind == "R" or kind == "RV":
             var version = 1
             if kind == "RV":
-                set version = 2
+                set version = 99
             var got = ""
             match formula_rename_refs(unesc(c[1]), version, pairs(unesc(c[2]))):
                 Ok(t):

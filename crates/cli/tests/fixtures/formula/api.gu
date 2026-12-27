@@ -7,11 +7,11 @@ fn show_list(xs: List[Text]) -> Text:
 
 fn main() -> Int:
     print(f"versions {len(formula_versions())} {formula_versions()[0]}")
-    match formula_compile("1", 2):
+    match formula_compile("1", 99):
         Ok(f):
             print("ok?")
         Err(e):
-            print(f"v2 {e.code} {e.start} {e.end}")
+            print(f"v99 {e.code} {e.start} {e.end}")
     match formula_compile("1", 0):
         Ok(f):
             print("ok?")

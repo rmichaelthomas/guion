@@ -1,0 +1,317 @@
+import "std:decimal"
+import "std:types"
+import "std:unicode"
+import "std:regex"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula2_base"
+import "std:formula2_format"
+
+# std:formula2_text: the text functions of std:formula version 2 (ids 600 to 649). LEFT, MID, FIND and
+# the others that version 1 has are its own, on converted arguments.
+
+# The code point of a text's first character.
+fn t2_code(t: Text) -> Int:
+    let b = bytes_to_ints(bytes_from_text(text_slice(t, 0, 1)))
+    if b[0] < 128:
+        return b[0]
+    if b[0] < 224:
+        return (b[0] - 192) * 64 + b[1] - 128
+    if b[0] < 240:
+        return (b[0] - 224) * 4096 + (b[1] - 128) * 64 + b[2] - 128
+    return (b[0] - 240) * 262144 + (b[1] - 128) * 4096 + (b[2] - 128) * 64 + b[3] - 128
+
+fn t2_char(n: Int) -> Option[Text]:
+    if n < 1 or n > 1114111 or (n >= 55296 and n <= 57343):
+        return None
+    if n < 128:
+        return text_from_bytes(bytes_from_ints([n]))
+    if n < 2048:
+        return text_from_bytes(bytes_from_ints([192 + n // 64, 128 + n % 64]))
+    if n < 65536:
+        return text_from_bytes(bytes_from_ints([224 + n // 4096, 128 + n // 64 % 64, 128 + n % 64]))
+    return text_from_bytes(bytes_from_ints([240 + n // 262144, 128 + n // 4096 % 64, 128 + n // 64 % 64, 128 + n % 64]))
+
+fn t2_trim(t: Text) -> Text:
+    var words: List[Text] = []
+    for w in text_split_native(t, " "):
+        if w != "":
+            set words = list_push(words, w)
+    return text_join_native(words, " ")
+
+# The texts of the arguments from `first` on.
+fn t2_texts(args: List[FValue], blocks: List[List[List[FValue]]], first: Int) -> List[FValue]:
+    var out: List[FValue] = []
+    var i = first
+    while i < len(args):
+        for x in a2_cells(args, blocks, i):
+            if x.kind == "error":
+                return [x]
+            set out = list_push(out, fv_text(f2_text(x)))
+        set i = i + 1
+    return out
+
+fn t2_join(texts: List[FValue], between: Text, skip: Bool) -> FValue:
+    var parts: List[Text] = []
+    for x in texts:
+        if x.kind == "error":
+            return x
+        if not skip or x.text != "":
+            set parts = list_push(parts, x.text)
+    let out = text_join_native(parts, between)
+    if len(out) > 1048576:
+        return f2_bad()
+    return fv_text(out)
+
+# SEARCH: without regard to capitals, with * and ?.
+fn t2_search(find: Text, within: Text, start: Int) -> FValue:
+    if start < 1 or start > len(within) + 1:
+        return f2_bad()
+    let cs = text_chars(within)
+    var folded: List[Text] = []
+    for c in cs:
+        set folded = list_push(folded, unicode_casefold(c))
+    let pieces = w2_pieces(find)
+    var i = start - 1
+    while i <= len(cs):
+        if w2_fits(pieces, folded, i, true):
+            return fu_int_value(i + 1)
+        set i = i + 1
+    return f2_bad()
+
+# The places where one of the marks stands in a text, as [start, end], in order and apart.
+pub fn t2_marks(t: Text, marks: List[Text], fold: Bool) -> List[List[Int]]:
+    var hay = t
+    var out: List[List[Int]] = []
+    if fold:
+        set hay = text_lower_native(t)
+        if len(hay) != len(t):
+            set hay = t
+    var at = 0
+    while at <= len(hay):
+        var best = -1
+        var size = 0
+        for m0 in marks:
+            var m = m0
+            if fold:
+                set m = text_lower_native(m0)
+            if m != "":
+                let p = text_find(hay, m, at)
+                if p >= 0 and (best < 0 or p < best or (p == best and len(m) > size)):
+                    set best = p
+                    set size = len(m)
+        if best < 0:
+            break
+        set out = list_push(out, [best, best + size])
+        set at = best + size
+    return out
+
+# TEXTBEFORE and TEXTAFTER.
+fn t2_beside(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let t = args[0].text
+    var marks: List[Text] = []
+    var blank = false
+    for x in a2_cells(args, blocks, 1):
+        if x.kind == "error":
+            return x
+        set marks = list_push(marks, f2_text(x))
+        if f2_text(x) == "":
+            set blank = true
+    let which = a2_int(args, 2, 1)
+    if which == 0:
+        return f2_bad()
+    if blank:
+        if (id == 615) == (which > 0):
+            return fv_text("")
+        return fv_text(t)
+    var found = t2_marks(t, marks, a2_int(args, 3, 0) != 0)
+    if a2_flag(args, 4, false):
+        # The end of the text counts as a mark, or its start when counting from the end.
+        if which > 0:
+            set found = list_push(found, [len(t), len(t)])
+        else:
+            var more: List[List[Int]] = [[0, 0]]
+            for m in found:
+                set more = list_push(more, m)
+            set found = more
+    var at = which - 1
+    if which < 0:
+        set at = len(found) + which
+    if at < 0 or at >= len(found):
+        if a2_has(args, 5):
+            return args[5]
+        return f2_na()
+    if id == 615:
+        return fv_text(text_slice(t, 0, found[at][0]))
+    return fv_text(text_slice(t, found[at][1], len(t)))
+
+fn t2_regex(id: Int, args: List[FValue]) -> FValue:
+    var pattern = args[1].text
+    if id == 617 and a2_int(args, 2, 0) != 0:
+        set pattern = "(?i)" + pattern
+    if id == 617:
+        match regex_is_match(pattern, args[0].text):
+            Ok(b):
+                return fv_bool(b)
+            Err(e):
+                return f2_bad()
+    if id == 618:
+        match regex_find_match(pattern, args[0].text):
+            Ok(found):
+                match found:
+                    Some(m):
+                        # The first group when the pattern has one, else all that fits.
+                        if len(m.groups) > 0:
+                            for g in m.groups:
+                                match g:
+                                    Some(own):
+                                        return fv_text(own.text)
+                                    None:
+                                        return fv_text("")
+                        return fv_text(m.text)
+                    None:
+                        return f2_na()
+            Err(e):
+                return f2_bad()
+    match regex_replace(pattern, args[0].text, args[2].text):
+        Ok(t):
+            return fv_text(t)
+        Err(e):
+            return f2_bad()
+
+fn t2_symbol(code: Text) -> Text:
+    match code:
+        "":
+            return "$"
+        "USD":
+            return "$"
+        "EUR":
+            return "€"
+        "GBP":
+            return "£"
+        "JPY":
+            return "¥"
+        _:
+            return code + " "
+
+fn t2_fixed(d: Decimal, places: Int, group: Bool) -> Text:
+    var code = "0"
+    if group:
+        set code = "#,##0"
+    if places > 0:
+        set code = code + "." + f2_repeat("0", places)
+    return formula_text(fv_number(q_round(q_abs(d), places, "half_up")), code).text
+
+fn t2_numbervalue(args: List[FValue]) -> FValue:
+    let point = a2_text(args, 1, ".")
+    let group = a2_text(args, 2, ",")
+    if point == "" or (a2_has(args, 2) and group == ""):
+        return f2_bad()
+    var t = text_replace_native(args[0].text, " ", "")
+    if t == "":
+        return fu_int_value(0)
+    let mark = text_find(t, text_slice(point, 0, 1), 0)
+    var head = t
+    var tail = ""
+    if mark >= 0:
+        set head = text_slice(t, 0, mark)
+        set tail = "." + text_slice(t, mark + 1, len(t))
+    set head = text_replace_native(head, text_slice(group, 0, 1), "")
+    set t = head + tail
+    var cuts = 0
+    while len(t) > 0 and text_slice(t, len(t) - 1, len(t)) == "%":
+        set t = text_slice(t, 0, len(t) - 1)
+        set cuts = cuts + 2
+    match decimal_parse(t):
+        Ok(d):
+            return q_out(q_mul(d, Decimal(1, -cuts)))
+        Err(e):
+            return f2_bad()
+
+fn t2_url(t: Text) -> Text:
+    var out: List[Text] = []
+    for b in bytes_to_ints(bytes_from_text(t)):
+        if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 46 or b == 95 or b == 126:
+            match text_from_bytes(bytes_from_ints([b])):
+                Some(c):
+                    set out = list_push(out, c)
+                None:
+                    pass
+        else:
+            let digits = "0123456789ABCDEF"
+            set out = list_push(out, "%" + text_slice(digits, b // 16, b // 16 + 1) + text_slice(digits, b % 16, b % 16 + 1))
+    return text_join_native(out, "")
+
+pub fn t2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let v = args[0]
+    match id:
+        600:
+            return formula_text(v, args[1].text)
+        601:
+            return t2_join(t2_texts(args, blocks, 2), v.text, a2_flag(args, 1, true))
+        602:
+            return t2_join(t2_texts(args, blocks, 0), "", false)
+        603:
+            return t2_join(t2_texts(args, blocks, 0), "", false)
+        604:
+            return t2_join(t2_texts(args, blocks, 1), v.text, false)
+        605:
+            return fv_text(t2_trim(a2_text(args, 0, "")))
+        606:
+            var out: List[Text] = []
+            for c in text_chars(a2_text(args, 0, "")):
+                let n = t2_code(c)
+                if n >= 32 and n != 127:
+                    set out = list_push(out, c)
+            return fv_text(text_join_native(out, ""))
+        607:
+            return t2_search(v.text, a2_text(args, 1, ""), a2_int(args, 2, 1))
+        608:
+            if v.kind == "bool":
+                return f2_bad()
+            return f2_number(v)
+        609:
+            return t2_numbervalue(args)
+        610:
+            let places = a2_int(args, 1, 2)
+            if places > 127:
+                return f2_bad()
+            let shown = t2_fixed(v.number, places, not a2_flag(args, 2, false))
+            if q_round(v.number, places, "half_up").coefficient < 0:
+                return fv_text("-" + shown)
+            return fv_text(shown)
+        611:
+            let places = a2_int(args, 1, 2)
+            if places > 127:
+                return f2_bad()
+            var code = ""
+            if v.kind == "money":
+                set code = v.text
+            let shown = t2_symbol(code) + t2_fixed(v.number, places, true)
+            if q_round(v.number, places, "half_up").coefficient < 0:
+                return fv_text("(" + shown + ")")
+            return fv_text(shown)
+        612:
+            match t2_char(q_floor(v.number)):
+                Some(c):
+                    return fv_text(c)
+                None:
+                    return f2_bad()
+        613:
+            if a2_text(args, 0, "") == "":
+                return f2_bad()
+            return fu_int_value(t2_code(v.text))
+        614:
+            if v.kind == "text":
+                return v
+            return fv_text("")
+        620:
+            if a2_int(args, 1, 0) == 1 and v.kind == "text":
+                return fv_text("\"" + text_replace_native(v.text, "\"", "\"\"") + "\"")
+            return fv_text(f2_text(v))
+        621:
+            return fv_text(t2_url(v.text))
+        _:
+            if id == 615 or id == 616:
+                return t2_beside(id, args, blocks)
+            return t2_regex(id, args)

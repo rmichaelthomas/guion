@@ -1,0 +1,468 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula2_base"
+import "std:formula2_math"
+
+# std:formula2_units: CONVERT and the conversions between bases 2, 8, 10 and 16 of std:formula version 2
+# (ids 850 to 899).
+
+# A unit: what it measures, and how many of that measure's own unit (the gram, metre, second, pascal,
+# newton, joule, watt, tesla, litre, square metre, bit, metre per second) it is.
+record F2UnitSize:
+    measure: Text
+    size: Text
+    prefixes: Bool
+
+fn u2_unit(name: Text) -> Option[F2UnitSize]:
+    match name:
+        "g":
+            return Some(F2UnitSize("mass", "1", true))
+        "sg":
+            return Some(F2UnitSize("mass", "14593.90293720636", false))
+        "lbm":
+            return Some(F2UnitSize("mass", "453.59237", false))
+        "u":
+            return Some(F2UnitSize("mass", "1.6605390666e-24", true))
+        "ozm":
+            return Some(F2UnitSize("mass", "28.349523125", false))
+        "grain":
+            return Some(F2UnitSize("mass", "0.06479891", false))
+        "cwt":
+            return Some(F2UnitSize("mass", "45359.237", false))
+        "shweight":
+            return Some(F2UnitSize("mass", "45359.237", false))
+        "uk_cwt":
+            return Some(F2UnitSize("mass", "50802.34544", false))
+        "lcwt":
+            return Some(F2UnitSize("mass", "50802.34544", false))
+        "hweight":
+            return Some(F2UnitSize("mass", "50802.34544", false))
+        "stone":
+            return Some(F2UnitSize("mass", "6350.29318", false))
+        "ton":
+            return Some(F2UnitSize("mass", "907184.74", false))
+        "uk_ton":
+            return Some(F2UnitSize("mass", "1016046.9088", false))
+        "LTON":
+            return Some(F2UnitSize("mass", "1016046.9088", false))
+        "brton":
+            return Some(F2UnitSize("mass", "1016046.9088", false))
+        "m":
+            return Some(F2UnitSize("distance", "1", true))
+        "mi":
+            return Some(F2UnitSize("distance", "1609.344", false))
+        "Nmi":
+            return Some(F2UnitSize("distance", "1852", false))
+        "in":
+            return Some(F2UnitSize("distance", "0.0254", false))
+        "ft":
+            return Some(F2UnitSize("distance", "0.3048", false))
+        "yd":
+            return Some(F2UnitSize("distance", "0.9144", false))
+        "ang":
+            return Some(F2UnitSize("distance", "1e-10", true))
+        "ell":
+            return Some(F2UnitSize("distance", "1.143", false))
+        "ly":
+            return Some(F2UnitSize("distance", "9460730472580800", true))
+        "parsec":
+            return Some(F2UnitSize("distance", "30856775814913672.789139379577965", true))
+        "pc":
+            return Some(F2UnitSize("distance", "30856775814913672.789139379577965", true))
+        "Picapt":
+            return Some(F2UnitSize("distance", "0.00035277777777777777777777777777778", false))
+        "Pica":
+            return Some(F2UnitSize("distance", "0.00035277777777777777777777777777778", false))
+        "pica":
+            return Some(F2UnitSize("distance", "0.0042333333333333333333333333333333", false))
+        "survey_mi":
+            return Some(F2UnitSize("distance", "1609.3472186944373888747777495554991", false))
+        "yr":
+            return Some(F2UnitSize("time", "31557600", false))
+        "day":
+            return Some(F2UnitSize("time", "86400", false))
+        "d":
+            return Some(F2UnitSize("time", "86400", false))
+        "hr":
+            return Some(F2UnitSize("time", "3600", false))
+        "mn":
+            return Some(F2UnitSize("time", "60", false))
+        "min":
+            return Some(F2UnitSize("time", "60", false))
+        "sec":
+            return Some(F2UnitSize("time", "1", true))
+        "s":
+            return Some(F2UnitSize("time", "1", true))
+        "Pa":
+            return Some(F2UnitSize("pressure", "1", true))
+        "p":
+            return Some(F2UnitSize("pressure", "1", true))
+        "atm":
+            return Some(F2UnitSize("pressure", "101325", true))
+        "at":
+            return Some(F2UnitSize("pressure", "101325", true))
+        "mmHg":
+            return Some(F2UnitSize("pressure", "133.322", true))
+        "psi":
+            return Some(F2UnitSize("pressure", "6894.7572931683613367226734453469", false))
+        "Torr":
+            return Some(F2UnitSize("pressure", "133.32236842105263157894736842105", false))
+        "N":
+            return Some(F2UnitSize("force", "1", true))
+        "dyn":
+            return Some(F2UnitSize("force", "0.00001", true))
+        "dy":
+            return Some(F2UnitSize("force", "0.00001", true))
+        "lbf":
+            return Some(F2UnitSize("force", "4.4482216152605", false))
+        "pond":
+            return Some(F2UnitSize("force", "0.00980665", true))
+        "J":
+            return Some(F2UnitSize("energy", "1", true))
+        "e":
+            return Some(F2UnitSize("energy", "0.0000001", true))
+        "c":
+            return Some(F2UnitSize("energy", "4.184", true))
+        "cal":
+            return Some(F2UnitSize("energy", "4.1868", true))
+        "eV":
+            return Some(F2UnitSize("energy", "1.602176634e-19", true))
+        "ev":
+            return Some(F2UnitSize("energy", "1.602176634e-19", true))
+        "HPh":
+            return Some(F2UnitSize("energy", "2684519.537696172792", false))
+        "hh":
+            return Some(F2UnitSize("energy", "2684519.537696172792", false))
+        "Wh":
+            return Some(F2UnitSize("energy", "3600", true))
+        "wh":
+            return Some(F2UnitSize("energy", "3600", true))
+        "flb":
+            return Some(F2UnitSize("energy", "1.3558179483314004", false))
+        "BTU":
+            return Some(F2UnitSize("energy", "1055.05585262", false))
+        "btu":
+            return Some(F2UnitSize("energy", "1055.05585262", false))
+        "HP":
+            return Some(F2UnitSize("power", "745.69987158227022", false))
+        "h":
+            return Some(F2UnitSize("power", "745.69987158227022", false))
+        "PS":
+            return Some(F2UnitSize("power", "735.49875", false))
+        "W":
+            return Some(F2UnitSize("power", "1", true))
+        "w":
+            return Some(F2UnitSize("power", "1", true))
+        "T":
+            return Some(F2UnitSize("magnetism", "1", true))
+        "ga":
+            return Some(F2UnitSize("magnetism", "0.0001", true))
+        "tsp":
+            return Some(F2UnitSize("volume", "0.00492892159375", false))
+        "tspm":
+            return Some(F2UnitSize("volume", "0.005", false))
+        "tbs":
+            return Some(F2UnitSize("volume", "0.01478676478125", false))
+        "oz":
+            return Some(F2UnitSize("volume", "0.0295735295625", false))
+        "cup":
+            return Some(F2UnitSize("volume", "0.2365882365", false))
+        "pt":
+            return Some(F2UnitSize("volume", "0.473176473", false))
+        "us_pt":
+            return Some(F2UnitSize("volume", "0.473176473", false))
+        "uk_pt":
+            return Some(F2UnitSize("volume", "0.56826125", false))
+        "qt":
+            return Some(F2UnitSize("volume", "0.946352946", false))
+        "uk_qt":
+            return Some(F2UnitSize("volume", "1.1365225", false))
+        "gal":
+            return Some(F2UnitSize("volume", "3.785411784", false))
+        "uk_gal":
+            return Some(F2UnitSize("volume", "4.54609", false))
+        "l":
+            return Some(F2UnitSize("volume", "1", true))
+        "L":
+            return Some(F2UnitSize("volume", "1", true))
+        "lt":
+            return Some(F2UnitSize("volume", "1", true))
+        "barrel":
+            return Some(F2UnitSize("volume", "158.987294928", false))
+        "bushel":
+            return Some(F2UnitSize("volume", "35.23907016688", false))
+        "m3":
+            return Some(F2UnitSize("volume", "1000", false))
+        "cm3":
+            return Some(F2UnitSize("volume", "0.001", false))
+        "mm3":
+            return Some(F2UnitSize("volume", "0.000001", false))
+        "ft3":
+            return Some(F2UnitSize("volume", "28.316846592", false))
+        "in3":
+            return Some(F2UnitSize("volume", "0.016387064", false))
+        "yd3":
+            return Some(F2UnitSize("volume", "764.554857984", false))
+        "mi3":
+            return Some(F2UnitSize("volume", "4168181825440.579584", false))
+        "ha":
+            return Some(F2UnitSize("area", "10000", false))
+        "ar":
+            return Some(F2UnitSize("area", "100", true))
+        "uk_acre":
+            return Some(F2UnitSize("area", "4046.8564224", false))
+        "us_acre":
+            return Some(F2UnitSize("area", "4046.8726098742520434416908836262", false))
+        "Morgen":
+            return Some(F2UnitSize("area", "2500", false))
+        "m2":
+            return Some(F2UnitSize("area", "1", false))
+        "km2":
+            return Some(F2UnitSize("area", "1000000", false))
+        "cm2":
+            return Some(F2UnitSize("area", "0.0001", false))
+        "mm2":
+            return Some(F2UnitSize("area", "0.000001", false))
+        "ft2":
+            return Some(F2UnitSize("area", "0.09290304", false))
+        "in2":
+            return Some(F2UnitSize("area", "0.00064516", false))
+        "yd2":
+            return Some(F2UnitSize("area", "0.83612736", false))
+        "mi2":
+            return Some(F2UnitSize("area", "2589988.110336", false))
+        "bit":
+            return Some(F2UnitSize("information", "1", true))
+        "byte":
+            return Some(F2UnitSize("information", "8", true))
+        "mph":
+            return Some(F2UnitSize("speed", "0.44704", false))
+        "kn":
+            return Some(F2UnitSize("speed", "0.51444444444444444444444444444444", false))
+        "admkn":
+            return Some(F2UnitSize("speed", "0.51477333333333333333333333333333", false))
+        "m/s":
+            return Some(F2UnitSize("speed", "1", true))
+        "m/sec":
+            return Some(F2UnitSize("speed", "1", true))
+        "m/h":
+            return Some(F2UnitSize("speed", "0.00027777777777777777777777777777778", true))
+        "m/hr":
+            return Some(F2UnitSize("speed", "0.00027777777777777777777777777777778", true))
+        "C":
+            return Some(F2UnitSize("temperature", "1", false))
+        "cel":
+            return Some(F2UnitSize("temperature", "1", false))
+        "F":
+            return Some(F2UnitSize("temperature", "2", false))
+        "fah":
+            return Some(F2UnitSize("temperature", "2", false))
+        "K":
+            return Some(F2UnitSize("temperature", "3", false))
+        "kel":
+            return Some(F2UnitSize("temperature", "3", false))
+        "Rank":
+            return Some(F2UnitSize("temperature", "4", false))
+        "Reau":
+            return Some(F2UnitSize("temperature", "5", false))
+        _:
+            return None
+
+fn u2_prefix(sign: Text) -> Int:
+    match sign:
+        "Y":
+            return 24
+        "Z":
+            return 21
+        "E":
+            return 18
+        "P":
+            return 15
+        "T":
+            return 12
+        "G":
+            return 9
+        "M":
+            return 6
+        "k":
+            return 3
+        "h":
+            return 2
+        "da":
+            return 1
+        "e":
+            return 1
+        "d":
+            return -1
+        "c":
+            return -2
+        "m":
+            return -3
+        "u":
+            return -6
+        "n":
+            return -9
+        "p":
+            return -12
+        "f":
+            return -15
+        "a":
+            return -18
+        "z":
+            return -21
+        "y":
+            return -24
+        _:
+            return 0
+
+fn u2_size(t: Text) -> Decimal:
+    match decimal_parse(t):
+        Ok(d):
+            return d
+        Err(e):
+            return q_bad()
+
+record F2Scaled:
+    measure: Text
+    size: Decimal
+
+# A unit by its name, with a prefix such as k or m, or Ki to Yi before a bit or a byte.
+fn u2_find(name: Text) -> Option[F2Scaled]:
+    match u2_unit(name):
+        Some(u):
+            return Some(F2Scaled(u.measure, u2_size(u.size)))
+        None:
+            pass
+    if len(name) > 2 and text_slice(name, 1, 2) == "i":
+        let at = text_find("kMGTPEZY", text_slice(name, 0, 1), 0)
+        match u2_unit(text_slice(name, 2, len(name))):
+            Some(u):
+                if u.measure == "information" and at >= 0:
+                    return Some(F2Scaled(u.measure, q_mul(u2_size(u.size), q_pow(q_int(2), q_int(10 * (at + 1))))))
+            None:
+                pass
+    var cut = 1
+    while cut <= 2 and cut < len(name):
+        let power = u2_prefix(text_slice(name, 0, cut))
+        if power != 0:
+            match u2_unit(text_slice(name, cut, len(name))):
+                Some(u):
+                    if u.prefixes:
+                        return Some(F2Scaled(u.measure, q_mul(u2_size(u.size), Decimal(1, power))))
+                None:
+                    pass
+        set cut = cut + 1
+    return None
+
+# A temperature as kelvins, and back.
+fn u2_kelvin(x: Decimal, scale: Int, back: Bool) -> Decimal:
+    let zero = Decimal(27315, -2)
+    let fah = Decimal(45967, -2)
+    let nine = q_int(9)
+    let five = q_int(5)
+    if back:
+        match scale:
+            1:
+                return q_sub(x, zero)
+            2:
+                return q_sub(q_div(q_mul(x, nine), five), fah)
+            4:
+                return q_div(q_mul(x, nine), five)
+            5:
+                return q_mul(q_sub(x, zero), Decimal(8, -1))
+            _:
+                return x
+    match scale:
+        1:
+            return q_add(x, zero)
+        2:
+            return q_div(q_mul(q_add(x, fah), five), nine)
+        4:
+            return q_div(q_mul(x, five), nine)
+        5:
+            return q_add(q_div(x, Decimal(8, -1)), zero)
+        _:
+            return x
+
+fn u2_convert(x: Decimal, from: Text, to: Text) -> FValue:
+    match u2_find(from):
+        None:
+            return f2_na()
+        Some(a):
+            match u2_find(to):
+                None:
+                    return f2_na()
+                Some(b):
+                    if a.measure != b.measure:
+                        return f2_na()
+                    if from == to:
+                        return q_out(x)
+                    if a.measure == "temperature":
+                        return q_out_near(u2_kelvin(u2_kelvin(x, q_floor(a.size), false), q_floor(b.size), true))
+                    return q_out_near(q_div(q_mul(x, a.size), b.size))
+
+fn u2_power(base: Int, n: Int) -> Int:
+    var out = 1
+    var i = 0
+    while i < n:
+        set out = out * base
+        set i = i + 1
+    return out
+
+# A text of up to ten digits in a base, the highest bit of the tenth its sign.
+fn u2_from(text: Text, base: Int) -> Option[Int]:
+    let t = fu_strip(text)
+    if len(t) > 10:
+        return None
+    if t == "":
+        return Some(0)
+    let n = m2_unbase(t, base)
+    if n < 0:
+        return None
+    let all = u2_power(base, 10)
+    if n >= all // 2:
+        return Some(n - all)
+    return Some(n)
+
+fn u2_to(n: Int, base: Int, args: List[FValue], at: Int) -> FValue:
+    let all = u2_power(base, 10)
+    if n < -(all // 2) or n >= all // 2:
+        return f2_num_error()
+    if n < 0:
+        return fv_text(m2_base(all + n, base, 10))
+    let width = a2_int(args, at, 0)
+    let t = m2_base(n, base, 0)
+    if (a2_has(args, at) and width < len(t)) or width > 10:
+        return f2_num_error()
+    return fv_text(m2_base(n, base, width))
+
+pub fn u2_call(id: Int, args: List[FValue]) -> FValue:
+    if id == 850:
+        return u2_convert(a2_num(args, 0, q_int(0)), a2_text(args, 1, ""), a2_text(args, 2, ""))
+    if id <= 853:
+        var base = 2
+        if id == 852:
+            set base = 8
+        else if id == 853:
+            set base = 16
+        return u2_to(fu_to_int(q_round(a2_num(args, 0, q_int(0)), 0, "down")), base, args, 1)
+    # From base 2, 8 or 16, to each of the others in turn.
+    var from = 2
+    var to = 0
+    if id <= 856:
+        set to = [10, 8, 16][id - 854]
+    else if id <= 859:
+        set from = 8
+        set to = [2, 10, 16][id - 857]
+    else:
+        set from = 16
+        set to = [2, 8, 10][id - 860]
+    match u2_from(a2_text(args, 0, ""), from):
+        None:
+            return f2_num_error()
+        Some(n):
+            if to == 10:
+                return fu_int_value(n)
+            return u2_to(n, to, args, 1)

@@ -1,0 +1,1505 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula2_base"
+import "std:formula2_math"
+import "std:formula2_stats"
+import "std:formula2_text"
+
+# std:formula2_array: the functions of std:formula version 2 that find, pick, order and make ranges, the
+# matrix and curve-fitting functions, the conditions and the questions about values (ids 700 to 799),
+# and the list functions DSUM and its kin (900 to 911). A function that gives several values gives
+# their rows.
+
+fn r2_wide(rows: List[List[FValue]]) -> Int:
+    if len(rows) == 0:
+        return 0
+    return len(rows[0])
+
+fn r2_flip(rows: List[List[FValue]]) -> List[List[FValue]]:
+    var out: List[List[FValue]] = []
+    var c = 0
+    let wide = r2_wide(rows)
+    while c < wide:
+        var line: List[FValue] = []
+        for row in rows:
+            set line = list_push(line, row[c])
+        set out = list_push(out, line)
+        set c = c + 1
+    return out
+
+# A range of one row or one column as a list; none for any other.
+fn r2_line(rows: List[List[FValue]]) -> Option[List[FValue]]:
+    if len(rows) == 1:
+        return Some(rows[0])
+    if r2_wide(rows) != 1:
+        return None
+    var out: List[FValue] = []
+    for row in rows:
+        set out = list_push(out, row[0])
+    return Some(out)
+
+fn r2_int(n: Int) -> F2Out:
+    return f2_one(fu_int_value(n))
+
+fn r2_rows_at(rows: List[List[FValue]], at: List[Int]) -> List[List[FValue]]:
+    var out: List[List[FValue]] = []
+    for i in at:
+        set out = list_push(out, rows[i])
+    return out
+
+fn r2_cols_at(rows: List[List[FValue]], at: List[Int]) -> List[List[FValue]]:
+    var out: List[List[FValue]] = []
+    for row in rows:
+        var line: List[FValue] = []
+        for i in at:
+            set line = list_push(line, row[i])
+        set out = list_push(out, line)
+    return out
+
+# ---- Finding ---------------------------------------------------------------------------------------------
+
+# The place of a value in a line, or -1. mode: 0 equal, 2 equal with * and ?, -1 equal or the largest
+# below, 1 equal or the smallest above. With `back`, from the end.
+fn r2_find(v: FValue, line: List[FValue], mode: Int, back: Bool) -> Int:
+    var want = v
+    if v.kind == "empty" or v.kind == "missing":
+        set want = FValue("number", Decimal(0, 0), "", false)
+    var pattern: List[Text] = []
+    var by_pattern = false
+    if mode == 2 and want.kind == "text" and w2_is(want.text):
+        set pattern = w2_pieces(want.text)
+        set by_pattern = true
+    let plain = want.kind == "number"
+    let wd = want.number
+    var best = -1
+    var i = 0
+    var step = 1
+    if back:
+        set i = len(line) - 1
+        set step = -1
+    while i >= 0 and i < len(line):
+        let x = line[i]
+        if plain and x.kind == "number":
+            let xd = x.number
+            var c = 0
+            if xd.exponent == wd.exponent:
+                if xd.coefficient < wd.coefficient:
+                    set c = -1
+                else if xd.coefficient > wd.coefficient:
+                    set c = 1
+            else:
+                set c = decimal_compare(xd, wd)
+            if c == 0:
+                return i
+            if (mode == -1 and c < 0) or (mode == 1 and c > 0):
+                if best < 0 or (mode == -1 and f2_cmp(x, line[best]) > 0) or (mode == 1 and f2_cmp(x, line[best]) < 0):
+                    set best = i
+        else if by_pattern:
+            if x.kind == "text" and w2_fits(pattern, text_chars(text_fold(x.text)), 0, false):
+                return i
+        else if f2_same(want, x):
+            return i
+        else if (mode == -1 or mode == 1) and r2_alike(want, x):
+            let c = f2_cmp(x, want)
+            if (mode == -1 and c < 0) or (mode == 1 and c > 0):
+                if best < 0 or (mode == -1 and f2_cmp(x, line[best]) > 0) or (mode == 1 and f2_cmp(x, line[best]) < 0):
+                    set best = i
+        set i = i + step
+    return best
+
+fn text_fold(t: Text) -> Text:
+    return text_join_native(w2_folded(t), "")
+
+fn w2_folded(t: Text) -> List[Text]:
+    # w2_pieces folds a pattern; a text without its signs comes out as its own folded characters.
+    if w2_is(t):
+        return w2_pieces(text_replace_native(text_replace_native(text_replace_native(t, "~", "~~"), "*", "~*"), "?", "~?"))
+    return w2_pieces(t)
+
+# Whether two values can stand in one order: numbers with numbers, texts with texts, TRUE with FALSE.
+fn r2_alike(a: FValue, b: FValue) -> Bool:
+    if b.kind == "empty" or b.kind == "error":
+        return false
+    if a.kind == "text" or b.kind == "text":
+        return a.kind == b.kind
+    if a.kind == "bool" or b.kind == "bool":
+        return a.kind == b.kind
+    if a.kind == "money" and b.kind == "money":
+        return a.text == b.text
+    return true
+
+# The place in a sorted line of the last value not above v (or, falling, not below it), or -1: half
+# by half, as spreadsheets look in a sorted range.
+fn r2_sorted_place(v: FValue, line: List[FValue], rising: Bool) -> Int:
+    var want = v
+    if v.kind == "empty" or v.kind == "missing":
+        set want = FValue("number", Decimal(0, 0), "", false)
+    var low = 0
+    var high = len(line) - 1
+    var best = -1
+    while low <= high:
+        var mid = (low + high) // 2
+        # A cell of another kind says nothing: the nearest before it that does.
+        var at = mid
+        while at >= low and not r2_alike(want, line[at]):
+            set at = at - 1
+        if at < low:
+            set low = mid + 1
+        else:
+            let c = f2_cmp(line[at], want)
+            if (rising and c <= 0) or (not rising and c >= 0):
+                set best = at
+                set low = mid + 1
+            else:
+                set high = at - 1
+    return best
+
+fn r2_lookup(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    var rows = a2_rows(args, blocks, 1)
+    if id == 722:
+        set rows = r2_flip(rows)
+    let at = a2_int(args, 2, 1)
+    if at < 1:
+        return f2_bad()
+    if at > r2_wide(rows):
+        return fv_error("R_FORMULA_REF")
+    var line: List[FValue] = []
+    for row in rows:
+        set line = list_push(line, row[0])
+    var i = -1
+    if a2_flag(args, 3, len(args) < 4):
+        set i = r2_sorted_place(args[0], line, true)
+    else:
+        set i = r2_find(args[0], line, 2, false)
+    if i < 0:
+        return f2_na()
+    return rows[i][at - 1]
+
+fn r2_xlookup(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let look = a2_rows(args, blocks, 1)
+    let give = a2_rows(args, blocks, 2)
+    match r2_line(look):
+        None:
+            return f2_one(f2_bad())
+        Some(line):
+            let down = len(look) > 1 or (len(look) == 1 and r2_wide(look) == 1 and len(give) == 1)
+            if (down and len(give) != len(line)) or (not down and r2_wide(give) != len(line)):
+                return f2_one(f2_bad())
+            let mode = a2_int(args, 4, 0)
+            let order = a2_int(args, 5, 1)
+            let i = r2_find(args[0], line, mode, order == -1)
+            if i < 0:
+                if a2_has(args, 3):
+                    return f2_one(args[3])
+                return f2_one(f2_na())
+            if down:
+                return f2_many([give[i]])
+            return f2_many(r2_cols_at(give, [i]))
+
+fn r2_match(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    match r2_line(a2_rows(args, blocks, 1)):
+        None:
+            return f2_na()
+        Some(line):
+            var i = -1
+            if id == 724:
+                let kind = a2_num(args, 2, q_int(1))
+                if kind.coefficient == 0:
+                    set i = r2_find(args[0], line, 2, false)
+                else:
+                    set i = r2_sorted_place(args[0], line, kind.coefficient > 0)
+            else:
+                set i = r2_find(args[0], line, a2_int(args, 2, 0), a2_int(args, 3, 1) == -1)
+            if i < 0:
+                return f2_na()
+            return fu_int_value(i + 1)
+
+fn r2_vector_lookup(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    let look = a2_rows(args, blocks, 1)
+    var line: List[FValue] = []
+    var out: List[FValue] = []
+    if r2_wide(look) > len(look):
+        set line = look[0]
+        set out = look[len(look) - 1]
+    else:
+        for row in look:
+            set line = list_push(line, row[0])
+            set out = list_push(out, row[len(row) - 1])
+    if a2_has(args, 2):
+        match r2_line(a2_rows(args, blocks, 2)):
+            None:
+                return f2_na()
+            Some(given):
+                set out = given
+    let i = r2_sorted_place(args[0], line, true)
+    if i < 0 or i >= len(out):
+        return f2_na()
+    return out[i]
+
+# The places an INDEX argument picks, from 0: all of them for 0 or nothing.
+fn r2_picks(args: List[FValue], blocks: List[List[List[FValue]]], i: Int, count: Int) -> Result[List[Int], FValue]:
+    var out: List[Int] = []
+    if a2_has(args, i):
+        for x in a2_cells(args, blocks, i):
+            let n = f2_number(x)
+            if n.kind == "error":
+                return Err(n)
+            let k = q_floor(n.number)
+            if k < 0:
+                return Err(f2_bad())
+            if k > count:
+                return Err(fv_error("R_FORMULA_REF"))
+            if k > 0:
+                set out = list_push(out, k - 1)
+    if len(out) == 0:
+        var k = 0
+        while k < count:
+            set out = list_push(out, k)
+            set k = k + 1
+    return Ok(out)
+
+fn r2_index(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let rows = a2_rows(args, blocks, 0)
+    var row_at = 1
+    var col_at = 2
+    if len(args) == 2 and len(rows) == 1:
+        set row_at = 9
+        set col_at = 1
+    match r2_picks(args, blocks, row_at, len(rows)):
+        Err(e):
+            return f2_one(e)
+        Ok(down):
+            match r2_picks(args, blocks, col_at, r2_wide(rows)):
+                Err(e):
+                    return f2_one(e)
+                Ok(across):
+                    return f2_many(r2_cols_at(r2_rows_at(rows, down), across))
+
+# ---- Ordering --------------------------------------------------------------------------------------------
+
+# How two values stand in an order: empty cells last, errors before them.
+fn r2_order(a: FValue, b: FValue, falling: Bool) -> Int:
+    let ae = a.kind == "empty"
+    let be = b.kind == "empty"
+    if ae or be:
+        if ae and be:
+            return 0
+        if ae:
+            return 1
+        return -1
+    let c = f2_cmp(a, b)
+    if falling:
+        return -c
+    return c
+
+fn r2_before(keys: List[List[FValue]], falling: List[Bool], a: Int, b: Int) -> Bool:
+    # Whether b goes before a.
+    var k = 0
+    while k < len(keys):
+        let c = r2_order(keys[k][b], keys[k][a], falling[k])
+        if c != 0:
+            return c < 0
+        set k = k + 1
+    return false
+
+# The places 0 .. n - 1 in the order of their keys; equal ones stay as they are.
+fn r2_sorted(keys: List[List[FValue]], falling: List[Bool], n: Int) -> List[Int]:
+    var order = list_range(0, n)
+    var width = 1
+    while width < n:
+        var out: List[Int] = []
+        var from = 0
+        while from < n:
+            let mid = r2_least(from + width, n)
+            let stop = r2_least(from + 2 * width, n)
+            var i = from
+            var j = mid
+            while i < mid or j < stop:
+                if j >= stop or (i < mid and not r2_before(keys, falling, order[i], order[j])):
+                    set out = list_push(out, order[i])
+                    set i = i + 1
+                else:
+                    set out = list_push(out, order[j])
+                    set j = j + 1
+            set from = stop
+        set order = out
+        set width = width * 2
+    return order
+
+fn r2_least(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+fn r2_falling(v: FValue) -> Bool:
+    # -1, or FALSE as Google Sheets has it.
+    let n = f2_number(v)
+    if v.kind == "bool":
+        return not v.flag
+    return n.kind == "number" and n.number.coefficient < 0
+
+fn r2_sort(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let across = a2_flag(args, 3, false)
+    var rows = a2_rows(args, blocks, 0)
+    if across:
+        set rows = r2_flip(rows)
+    var keys: List[List[FValue]] = []
+    var falling: List[Bool] = []
+    var at: List[FValue] = [fu_int_value(1)]
+    if a2_has(args, 1):
+        set at = a2_cells(args, blocks, 1)
+    var ways: List[FValue] = [fu_int_value(1)]
+    if a2_has(args, 2):
+        set ways = a2_cells(args, blocks, 2)
+    var i = 0
+    for v in at:
+        let n = f2_number(v)
+        if n.kind == "error":
+            return f2_one(n)
+        let c = q_floor(n.number)
+        if c < 1 or c > r2_wide(rows):
+            return f2_one(f2_bad())
+        var key: List[FValue] = []
+        for row in rows:
+            set key = list_push(key, row[c - 1])
+        set keys = list_push(keys, key)
+        set falling = list_push(falling, r2_falling(ways[r2_least(i, len(ways) - 1)]))
+        set i = i + 1
+    let out = r2_rows_at(rows, r2_sorted(keys, falling, len(rows)))
+    if across:
+        return f2_many(r2_flip(out))
+    return f2_many(out)
+
+fn r2_sortby(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let rows = a2_rows(args, blocks, 0)
+    var keys: List[List[FValue]] = []
+    var falling: List[Bool] = []
+    var across = false
+    var i = 1
+    while i < len(args):
+        let by = a2_rows(args, blocks, i)
+        match r2_line(by):
+            None:
+                return f2_one(f2_bad())
+            Some(line):
+                if len(by) == 1 and len(line) > 1:
+                    set across = true
+                set keys = list_push(keys, line)
+        set falling = list_push(falling, i + 1 < len(args) and r2_falling(args[i + 1]))
+        set i = i + 2
+    var n = len(rows)
+    if across:
+        set n = r2_wide(rows)
+    for key in keys:
+        if len(key) != n:
+            return f2_one(f2_bad())
+    let order = r2_sorted(keys, falling, n)
+    if across:
+        return f2_many(r2_cols_at(rows, order))
+    return f2_many(r2_rows_at(rows, order))
+
+fn r2_key(row: List[FValue]) -> Text:
+    var parts: List[Text] = []
+    for x in row:
+        if x.kind == "text":
+            set parts = list_push(parts, "t" + text_fold(x.text))
+        else if x.kind == "money" or x.kind == "error":
+            set parts = list_push(parts, x.kind + x.text + f2_number_text(x.number))
+        else:
+            set parts = list_push(parts, x.kind + f2_text(x))
+    return text_join_native(parts, "\t")
+
+fn r2_unique(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let across = a2_flag(args, 1, false)
+    var rows = a2_rows(args, blocks, 0)
+    if across:
+        set rows = r2_flip(rows)
+    var counts: Map[Text, Int] = {}
+    var names: List[Text] = []
+    for row in rows:
+        let key = r2_key(row)
+        set names = list_push(names, key)
+        match map_get(counts, key):
+            Some(n):
+                set counts = map_set(counts, key, n + 1)
+            None:
+                set counts = map_set(counts, key, 1)
+    var seen: Map[Text, Bool] = {}
+    var out: List[List[FValue]] = []
+    var i = 0
+    while i < len(rows):
+        if not map_has(seen, names[i]) and (not a2_flag(args, 2, false) or counts[names[i]] == 1):
+            set out = list_push(out, rows[i])
+        set seen = map_set(seen, names[i], true)
+        set i = i + 1
+    if across:
+        return f2_many(r2_flip(out))
+    return f2_many(out)
+
+fn r2_filter(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let rows = a2_rows(args, blocks, 0)
+    let keep = a2_rows(args, blocks, 1)
+    match r2_line(keep):
+        None:
+            return f2_one(f2_bad())
+        Some(line):
+            let down = len(line) == len(rows) and (len(keep) > 1 or len(rows) == 1 and r2_wide(rows) != 1)
+            if not down and len(line) != r2_wide(rows):
+                return f2_one(f2_bad())
+            var at: List[Int] = []
+            var i = 0
+            for x in line:
+                let b = f2_bool(x)
+                if b.kind == "error":
+                    return f2_one(b)
+                if b.flag:
+                    set at = list_push(at, i)
+                set i = i + 1
+            if len(at) == 0:
+                if a2_has(args, 2):
+                    return f2_many(a2_rows(args, blocks, 2))
+                return f2_one(fv_error("R_FORMULA_CALC"))
+            if down:
+                return f2_many(r2_rows_at(rows, at))
+            return f2_many(r2_cols_at(rows, at))
+
+# ---- Shapes ----------------------------------------------------------------------------------------------
+
+# The places TAKE or DROP leaves of n, for a count from the start or, below 0, from the end.
+fn r2_part(n: Int, count: Int, take: Bool) -> List[Int]:
+    var from = 0
+    var to = n
+    if take:
+        if count >= 0:
+            set to = r2_least(n, count)
+        else:
+            set from = n + count
+    else:
+        if count >= 0:
+            set from = r2_least(n, count)
+        else:
+            set to = n + count
+    if from < 0:
+        set from = 0
+    if to < from:
+        set to = from
+    return list_range(from, to)
+
+fn r2_shape(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let rows = a2_rows(args, blocks, 0)
+    let nr = len(rows)
+    let nc = r2_wide(rows)
+    if id == 732 or id == 733:
+        let take = id == 732
+        var down = list_range(0, nr)
+        var across = list_range(0, nc)
+        if a2_has(args, 1):
+            set down = r2_part(nr, a2_int(args, 1, 0), take)
+        if a2_has(args, 2):
+            set across = r2_part(nc, a2_int(args, 2, 0), take)
+        if len(down) == 0 or len(across) == 0:
+            return f2_one(fv_error("R_FORMULA_CALC"))
+        return f2_many(r2_cols_at(r2_rows_at(rows, down), across))
+    if id == 734 or id == 735:
+        var n = nc
+        if id == 735:
+            set n = nr
+        var at: List[Int] = []
+        var i = 1
+        while i < len(args):
+            for x in a2_cells(args, blocks, i):
+                let v = f2_number(x)
+                if v.kind == "error":
+                    return f2_one(v)
+                var k = q_floor(v.number)
+                if k < 0:
+                    set k = n + k + 1
+                if k < 1 or k > n:
+                    return f2_one(f2_bad())
+                set at = list_push(at, k - 1)
+            set i = i + 1
+        if id == 734:
+            return f2_many(r2_cols_at(rows, at))
+        return f2_many(r2_rows_at(rows, at))
+    if id == 736 or id == 737:
+        var most = 0
+        var i = 0
+        while i < len(args):
+            let part = a2_rows(args, blocks, i)
+            if id == 736 and r2_wide(part) > most:
+                set most = r2_wide(part)
+            if id == 737 and len(part) > most:
+                set most = len(part)
+            set i = i + 1
+        var out: List[List[FValue]] = []
+        if id == 737:
+            set out = r2_blank(most, 0)
+        set i = 0
+        while i < len(args):
+            let part = a2_rows(args, blocks, i)
+            if id == 736:
+                for row in part:
+                    var line = row
+                    while len(line) < most:
+                        set line = list_push(line, f2_na())
+                    set out = list_push(out, line)
+            else:
+                var r = 0
+                while r < most:
+                    var line = out[r]
+                    var c = 0
+                    while c < r2_wide(part):
+                        if r < len(part):
+                            set line = list_push(line, part[r][c])
+                        else:
+                            set line = list_push(line, f2_na())
+                        set c = c + 1
+                    set out = list_set(out, r, line)
+                    set r = r + 1
+            set i = i + 1
+        return f2_many(out)
+    if id == 738 or id == 739:
+        let leave = a2_int(args, 1, 0)
+        var from = rows
+        if a2_flag(args, 2, false):
+            set from = r2_flip(rows)
+        var line: List[FValue] = []
+        for row in from:
+            for x in row:
+                if not ((x.kind == "empty" and (leave == 1 or leave == 3)) or (x.kind == "error" and leave >= 2)):
+                    set line = list_push(line, x)
+        if len(line) == 0:
+            return f2_one(fv_error("R_FORMULA_CALC"))
+        if id == 739:
+            return f2_many([line])
+        return f2_many(r2_flip([line]))
+    if id == 740 or id == 741:
+        match r2_line(rows):
+            None:
+                return f2_one(f2_bad())
+            Some(line):
+                let n = a2_int(args, 1, 0)
+                if n < 1:
+                    return f2_one(f2_num_error())
+                var fill = f2_na()
+                if a2_has(args, 2):
+                    set fill = args[2]
+                var out: List[List[FValue]] = []
+                var row: List[FValue] = []
+                for x in line:
+                    set row = list_push(row, x)
+                    if len(row) == n:
+                        set out = list_push(out, row)
+                        set row = []
+                if len(row) > 0:
+                    while len(row) < n:
+                        set row = list_push(row, fill)
+                    set out = list_push(out, row)
+                if id == 740:
+                    return f2_many(out)
+                return f2_many(r2_flip(out))
+    if id == 742:
+        let down = a2_int(args, 1, nr)
+        let across = a2_int(args, 2, nc)
+        if down < nr or across < nc:
+            return f2_one(f2_bad())
+        if down * across > 1000000:
+            return f2_one(f2_num_error())
+        var fill = f2_na()
+        if a2_has(args, 3):
+            set fill = args[3]
+        var out: List[List[FValue]] = []
+        var r = 0
+        while r < down:
+            var line: List[FValue] = []
+            if r < nr:
+                set line = rows[r]
+            while len(line) < across:
+                set line = list_push(line, fill)
+            set out = list_push(out, line)
+            set r = r + 1
+        return f2_many(out)
+    return f2_many(r2_flip(rows))
+
+fn r2_blank(rows: Int, cols: Int) -> List[List[FValue]]:
+    var out: List[List[FValue]] = []
+    var r = 0
+    while r < rows:
+        var line: List[FValue] = []
+        var c = 0
+        while c < cols:
+            set line = list_push(line, fv_empty())
+            set c = c + 1
+        set out = list_push(out, line)
+        set r = r + 1
+    return out
+
+# The parts of a text between marks; empty ones left out if asked.
+fn r2_pieces(t: Text, marks: List[Text], skip: Bool, fold: Bool) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    for m in list_push(t2_marks(t, marks, fold), [len(t), len(t)]):
+        let piece = text_slice(t, at, m[0])
+        if not skip or piece != "":
+            set out = list_push(out, piece)
+        set at = m[1]
+    return out
+
+fn r2_mark_list(args: List[FValue], blocks: List[List[List[FValue]]], i: Int) -> List[Text]:
+    var out: List[Text] = []
+    if a2_has(args, i):
+        for x in a2_cells(args, blocks, i):
+            if f2_text(x) != "":
+                set out = list_push(out, f2_text(x))
+    return out
+
+fn r2_split(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let t = a2_text(args, 0, "")
+    if id == 713:
+        # Google Sheets' SPLIT: numbers come out as numbers.
+        var marks = [a2_text(args, 1, "")]
+        if a2_flag(args, 2, true):
+            set marks = text_chars(marks[0])
+        if len(marks) == 0 or marks[0] == "":
+            return f2_one(f2_bad())
+        var line: List[FValue] = []
+        for p in r2_pieces(t, marks, a2_flag(args, 3, true), false):
+            let v = f2_read(p)
+            if v.kind == "error":
+                set line = list_push(line, fv_text(p))
+            else:
+                set line = list_push(line, v)
+        return f2_many([line])
+    let across = r2_mark_list(args, blocks, 1)
+    let down = r2_mark_list(args, blocks, 2)
+    if len(across) == 0 and len(down) == 0:
+        return f2_one(f2_bad())
+    let skip = a2_flag(args, 3, false)
+    let fold = a2_int(args, 4, 0) != 0
+    var fill = f2_na()
+    if a2_has(args, 5):
+        set fill = args[5]
+    var lines: List[Text] = [t]
+    if len(down) > 0:
+        set lines = r2_pieces(t, down, skip, fold)
+    var out: List[List[FValue]] = []
+    var most = 0
+    for l in lines:
+        var row: List[FValue] = []
+        var pieces: List[Text] = [l]
+        if len(across) > 0:
+            set pieces = r2_pieces(l, across, skip, fold)
+        for p in pieces:
+            set row = list_push(row, fv_text(p))
+        set most = r2_most(most, len(row))
+        set out = list_push(out, row)
+    var i = 0
+    while i < len(out):
+        var row = out[i]
+        while len(row) < most:
+            set row = list_push(row, fill)
+        set out = list_set(out, i, row)
+        set i = i + 1
+    return f2_many(out)
+
+fn r2_most(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+# ---- Numbers in blocks -------------------------------------------------------------------------------------
+
+fn r2_made(id: Int, args: List[FValue], seed: Int) -> F2Out:
+    let down = a2_int(args, 0, 1)
+    let across = a2_int(args, 1, 1)
+    if down < 1 or across < 1:
+        return f2_one(fv_error("R_FORMULA_CALC"))
+    if down * across > 1000000:
+        return f2_one(f2_num_error())
+    var x = a2_num(args, 2, q_int(1))
+    let step = a2_num(args, 3, q_int(1))
+    let low = a2_num(args, 2, q_int(0))
+    let wide = q_sub(step, low)
+    let whole = a2_flag(args, 4, false)
+    if id == 700 and (wide.coefficient < 0 or (whole and (not q_whole(low) or not q_whole(step)))):
+        return f2_one(f2_bad())
+    var out: List[List[FValue]] = []
+    var r = 0
+    while r < down:
+        var line: List[FValue] = []
+        var c = 0
+        while c < across:
+            if id == 701:
+                set line = list_push(line, q_out(x))
+                set x = q_add(x, step)
+            else if whole:
+                set line = list_push(line, fu_int_value(m2_random_whole(seed + r * across + c, q_floor(low), q_floor(step))))
+            else:
+                set line = list_push(line, q_out(q_add(low, q_mul(wide, m2_random_share(seed + r * across + c)))))
+            set c = c + 1
+        set out = list_push(out, line)
+        set r = r + 1
+    return f2_many(out)
+
+# A range as numbers; none when a cell is not one.
+fn r2_matrix(rows: List[List[FValue]]) -> Option[List[List[Decimal]]]:
+    var out: List[List[Decimal]] = []
+    for row in rows:
+        var line: List[Decimal] = []
+        for x in row:
+            if x.kind != "number" and x.kind != "money" and x.kind != "date" and x.kind != "time":
+                return None
+            set line = list_push(line, f2_number(x).number)
+        set out = list_push(out, line)
+    return Some(out)
+
+fn r2_values(m: List[List[Decimal]]) -> F2Out:
+    var out: List[List[FValue]] = []
+    for row in m:
+        var line: List[FValue] = []
+        for x in row:
+            set line = list_push(line, q_out(q_digits(x, 30)))
+        set out = list_push(out, line)
+    return f2_many(out)
+
+fn r2_product(a: List[List[Decimal]], b: List[List[Decimal]]) -> List[List[Decimal]]:
+    var out: List[List[Decimal]] = []
+    for row in a:
+        var line: List[Decimal] = []
+        var c = 0
+        while c < len(b[0]):
+            var acc = q_int(0)
+            var k = 0
+            while k < len(row):
+                set acc = q_add(acc, q_mul(row[k], b[k][c]))
+                set k = k + 1
+            set line = list_push(line, acc)
+            set c = c + 1
+        set out = list_push(out, line)
+    return out
+
+record F2Solved:
+    inverse: List[List[Decimal]]
+    determinant: Decimal
+
+# The inverse and determinant by elimination, taking the largest number of each column as its pivot.
+# The determinant of a matrix that has no inverse is 0.
+fn r2_solve(m0: List[List[Decimal]]) -> F2Solved:
+    let n = len(m0)
+    var m = m0
+    var inv: List[List[Decimal]] = []
+    var i = 0
+    while i < n:
+        var line: List[Decimal] = []
+        var j = 0
+        while j < n:
+            if i == j:
+                set line = list_push(line, q_int(1))
+            else:
+                set line = list_push(line, q_int(0))
+            set j = j + 1
+        set inv = list_push(inv, line)
+        set i = i + 1
+    var det = q_int(1)
+    var c = 0
+    while c < n:
+        var p = c
+        var r = c
+        var most = q_int(0)
+        while r < n:
+            if q_cmp(q_abs(m[r][c]), most) > 0:
+                set most = q_abs(m[r][c])
+                set p = r
+            set r = r + 1
+        if most.coefficient == 0 or q_cmp(most, Decimal(1, -28)) < 0:
+            return F2Solved([], q_int(0))
+        if p != c:
+            let a = m[p]
+            set m = list_set(m, p, m[c])
+            set m = list_set(m, c, a)
+            let b = inv[p]
+            set inv = list_set(inv, p, inv[c])
+            set inv = list_set(inv, c, b)
+            set det = q_neg(det)
+        let pivot = m[c][c]
+        set det = q_mul(det, pivot)
+        set m = list_set(m, c, r2_scaled(m[c], pivot))
+        set inv = list_set(inv, c, r2_scaled(inv[c], pivot))
+        set r = 0
+        while r < n:
+            if r != c and m[r][c].coefficient != 0:
+                let f = m[r][c]
+                set m = list_set(m, r, r2_less(m[r], m[c], f))
+                set inv = list_set(inv, r, r2_less(inv[r], inv[c], f))
+            set r = r + 1
+        set c = c + 1
+    return F2Solved(inv, det)
+
+fn r2_scaled(row: List[Decimal], by: Decimal) -> List[Decimal]:
+    var out: List[Decimal] = []
+    for x in row:
+        set out = list_push(out, q_div(x, by))
+    return out
+
+fn r2_less(row: List[Decimal], other: List[Decimal], times: Decimal) -> List[Decimal]:
+    var out: List[Decimal] = []
+    var i = 0
+    while i < len(row):
+        set out = list_push(out, q_sub(row[i], q_mul(other[i], times)))
+        set i = i + 1
+    return out
+
+fn r2_matrices(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    if id == 705:
+        let n = a2_int(args, 0, 0)
+        if n < 1 or n > 1000:
+            return f2_one(f2_bad())
+        var out = r2_blank(n, n)
+        var r = 0
+        while r < n:
+            var line = out[r]
+            var c = 0
+            while c < n:
+                if c == r:
+                    set line = list_set(line, c, fu_int_value(1))
+                else:
+                    set line = list_set(line, c, fu_int_value(0))
+                set c = c + 1
+            set out = list_set(out, r, line)
+            set r = r + 1
+        return f2_many(out)
+    match r2_matrix(a2_rows(args, blocks, 0)):
+        None:
+            return f2_one(f2_bad())
+        Some(a):
+            if id == 702:
+                match r2_matrix(a2_rows(args, blocks, 1)):
+                    None:
+                        return f2_one(f2_bad())
+                    Some(b):
+                        if len(a[0]) != len(b):
+                            return f2_one(f2_bad())
+                        return r2_values(r2_product(a, b))
+            if len(a) != len(a[0]):
+                return f2_one(f2_bad())
+            let s = r2_solve(a)
+            if id == 704:
+                return f2_one(q_out(q_digits(s.determinant, 30)))
+            if len(s.inverse) == 0:
+                return f2_one(f2_num_error())
+            return r2_values(s.inverse)
+
+# ---- Lines and curves through points -------------------------------------------------------------------------
+
+fn r2_turned(m: List[List[Decimal]]) -> List[List[Decimal]]:
+    var out: List[List[Decimal]] = []
+    var c = 0
+    while c < len(m[0]):
+        var line: List[Decimal] = []
+        for row in m:
+            set line = list_push(line, row[c])
+        set out = list_push(out, line)
+        set c = c + 1
+    return out
+
+# TREND, GROWTH, LINEST and LOGEST: least squares over one or more columns of x. The points are the
+# rows when y is a column, the columns when it is a row.
+fn r2_curves(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let values = id <= 708
+    let curve = id == 708 or id == 710
+    let y_rows = a2_rows(args, blocks, 0)
+    let sideways = len(y_rows) == 1 and r2_wide(y_rows) > 1
+    match r2_matrix(y_rows):
+        None:
+            return f2_one(f2_bad())
+        Some(ym):
+            var y: List[Decimal] = []
+            for row in ym:
+                for v in row:
+                    if curve:
+                        if v.coefficient <= 0:
+                            return f2_one(f2_num_error())
+                        set y = list_push(y, q_ln(v))
+                    else:
+                        set y = list_push(y, v)
+            let n = len(y)
+            var x: List[List[Decimal]] = []
+            if a2_has(args, 1):
+                match r2_matrix(a2_rows(args, blocks, 1)):
+                    None:
+                        return f2_one(f2_bad())
+                    Some(xm):
+                        set x = xm
+                        if sideways:
+                            set x = r2_turned(xm)
+                        else if len(xm) != n and len(xm) * len(xm[0]) == n:
+                            set x = []
+                            for row in xm:
+                                for v in row:
+                                    set x = list_push(x, [v])
+            else:
+                var i = 1
+                while i <= n:
+                    set x = list_push(x, [q_int(i)])
+                    set i = i + 1
+            if len(x) != n:
+                return f2_one(fv_error("R_FORMULA_REF"))
+            var flag_at = 3
+            if not values:
+                set flag_at = 2
+            let free_start = a2_flag(args, flag_at, true)
+            let vars = len(x[0])
+            # Each column (and y) from its mean when the start is free: the sums stay small and exact.
+            var means: List[Decimal] = []
+            var ymean = q_int(0)
+            if free_start:
+                for col in r2_turned(x):
+                    set means = list_push(means, s2_mean(col))
+                set ymean = s2_mean(y)
+            else:
+                var i = 0
+                while i < vars:
+                    set means = list_push(means, q_int(0))
+                    set i = i + 1
+            var normal: List[List[Decimal]] = []
+            var right: List[List[Decimal]] = []
+            var a = 0
+            while a < vars:
+                var line: List[Decimal] = []
+                var b = 0
+                while b < vars:
+                    var acc = q_int(0)
+                    var i = 0
+                    while i < n:
+                        set acc = q_add(acc, q_mul(q_sub(x[i][a], means[a]), q_sub(x[i][b], means[b])))
+                        set i = i + 1
+                    set line = list_push(line, acc)
+                    set b = b + 1
+                set normal = list_push(normal, line)
+                var acc = q_int(0)
+                var i = 0
+                while i < n:
+                    set acc = q_add(acc, q_mul(q_sub(x[i][a], means[a]), q_sub(y[i], ymean)))
+                    set i = i + 1
+                set right = list_push(right, [acc])
+                set a = a + 1
+            let solved = r2_solve(normal)
+            if len(solved.inverse) == 0:
+                return f2_one(f2_num_error())
+            let slopes = r2_product(solved.inverse, right)
+            var start = ymean
+            set a = 0
+            while a < vars:
+                set start = q_sub(start, q_mul(slopes[a][0], means[a]))
+                set a = a + 1
+            if not free_start:
+                set start = q_int(0)
+            if values:
+                var at = x
+                var flat = sideways
+                var wide = 1
+                if a2_has(args, 2):
+                    match r2_matrix(a2_rows(args, blocks, 2)):
+                        None:
+                            return f2_one(f2_bad())
+                        Some(nm):
+                            set at = nm
+                            set flat = false
+                            if sideways and len(nm) == vars:
+                                set at = r2_turned(nm)
+                                set flat = true
+                            else if len(nm[0]) != vars and vars == 1:
+                                set at = []
+                                set wide = len(nm[0])
+                                for row in nm:
+                                    for v in row:
+                                        set at = list_push(at, [v])
+                var line: List[Decimal] = []
+                for point in at:
+                    if len(point) != vars:
+                        return f2_one(fv_error("R_FORMULA_REF"))
+                    var acc = start
+                    var k = 0
+                    while k < vars:
+                        set acc = q_add(acc, q_mul(slopes[k][0], point[k]))
+                        set k = k + 1
+                    if curve:
+                        set acc = q_exp(acc)
+                    set line = list_push(line, acc)
+                if flat:
+                    return r2_values([line])
+                var out: List[List[Decimal]] = []
+                var row: List[Decimal] = []
+                for v in line:
+                    set row = list_push(row, v)
+                    if len(row) == wide:
+                        set out = list_push(out, row)
+                        set row = []
+                return r2_values(out)
+            var top: List[Decimal] = []
+            set a = vars - 1
+            while a >= 0:
+                set top = list_push(top, slopes[a][0])
+                set a = a - 1
+            set top = list_push(top, start)
+            if curve:
+                var grown: List[Decimal] = []
+                for v in top:
+                    set grown = list_push(grown, q_exp(v))
+                set top = grown
+            if not a2_flag(args, 3, false):
+                return r2_values([top])
+            # The errors, the fit, F with its freedom, and the two sums of squares.
+            var left = q_int(0)
+            var all = q_int(0)
+            var i = 0
+            while i < n:
+                var guess = start
+                var k = 0
+                while k < vars:
+                    set guess = q_add(guess, q_mul(slopes[k][0], x[i][k]))
+                    set k = k + 1
+                set left = q_add(left, q_mul(q_sub(y[i], guess), q_sub(y[i], guess)))
+                set all = q_add(all, q_mul(q_sub(y[i], ymean), q_sub(y[i], ymean)))
+                set i = i + 1
+            var free = n - vars
+            if free_start:
+                set free = free - 1
+            let spread = q_div(left, q_int(free))
+            var errors: List[FValue] = []
+            set a = vars - 1
+            while a >= 0:
+                set errors = list_push(errors, q_out(q_digits(q_sqrt(q_mul(spread, solved.inverse[a][a])), 28)))
+                set a = a - 1
+            if free_start:
+                var h = q_div(q_int(1), q_int(n))
+                var p = 0
+                while p < vars:
+                    var q = 0
+                    while q < vars:
+                        set h = q_add(h, q_mul(q_mul(means[p], means[q]), solved.inverse[p][q]))
+                        set q = q + 1
+                    set p = p + 1
+                set errors = list_push(errors, q_out(q_digits(q_sqrt(q_mul(spread, h)), 28)))
+            else:
+                set errors = list_push(errors, f2_na())
+            var out: List[List[FValue]] = []
+            var first: List[FValue] = []
+            for v in top:
+                set first = list_push(first, q_out(q_digits(v, 28)))
+            set out = [first, errors]
+            let fitted = q_sub(all, left)
+            let facts: List[List[Decimal]] = [[q_div(fitted, all), q_sqrt(spread)], [q_div(q_div(fitted, q_int(vars)), spread), q_int(free)], [fitted, left]]
+            for two in facts:
+                var line: List[FValue] = [q_out(q_digits(two[0], 28)), q_out(q_digits(two[1], 28))]
+                while len(line) < vars + 1:
+                    set line = list_push(line, f2_na())
+                set out = list_push(out, line)
+            return f2_many(out)
+
+fn r2_frequency(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let seq = s2_seq(args, blocks, 0, 1, false)
+    let limits = s2_seq(args, blocks, 1, 2, false)
+    if seq.err.kind == "error":
+        return f2_one(seq.err)
+    if limits.err.kind == "error":
+        return f2_one(limits.err)
+    var counts: List[Int] = []
+    for l in limits.items:
+        set counts = list_push(counts, 0)
+    set counts = list_push(counts, 0)
+    for x in seq.items:
+        # The smallest limit not below it; the last place counts what is above them all.
+        var best = len(limits.items)
+        var i = 0
+        while i < len(limits.items):
+            if q_cmp(limits.items[i], x) >= 0 and (best == len(limits.items) or q_cmp(limits.items[i], limits.items[best]) < 0):
+                set best = i
+            set i = i + 1
+        set counts = list_set(counts, best, counts[best] + 1)
+    var out: List[List[FValue]] = []
+    for c in counts:
+        set out = list_push(out, [fu_int_value(c)])
+    return f2_many(out)
+
+fn r2_modes(args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    let seq = s2_seq(args, blocks, 0, len(args), false)
+    if seq.err.kind == "error":
+        return f2_one(seq.err)
+    var out: List[List[FValue]] = []
+    var most = 2
+    var i = 0
+    while i < len(seq.items):
+        var n = 0
+        var first = true
+        var j = 0
+        for x in seq.items:
+            if decimal_compare(x, seq.items[i]) == 0:
+                set n = n + 1
+                if j < i:
+                    set first = false
+            set j = j + 1
+        if n > most:
+            set most = n
+            set out = []
+        if n == most and first:
+            set out = list_push(out, [s2_out(seq.items[i], seq)])
+        set i = i + 1
+    if len(out) == 0:
+        return f2_one(f2_na())
+    return f2_many(out)
+
+# ---- Conditions and questions ---------------------------------------------------------------------------------
+
+fn r2_letters(col: Int) -> Text:
+    var out = ""
+    var n = col
+    while n > 0:
+        set out = text_slice("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (n - 1) % 26, (n - 1) % 26 + 1) + out
+        set n = (n - 1) // 26
+    return out
+
+fn r2_address(args: List[FValue]) -> FValue:
+    let row = a2_int(args, 0, 0)
+    let col = a2_int(args, 1, 0)
+    let kind = a2_int(args, 2, 1)
+    if row < 1 or col < 1 or row > 1048576 or col > 16384 or kind < 1 or kind > 4:
+        return f2_bad()
+    let row_fixed = kind == 1 or kind == 2
+    let col_fixed = kind == 1 or kind == 3
+    var out = ""
+    if a2_flag(args, 3, true):
+        if col_fixed:
+            set out = "$"
+        set out = out + r2_letters(col)
+        if row_fixed:
+            set out = out + "$"
+        set out = out + int_to_text(row)
+    else:
+        set out = "R[" + int_to_text(row) + "]"
+        if row_fixed:
+            set out = "R" + int_to_text(row)
+        if col_fixed:
+            set out = out + "C" + int_to_text(col)
+        else:
+            set out = out + "C[" + int_to_text(col) + "]"
+    let sheet = a2_text(args, 4, "")
+    if sheet == "":
+        return fv_text(out)
+    var plain = true
+    for c in text_chars(sheet):
+        if text_find("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.", c, 0) < 0:
+            set plain = false
+    if text_find("0123456789", text_slice(sheet, 0, 1), 0) >= 0:
+        set plain = false
+    if plain:
+        return fv_text(sheet + "!" + out)
+    return fv_text("'" + text_replace_native(sheet, "'", "''") + "'!" + out)
+
+fn r2_place(id: Int, v: FValue, blocks: List[List[List[FValue]]], args: List[FValue]) -> F2Out:
+    # ROWS and COLUMNS of any range; ROW and COLUMN of cells.
+    if v.kind != "place":
+        if v.kind == "error":
+            return f2_one(v)
+        if id == 744:
+            return r2_int(len(a2_rows(args, blocks, 0)))
+        if id == 745:
+            return r2_int(r2_wide(a2_rows(args, blocks, 0)))
+        return f2_one(f2_bad())
+    var at: List[Int] = []
+    for p in list_slice(text_split_native(v.text, "|"), 0, 4):
+        set at = list_push(at, q_floor(f2_read(p).number))
+    if id == 744:
+        return r2_int(at[2] - at[0] + 1)
+    if id == 745:
+        return r2_int(at[3] - at[1] + 1)
+    var out: List[List[FValue]] = []
+    if id == 746:
+        for r in list_range(at[0], at[2] + 1):
+            set out = list_push(out, [fu_int_value(r + 1)])
+        return f2_many(out)
+    var line: List[FValue] = []
+    for c in list_range(at[1], at[3] + 1):
+        set line = list_push(line, fu_int_value(c + 1))
+    return f2_many([line])
+
+fn r2_error_number(code: Text) -> Int:
+    match formula_error_name(code):
+        "#NULL!":
+            return 1
+        "#DIV/0!":
+            return 2
+        "#VALUE!":
+            return 3
+        "#REF!":
+            return 4
+        "#NAME?":
+            return 5
+        "#NUM!":
+            return 6
+        "#N/A":
+            return 7
+        "#SPILL!":
+            return 9
+        "#CALC!":
+            return 14
+        _:
+            return 8
+
+fn r2_is_number(v: FValue) -> Bool:
+    return v.kind == "number" or v.kind == "money" or v.kind == "date" or v.kind == "time"
+
+fn r2_given(v: FValue) -> FValue:
+    if v.kind == "missing":
+        return fu_int_value(0)
+    return v
+
+fn r2_questions(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if id == 788 or id == 789:
+        return fv_bool(id == 788)
+    if id >= 784 and id <= 786:
+        return s2_logical(id, args, blocks)
+    let v = args[0]
+    match id:
+        780:
+            if v.kind == "error":
+                return r2_given(args[1])
+            return r2_given(v)
+        781:
+            if v.kind == "error" and v.text == "R_FORMULA_NA":
+                return r2_given(args[1])
+            return r2_given(v)
+        782:
+            var i = 0
+            while i + 1 < len(args):
+                if args[i].kind == "error":
+                    return args[i]
+                if args[i].flag:
+                    return r2_given(args[i + 1])
+                set i = i + 2
+            return f2_na()
+        783:
+            if v.kind == "error":
+                return v
+            var i = 1
+            while i + 1 < len(args):
+                if args[i].kind == "error":
+                    return args[i]
+                if f2_same(r2_given(v), r2_given(args[i])) or (v.kind == "empty" and f2_cmp(v, args[i]) == 0):
+                    return r2_given(args[i + 1])
+                set i = i + 2
+            if i < len(args):
+                return r2_given(args[i])
+            return f2_na()
+        787:
+            return fv_bool(not v.flag)
+        791:
+            return fv_bool(v.kind == "empty")
+        792:
+            return fv_bool(v.kind == "error")
+        793:
+            return fv_bool(r2_is_number(v))
+        796:
+            if v.kind == "text":
+                return fu_int_value(0)
+            return f2_number(v)
+        797:
+            match v.kind:
+                "block":
+                    return fu_int_value(64)
+                "text":
+                    return fu_int_value(2)
+                "bool":
+                    return fu_int_value(4)
+                "error":
+                    return fu_int_value(16)
+                _:
+                    return fu_int_value(1)
+        798:
+            if v.kind != "error":
+                return f2_na()
+            return fu_int_value(r2_error_number(v.text))
+        _:
+            let even = fu_to_int(q_round(v.number, 0, "down")) % 2 == 0
+            return fv_bool(even == (id == 794))
+
+pub fn r2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]], seed: Int) -> F2Out:
+    if id <= 701:
+        return r2_made(id, args, seed)
+    if id <= 705:
+        return r2_matrices(id, args, blocks)
+    if id == 706:
+        return r2_modes(args, blocks)
+    if id <= 710:
+        return r2_curves(id, args, blocks)
+    if id == 711:
+        return r2_frequency(args, blocks)
+    if id <= 713:
+        return r2_split(id, args, blocks)
+    if id >= 780:
+        return f2_one(r2_questions(id, args, blocks))
+    if id >= 732 and id <= 743:
+        return r2_shape(id, args, blocks)
+    if id >= 744 and id <= 747:
+        return r2_place(id, args[0], blocks, args)
+    match id:
+        720:
+            return r2_xlookup(args, blocks)
+        721:
+            return f2_one(r2_lookup(id, args, blocks))
+        722:
+            return f2_one(r2_lookup(id, args, blocks))
+        723:
+            return f2_one(r2_vector_lookup(args, blocks))
+        724:
+            return f2_one(r2_match(id, args, blocks))
+        725:
+            return f2_one(r2_match(id, args, blocks))
+        726:
+            return r2_index(args, blocks)
+        727:
+            let k = a2_int(args, 0, 0)
+            if k < 1 or k >= len(args):
+                return f2_one(f2_bad())
+            return f2_many(a2_rows(args, blocks, k))
+        728:
+            return r2_filter(args, blocks)
+        729:
+            return r2_sort(args, blocks)
+        730:
+            return r2_sortby(args, blocks)
+        731:
+            return r2_unique(args, blocks)
+        748:
+            return f2_one(r2_address(args))
+        752:
+            if a2_has(args, 1):
+                return f2_one(args[1])
+            return f2_one(args[0])
+        _:
+            # What the compiler asked for comes as the argument itself.
+            return f2_many(a2_rows(args, blocks, 0))
+
+# ---- Lists with headings --------------------------------------------------------------------------------------
+
+fn r2_column(head: List[FValue], v: FValue) -> Int:
+    if v.kind == "text":
+        var i = 0
+        for h in head:
+            if f2_text_cmp(fu_strip(f2_text(h)), fu_strip(v.text)) == 0:
+                return i
+            set i = i + 1
+        return -1
+    let n = f2_number(v)
+    if n.kind == "error":
+        return -1
+    let k = q_floor(n.number)
+    if k < 1 or k > len(head):
+        return -1
+    return k - 1
+
+# "@": the cell of a range in the formula's own row or column, or the first of several values.
+fn r2_own_cell(args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if args[0].kind != "block":
+        return args[0]
+    let rows = a2_rows(args, blocks, 0)
+    if len(args) < 3 or args[1].kind != "place" or args[2].kind != "place":
+        return rows[0][0]
+    var at: List[Int] = []
+    for p in list_concat(list_slice(text_split_native(args[1].text, "|"), 0, 4), list_slice(text_split_native(args[2].text, "|"), 0, 2)):
+        set at = list_push(at, q_floor(f2_read(p).number))
+    var r = 0
+    var c = 0
+    if at[2] > at[0]:
+        set r = at[4] - at[0]
+        if r < 0 or at[4] > at[2]:
+            return f2_bad()
+    if at[3] > at[1]:
+        set c = at[5] - at[1]
+        if c < 0 or at[5] > at[3]:
+            return f2_bad()
+    if r >= len(rows) or c >= len(rows[r]):
+        return fv_empty()
+    return rows[r][c]
+
+# DSUM and its kin, and a block written out in a formula, {1,2;3,4}.
+pub fn r2_list(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> F2Out:
+    if id == 950:
+        let wide = q_floor(args[0].number)
+        var out: List[List[FValue]] = []
+        var at = 1
+        while at < len(args):
+            set out = list_push(out, list_slice(args, at, r2_least(at + wide, len(args))))
+            set at = at + wide
+        return F2Out(FValue("block", Decimal(-1, 0), "", false), out)
+    if id == 955:
+        return f2_one(r2_own_cell(args, blocks))
+    if id == 953:
+        return f2_one(fv_error(r2_error_code(a2_text(args, 0, ""))))
+    let list = a2_rows(args, blocks, 0)
+    let tests = a2_rows(args, blocks, 2)
+    if len(list) < 1 or len(tests) < 2:
+        return f2_one(f2_bad())
+    let whole = args[1].kind == "missing" or args[1].kind == "empty"
+    let col = r2_column(list[0], args[1])
+    if col < 0 and not whole:
+        return f2_one(f2_bad())
+    var cells: List[FValue] = []
+    var r = 1
+    while r < len(list):
+        var any = false
+        var t = 1
+        while t < len(tests) and not any:
+            var all = true
+            var c = 0
+            while c < len(tests[t]) and all:
+                if tests[t][c].kind != "empty" and tests[0][c].kind != "empty":
+                    let at = r2_column(list[0], tests[0][c])
+                    if at < 0:
+                        return f2_one(f2_bad())
+                    var crit = tests[t][c]
+                    if crit.kind == "text" and text_find("=<>", text_slice(crit.text + " ", 0, 1), 0) < 0:
+                        # A word fits every text that starts with it.
+                        set crit = fv_text(crit.text + "*")
+                    set all = c2_match(c2_crit(crit), list[r][at])
+                set c = c + 1
+            set any = all
+            set t = t + 1
+        if any:
+            if whole:
+                set cells = list_push(cells, fu_int_value(1))
+            else:
+                set cells = list_push(cells, list[r][col])
+        set r = r + 1
+    if id == 906:
+        if len(cells) == 0:
+            return f2_one(f2_bad())
+        if len(cells) > 1:
+            return f2_one(f2_num_error())
+        return f2_one(cells[0])
+    # The same eleven that SUBTOTAL works out: what its number is for each function.
+    let kind = [9, 2, 3, 1, 4, 5, 0, 6, 7, 8, 10, 11][id - 900]
+    return f2_one(s2_subtotal([fu_int_value(kind), FValue("block", Decimal(0, 0), "", false), FValue("missing", Decimal(0, 0), "", false), FValue("missing", Decimal(0, 0), "", false)], [[cells]]))
+
+fn r2_error_code(name: Text) -> Text:
+    match name:
+        "#NULL!":
+            return "R_FORMULA_NULL"
+        "#DIV/0!":
+            return "R_DIV_ZERO"
+        "#VALUE!":
+            return "R_FORMULA_TYPE"
+        "#REF!":
+            return "R_FORMULA_REF"
+        "#NUM!":
+            return "R_FORMULA_NUM"
+        "#N/A":
+            return "R_FORMULA_NA"
+        "#SPILL!":
+            return "R_FORMULA_SPILL"
+        "#CALC!":
+            return "R_FORMULA_CALC"
+        _:
+            return "E_FORMULA_FUNCTION"

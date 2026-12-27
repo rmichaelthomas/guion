@@ -28,6 +28,8 @@ The one standing exception is the read compatibility for old Veritas project nam
 
 A change to what a formula means is not made in place. It is a new version, `formula_compile(source, 2)`, added beside the old one; `formula_versions()` lists both, and version 1 keeps its behaviour for ever. Cases may be added to a version's corpus, but an expected result in it is never edited. The same holds for the formula text a version accepts and rejects (its error codes and spans are part of the recorded results). Every function is computed in `Decimal` by Guion code, with no `Float64` (the transcendental functions are correctly rounded and `RATE` and `IRR` follow a fixed iteration rule), so a recorded result is the same on every target, digit for digit.
 
+Version 2 is held to the same rule from the first release that has it. Its recorded results are in `crates/cli/tests/fixtures/formula/table2.tsv`.
+
 Everything else in `std:formula`, `std:decimal` and `std:currency_data` follows the rules above.
 
 ## Libraries and packages

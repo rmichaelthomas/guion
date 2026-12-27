@@ -9376,7 +9376,8 @@ impl HtmlFunction {
 
 /// The first artifact format with `Op::Document`.
 pub const DOCUMENT_FIRST_FORMAT: u32 = 118;
-/// `DocumentFunction::OfficeTextRead`, `OfficeTextWrite` and `OfficeTextLosses`.
+/// `DocumentFunction::OfficeTextRead`, `OfficeTextWrite`, `OfficeTextLosses`, `WorkbookFileRead` and
+/// `WorkbookFileWrite`.
 pub const OFFICE_TEXT_FIRST_FORMAT: u32 = 119;
 /// `unicode_bidi_levels` and `unicode_bidi_reorder`.
 pub const BIDI_FIRST_FORMAT: u32 = 118;
@@ -9430,10 +9431,16 @@ pub enum DocumentFunction {
     /// `(document: Record[OfficeText], format: Text)` -> `List[Text]`: a code for each thing the
     /// format has no form for (format 119).
     OfficeTextLosses,
+    /// `(data: Bytes, limits: List[Int])` -> `Result[Record[WorkbookFile], Record[StdError]]`: a
+    /// workbook and the cells its array formulas fill (format 119).
+    WorkbookFileRead,
+    /// `(file: Record[WorkbookFile], format: Text)` -> `Result[Bytes, Record[StdError]]`: an
+    /// "xlsx" or "ods" file with array formulas (format 119).
+    WorkbookFileWrite,
 }
 
 impl DocumentFunction {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::PdfRead,
         Self::DocumentRead,
         Self::RtfText,
@@ -9447,14 +9454,18 @@ impl DocumentFunction {
         Self::OfficeTextRead,
         Self::OfficeTextWrite,
         Self::OfficeTextLosses,
+        Self::WorkbookFileRead,
+        Self::WorkbookFileWrite,
     ];
 
     /// The first artifact format that has this function.
     pub fn first_format(self) -> u32 {
         match self {
-            Self::OfficeTextRead | Self::OfficeTextWrite | Self::OfficeTextLosses => {
-                OFFICE_TEXT_FIRST_FORMAT
-            }
+            Self::OfficeTextRead
+            | Self::OfficeTextWrite
+            | Self::OfficeTextLosses
+            | Self::WorkbookFileRead
+            | Self::WorkbookFileWrite => OFFICE_TEXT_FIRST_FORMAT,
             _ => DOCUMENT_FIRST_FORMAT,
         }
     }
@@ -9482,6 +9493,8 @@ impl DocumentFunction {
             Self::OfficeTextRead => "OfficeTextRead",
             Self::OfficeTextWrite => "OfficeTextWrite",
             Self::OfficeTextLosses => "OfficeTextLosses",
+            Self::WorkbookFileRead => "WorkbookFileRead",
+            Self::WorkbookFileWrite => "WorkbookFileWrite",
         }
     }
 
@@ -9514,8 +9527,9 @@ impl DocumentFunction {
             Self::ImageTransform => {
                 vec![Type::Record("Image".into()), Type::Text, Type::Text, limits]
             }
-            Self::WorkbookRead => vec![Type::Bytes, limits],
+            Self::WorkbookRead | Self::WorkbookFileRead => vec![Type::Bytes, limits],
             Self::WorkbookWrite => vec![Type::Record("Workbook".into()), Type::Text],
+            Self::WorkbookFileWrite => vec![Type::Record("WorkbookFile".into()), Type::Text],
             Self::OfficeTextRead => vec![Type::Bytes, Type::Text, limits],
             Self::OfficeTextWrite | Self::OfficeTextLosses => {
                 vec![Type::Record("OfficeText".into()), Type::Text]
@@ -9542,7 +9556,10 @@ impl DocumentFunction {
             Self::DocumentRead => fallible("Document"),
             Self::RtfText => Type::Record("RtfText".into()),
             Self::WorkbookRead => fallible("Workbook"),
-            Self::WorkbookWrite | Self::OfficeTextWrite => or_error(Type::Bytes),
+            Self::WorkbookFileRead => fallible("WorkbookFile"),
+            Self::WorkbookWrite | Self::WorkbookFileWrite | Self::OfficeTextWrite => {
+                or_error(Type::Bytes)
+            }
             Self::OfficeTextRead => fallible("OfficeText"),
             Self::OfficeTextLosses => Type::List(Box::new(Type::Text)),
         }

@@ -47,10 +47,10 @@ fn fs_off(bytes: Bytes, ascii: Bool, off: Int) -> Int:
         set k = k + 1
     return count
 
-fn fs_err(code: Text, message: Text, bytes: Bytes, ascii: Bool, start: Int, end: Int) -> FormulaError:
+pub fn fs_err(code: Text, message: Text, bytes: Bytes, ascii: Bool, start: Int, end: Int) -> FormulaError:
     return FormulaError(code, message, fs_off(bytes, ascii, start), fs_off(bytes, ascii, end))
 
-fn fs_slice(bytes: Bytes, a: Int, b: Int) -> Text:
+pub fn fs_slice(bytes: Bytes, a: Int, b: Int) -> Text:
     match text_from_bytes(bytes_slice(bytes, a, b)):
         Some(t):
             return t
@@ -58,7 +58,7 @@ fn fs_slice(bytes: Bytes, a: Int, b: Int) -> Text:
             return ""
 
 # The first scalar that does not fit within 8192 bytes, to the end of the source.
-fn fs_size_error(source: Text, bytes: Bytes) -> FormulaError:
+pub fn fs_size_error(source: Text, bytes: Bytes) -> FormulaError:
     var count = 0
     var k = 0
     while k <= 8192:
@@ -214,6 +214,10 @@ fn fs_decode(bytes: Bytes, ascii: Bool, a: Int, b: Int) -> Result[Text, FormulaE
             return Ok("")
 
 pub fn fs_lex(bytes: Bytes, ascii: Bool) -> Result[FLex, FormulaError]:
+    return fs_lex_in(bytes, ascii, 1)
+
+# The tokens of a version's sources: version 2 has one operator more, 35 &.
+pub fn fs_lex_in(bytes: Bytes, ascii: Bool, version: Int) -> Result[FLex, FormulaError]:
     let n = len(bytes)
     var kinds: List[Int] = []
     var starts: List[Int] = []
@@ -299,6 +303,8 @@ pub fn fs_lex(bytes: Bytes, ascii: Bool) -> Result[FLex, FormulaError]:
                     set width = 2
             else if c == 37:
                 set kind = 25
+            else if c == 38 and version == 2:
+                set kind = 35
             else if c == 61 and nextc == 61:
                 set kind = 26
                 set width = 2
@@ -332,7 +338,7 @@ pub fn fs_lex(bytes: Bytes, ascii: Bool) -> Result[FLex, FormulaError]:
     return Ok(FLex(kinds, starts, ends, texts))
 
 # The token index of the ) that matches the ( at open, or -1.
-fn fs_match_close(kinds: List[Int], open: Int) -> Int:
+pub fn fs_match_close(kinds: List[Int], open: Int) -> Int:
     var depth = 0
     var k = open
     let n = len(kinds)
@@ -414,7 +420,7 @@ fn fs_binary_kind(tk: Int, lk: Int, rk: Int) -> Int:
         return 2
     return 0
 
-fn fs_plural(n: Int) -> Text:
+pub fn fs_plural(n: Int) -> Text:
     if n == 1:
         return "argument"
     return "arguments"
@@ -477,7 +483,7 @@ fn fs_range_shape(kinds: List[Int], texts: List[Text], i: Int) -> Bool:
 
 # A number literal as a Decimal. Err(true) when it does not fit: an exponent beyond the Decimal range,
 # or a non-zero literal so small that it would round to zero (never silently turned into 0).
-fn fs_number_const(text: Text) -> Result[FValue, Bool]:
+pub fn fs_number_const(text: Text) -> Result[FValue, Bool]:
     var t = text
     if text_find(text, "_", 0) >= 0:
         set t = text_replace_native(text, "_", "")
@@ -537,7 +543,7 @@ fn fs_canonical(bytes: Bytes, kinds: List[Int], starts: List[Int], ends: List[In
         set k = k + 1
     return text_join_native(pieces, "")
 
-fn fs_slot(s: Int, nconst: Int, nref: Int) -> Int:
+pub fn fs_slot(s: Int, nconst: Int, nref: Int) -> Int:
     if s < 100000:
         return s
     if s < 200000:
@@ -547,7 +553,7 @@ fn fs_slot(s: Int, nconst: Int, nref: Int) -> Int:
 # Renumbers the slots of the instructions from the compile-time numbering to the register file's,
 # turns jump targets from positions in the interleaved code into instruction numbers, and splits the
 # code into one list per field.
-fn fs_split(code: List[Int], nconst: Int, nref: Int) -> List[List[Int]]:
+pub fn fs_split(code: List[Int], nconst: Int, nref: Int) -> List[List[Int]]:
     var ops: List[Int] = []
     var dsts: List[Int] = []
     var as_: List[Int] = []
@@ -587,7 +593,7 @@ fn fs_split(code: List[Int], nconst: Int, nref: Int) -> List[List[Int]]:
         set pc = pc + 5
     return [ops, dsts, as_, bs, cs]
 
-fn fs_registers(consts: List[FValue], count: Int) -> List[FValue]:
+pub fn fs_registers(consts: List[FValue], count: Int) -> List[FValue]:
     var out = consts
     let blank = fv_empty()
     var j = 0
@@ -597,7 +603,7 @@ fn fs_registers(consts: List[FValue], count: Int) -> List[FValue]:
     return out
 
 # Appends one instruction of five Ints.
-fn fs_push5(code: List[Int], op: Int, dst: Int, a: Int, b: Int, c: Int) -> List[Int]:
+pub fn fs_push5(code: List[Int], op: Int, dst: Int, a: Int, b: Int, c: Int) -> List[Int]:
     var out = code
     set out = list_push(out, op)
     set out = list_push(out, dst)
@@ -608,7 +614,7 @@ fn fs_push5(code: List[Int], op: Int, dst: Int, a: Int, b: Int, c: Int) -> List[
 
 pub fn fs_compile(source: Text, version: Int) -> Result[Formula, FormulaError]:
     if version != 1:
-        return Err(FormulaError("E_FORMULA_VERSION", f"formula version {version} is not known; the versions are 1", 0, 0))
+        return Err(FormulaError("E_FORMULA_VERSION", f"formula version {version} is not known; the versions are 1 and 2", 0, 0))
     let bytes = bytes_from_text(source)
     let nbytes = len(bytes)
     if nbytes > 8192:
@@ -1091,4 +1097,4 @@ pub fn fs_compile(source: Text, version: Int) -> Result[Formula, FormulaError]:
     let result = fs_slot(fv // 268435456 // 8, nconst, nref)
     let base = fs_registers(consts, nref + maxh)
     let canonical = fs_canonical(bytes, kinds, starts, ends, texts)
-    return Ok(Formula(version, source, canonical, split[0], split[1], split[2], split[3], split[4], argtab, base, ref_keys, ranges, result, nconst))
+    return Ok(Formula(version, source, canonical, split[0], split[1], split[2], split[3], split[4], argtab, base, ref_keys, ranges, result, nconst, [], [], [], false, false, false))

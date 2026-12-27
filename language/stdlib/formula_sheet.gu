@@ -1,6 +1,7 @@
 import "std:formula_types"
 import "std:formula_syntax"
 import "std:formula_registry"
+import "std:formula2_sheet"
 
 # std:formula_sheet: spreadsheet notation both ways for std:formula, and the renaming of references.
 # formula.gu re-exports the four public names; read formula.gu's header for the module contract.
@@ -225,8 +226,8 @@ fn sh_quote(t: Text) -> Text:
     return "\"" + s + "\""
 
 fn sh_check_version(version: Int) -> Result[Bool, FormulaError]:
-    if version != 1:
-        return Err(FormulaError("E_FORMULA_VERSION", f"formula version {version} is not known; the versions are 1", 0, 0))
+    if version != 1 and version != 2:
+        return Err(FormulaError("E_FORMULA_VERSION", f"formula version {version} is not known; the versions are 1 and 2", 0, 0))
     return Ok(true)
 
 fn sh_check_separator(separator: Text) -> Result[Bool, FormulaError]:
@@ -767,6 +768,9 @@ fn sh_map(o: ShOut, e: FormulaError, typed_end: Int) -> FormulaError:
 pub fn formula_from_spreadsheet(text: Text, separator: Text, version: Int) -> Result[SheetFormula, FormulaError]:
     let v_ok = sh_check_version(version)?
     let s_ok = sh_check_separator(separator)?
+    if version == 2:
+        let read = f2_from_sheet(text, separator)?
+        return Ok(SheetFormula(read[0][0], read[1]))
     let bytes = bytes_from_text(text)
     let n = len(bytes)
     let offs = sh_offsets(bytes)
@@ -794,6 +798,8 @@ pub fn formula_from_spreadsheet(text: Text, separator: Text, version: Int) -> Re
 
 pub fn formula_rename_refs(source: Text, version: Int, keys: Map[Text, Text]) -> Result[Text, FormulaError]:
     let v_ok = sh_check_version(version)?
+    if version == 2:
+        return f2_replace(source, keys, {})
     let checked = fs_compile(source, version)?
     let bytes = bytes_from_text(source)
     let lx = fs_lex(bytes, len(source) == len(bytes))?
@@ -813,6 +819,11 @@ pub fn formula_rename_refs(source: Text, version: Int, keys: Map[Text, Text]) ->
     let result = text_join_native(pieces, "")
     let rechecked = fs_compile(result, version)?
     return Ok(result)
+
+# Version 2: keys renamed as above, and a ref("k") that is no end of a range replaced by texts[k], source
+# that is a value by itself, such as range(ref("a"), ref("b")) for a name that stands for several cells.
+pub fn formula_replace_refs(source: Text, keys: Map[Text, Text], texts: Map[Text, Text]) -> Result[Text, FormulaError]:
+    return f2_replace(source, keys, texts)
 
 # ---- writing -------------------------------------------------------------------------------------------
 
@@ -1106,6 +1117,8 @@ fn sp_parse(c: SpCtx) -> Result[SpOut, FormulaError]:
 pub fn formula_to_spreadsheet(source: Text, version: Int, names: Map[Text, Text], separator: Text) -> Result[Text, FormulaError]:
     let v_ok = sh_check_version(version)?
     let s_ok = sh_check_separator(separator)?
+    if version == 2:
+        return f2_to_sheet(source, names, separator)
     let checked = fs_compile(source, version)?
     let bytes = bytes_from_text(source)
     let offs = sh_offsets(bytes)

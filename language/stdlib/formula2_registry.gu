@@ -1,0 +1,870 @@
+# std:formula2_registry: the functions of std:formula version 2. Written by
+# crates/cli/tests/fixtures/formula/gen_registry2.py from functions2.txt: change that file, not this one.
+
+# What a function takes: its number in the evaluator, the fewest and the most arguments (-1: no
+# limit), a code for each parameter (1 number, 2 number or money, 3 text, 4 true or false, 5 any single
+# value, 6 a day, 10 numbers from anywhere, 11 any value or range, 12 a range), how many of the last
+# ones repeat, whether it takes error values itself, may give several values, reads plain amounts
+# beside money as money, changes by itself, and has a form of its own in the compiler.
+pub record F2Info:
+    id: Int
+    low: Int
+    high: Int
+    params: List[Int]
+    repeats: Int
+    errors: Bool
+    several: Bool
+    money: Bool
+    changes: Bool
+    special: Bool
+
+pub fn f2_lookup(name: Text) -> Option[F2Info]:
+    match name:
+        "sum":
+            return Some(F2Info(1, 1, -1, [10], 1, false, false, false, false, false))
+        "abs":
+            return Some(F2Info(12, 1, 1, [2], 0, false, false, false, false, false))
+        "int":
+            return Some(F2Info(26, 1, 1, [2], 0, false, false, false, false, false))
+        "round":
+            return Some(F2Info(33, 1, 2, [2, 1], 0, false, false, false, false, false))
+        "roundup":
+            return Some(F2Info(300, 1, 2, [2, 1], 0, false, false, false, false, false))
+        "rounddown":
+            return Some(F2Info(301, 1, 2, [2, 1], 0, false, false, false, false, false))
+        "trunc":
+            return Some(F2Info(35, 1, 2, [2, 1], 0, false, false, false, false, false))
+        "mround":
+            return Some(F2Info(302, 2, 2, [2, 2], 0, false, false, true, false, false))
+        "ceiling":
+            return Some(F2Info(303, 1, 2, [2, 2], 0, false, false, true, false, false))
+        "floor":
+            return Some(F2Info(304, 1, 2, [2, 2], 0, false, false, true, false, false))
+        "ceiling_math":
+            return Some(F2Info(305, 1, 3, [2, 2, 1], 0, false, false, true, false, false))
+        "ceiling_precise":
+            return Some(F2Info(305, 1, 2, [2, 2], 0, false, false, true, false, false))
+        "iso_ceiling":
+            return Some(F2Info(305, 1, 2, [2, 2], 0, false, false, true, false, false))
+        "floor_math":
+            return Some(F2Info(306, 1, 3, [2, 2, 1], 0, false, false, true, false, false))
+        "floor_precise":
+            return Some(F2Info(306, 1, 2, [2, 2], 0, false, false, true, false, false))
+        "product":
+            return Some(F2Info(400, 1, -1, [10], 1, false, false, false, false, false))
+        "sumproduct":
+            return Some(F2Info(401, 1, -1, [12], 1, false, false, false, false, false))
+        "sumsq":
+            return Some(F2Info(402, 1, -1, [10], 1, false, false, false, false, false))
+        "subtotal":
+            return Some(F2Info(403, 2, -1, [1, 10], 1, false, false, false, false, false))
+        "aggregate":
+            return Some(F2Info(404, 3, 4, [1, 1, 10, 1], 0, false, false, false, false, false))
+        "mod":
+            return Some(F2Info(30, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "quotient":
+            return Some(F2Info(308, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "sign":
+            return Some(F2Info(307, 1, 1, [1], 0, false, false, false, false, false))
+        "sqrt":
+            return Some(F2Info(34, 1, 1, [1], 0, false, false, false, false, false))
+        "sqrtpi":
+            return Some(F2Info(330, 1, 1, [1], 0, false, false, false, false, false))
+        "power":
+            return Some(F2Info(3, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "exp":
+            return Some(F2Info(24, 1, 1, [1], 0, false, false, false, false, false))
+        "ln":
+            return Some(F2Info(27, 1, 1, [1], 0, false, false, false, false, false))
+        "log":
+            return Some(F2Info(28, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "log10":
+            return Some(F2Info(29, 1, 1, [1], 0, false, false, false, false, false))
+        "pi":
+            return Some(F2Info(31, 0, 0, [], 0, false, false, false, false, false))
+        "even":
+            return Some(F2Info(22, 1, 1, [1], 0, false, false, false, false, false))
+        "odd":
+            return Some(F2Info(23, 1, 1, [1], 0, false, false, false, false, false))
+        "fact":
+            return Some(F2Info(25, 1, 1, [1], 0, false, false, false, false, false))
+        "factdouble":
+            return Some(F2Info(315, 1, 1, [1], 0, false, false, false, false, false))
+        "combin":
+            return Some(F2Info(311, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "combina":
+            return Some(F2Info(312, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "permut":
+            return Some(F2Info(313, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "permutationa":
+            return Some(F2Info(314, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "multinomial":
+            return Some(F2Info(405, 1, -1, [10], 1, false, false, false, false, false))
+        "gcd":
+            return Some(F2Info(406, 1, -1, [10], 1, false, false, false, false, false))
+        "lcm":
+            return Some(F2Info(407, 1, -1, [10], 1, false, false, false, false, false))
+        "rand":
+            return Some(F2Info(340, 0, 0, [], 0, false, false, false, true, false))
+        "randbetween":
+            return Some(F2Info(341, 2, 2, [1, 1], 0, false, false, false, true, false))
+        "randarray":
+            return Some(F2Info(700, 0, 5, [1, 1, 1, 1, 4], 0, false, true, false, true, false))
+        "sequence":
+            return Some(F2Info(701, 1, 4, [1, 1, 1, 1], 0, false, true, false, false, false))
+        "sin":
+            return Some(F2Info(18, 1, 1, [1], 0, false, false, false, false, false))
+        "cos":
+            return Some(F2Info(17, 1, 1, [1], 0, false, false, false, false, false))
+        "tan":
+            return Some(F2Info(19, 1, 1, [1], 0, false, false, false, false, false))
+        "asin":
+            return Some(F2Info(14, 1, 1, [1], 0, false, false, false, false, false))
+        "acos":
+            return Some(F2Info(13, 1, 1, [1], 0, false, false, false, false, false))
+        "atan":
+            return Some(F2Info(15, 1, 1, [1], 0, false, false, false, false, false))
+        "atan2":
+            return Some(F2Info(16, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "sec":
+            return Some(F2Info(322, 1, 1, [1], 0, false, false, false, false, false))
+        "csc":
+            return Some(F2Info(323, 1, 1, [1], 0, false, false, false, false, false))
+        "cot":
+            return Some(F2Info(324, 1, 1, [1], 0, false, false, false, false, false))
+        "acot":
+            return Some(F2Info(325, 1, 1, [1], 0, false, false, false, false, false))
+        "sinh":
+            return Some(F2Info(316, 1, 1, [1], 0, false, false, false, false, false))
+        "cosh":
+            return Some(F2Info(317, 1, 1, [1], 0, false, false, false, false, false))
+        "tanh":
+            return Some(F2Info(318, 1, 1, [1], 0, false, false, false, false, false))
+        "asinh":
+            return Some(F2Info(319, 1, 1, [1], 0, false, false, false, false, false))
+        "acosh":
+            return Some(F2Info(320, 1, 1, [1], 0, false, false, false, false, false))
+        "atanh":
+            return Some(F2Info(321, 1, 1, [1], 0, false, false, false, false, false))
+        "sech":
+            return Some(F2Info(326, 1, 1, [1], 0, false, false, false, false, false))
+        "csch":
+            return Some(F2Info(327, 1, 1, [1], 0, false, false, false, false, false))
+        "coth":
+            return Some(F2Info(328, 1, 1, [1], 0, false, false, false, false, false))
+        "acoth":
+            return Some(F2Info(329, 1, 1, [1], 0, false, false, false, false, false))
+        "degrees":
+            return Some(F2Info(20, 1, 1, [1], 0, false, false, false, false, false))
+        "radians":
+            return Some(F2Info(21, 1, 1, [1], 0, false, false, false, false, false))
+        "base":
+            return Some(F2Info(331, 2, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "decimal":
+            return Some(F2Info(332, 2, 2, [3, 1], 0, false, false, false, false, false))
+        "roman":
+            return Some(F2Info(333, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "arabic":
+            return Some(F2Info(334, 1, 1, [3], 0, false, false, false, false, false))
+        "seriessum":
+            return Some(F2Info(408, 4, 4, [1, 1, 1, 12], 0, false, false, false, false, false))
+        "sumxmy2":
+            return Some(F2Info(409, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "sumx2my2":
+            return Some(F2Info(410, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "sumx2py2":
+            return Some(F2Info(411, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "mmult":
+            return Some(F2Info(702, 2, 2, [12, 12], 0, false, true, false, false, false))
+        "minverse":
+            return Some(F2Info(703, 1, 1, [12], 0, false, true, false, false, false))
+        "mdeterm":
+            return Some(F2Info(704, 1, 1, [12], 0, false, false, false, false, false))
+        "munit":
+            return Some(F2Info(705, 1, 1, [1], 0, false, true, false, false, false))
+        "if":
+            return Some(F2Info(2, 1, 3, [4, 11, 11], 0, true, true, false, false, true))
+        "iferror":
+            return Some(F2Info(780, 2, 2, [5, 5], 0, true, false, false, false, false))
+        "ifna":
+            return Some(F2Info(781, 2, 2, [5, 5], 0, true, false, false, false, false))
+        "ifs":
+            return Some(F2Info(782, 2, -1, [4, 5], 2, true, false, false, false, false))
+        "switch":
+            return Some(F2Info(783, 3, -1, [5, 5, 5], 1, true, false, false, false, false))
+        "and":
+            return Some(F2Info(784, 1, -1, [11], 1, false, false, false, false, false))
+        "or":
+            return Some(F2Info(785, 1, -1, [11], 1, false, false, false, false, false))
+        "xor":
+            return Some(F2Info(786, 1, -1, [11], 1, false, false, false, false, false))
+        "not":
+            return Some(F2Info(787, 1, 1, [4], 0, false, false, false, false, false))
+        "true":
+            return Some(F2Info(788, 0, 0, [], 0, false, false, false, false, false))
+        "false":
+            return Some(F2Info(789, 0, 0, [], 0, false, false, false, false, false))
+        "let":
+            return Some(F2Info(790, 3, -1, [11], 1, true, true, false, false, true))
+        "sumif":
+            return Some(F2Info(420, 2, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "sumifs":
+            return Some(F2Info(421, 3, -1, [12, 12, 5], 2, false, false, false, false, false))
+        "countif":
+            return Some(F2Info(422, 2, 2, [12, 5], 0, false, false, false, false, false))
+        "countifs":
+            return Some(F2Info(423, 2, -1, [12, 5], 2, false, false, false, false, false))
+        "averageif":
+            return Some(F2Info(424, 2, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "averageifs":
+            return Some(F2Info(425, 3, -1, [12, 12, 5], 2, false, false, false, false, false))
+        "maxifs":
+            return Some(F2Info(426, 3, -1, [12, 12, 5], 2, false, false, false, false, false))
+        "minifs":
+            return Some(F2Info(427, 3, -1, [12, 12, 5], 2, false, false, false, false, false))
+        "average":
+            return Some(F2Info(430, 1, -1, [10], 1, false, false, false, false, false))
+        "averagea":
+            return Some(F2Info(431, 1, -1, [11], 1, false, false, false, false, false))
+        "count":
+            return Some(F2Info(432, 1, -1, [11], 1, true, false, false, false, false))
+        "counta":
+            return Some(F2Info(433, 1, -1, [11], 1, true, false, false, false, false))
+        "countblank":
+            return Some(F2Info(434, 1, 1, [12], 0, false, false, false, false, false))
+        "max":
+            return Some(F2Info(435, 1, -1, [10], 1, false, false, false, false, false))
+        "min":
+            return Some(F2Info(436, 1, -1, [10], 1, false, false, false, false, false))
+        "maxa":
+            return Some(F2Info(437, 1, -1, [11], 1, false, false, false, false, false))
+        "mina":
+            return Some(F2Info(438, 1, -1, [11], 1, false, false, false, false, false))
+        "median":
+            return Some(F2Info(439, 1, -1, [10], 1, false, false, false, false, false))
+        "mode":
+            return Some(F2Info(440, 1, -1, [10], 1, false, false, false, false, false))
+        "mode_sngl":
+            return Some(F2Info(440, 1, -1, [10], 1, false, false, false, false, false))
+        "mode_mult":
+            return Some(F2Info(706, 1, -1, [10], 1, false, true, false, false, false))
+        "large":
+            return Some(F2Info(441, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "small":
+            return Some(F2Info(442, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "rank":
+            return Some(F2Info(443, 2, 3, [2, 10, 1], 0, false, false, false, false, false))
+        "rank_eq":
+            return Some(F2Info(443, 2, 3, [2, 10, 1], 0, false, false, false, false, false))
+        "rank_avg":
+            return Some(F2Info(444, 2, 3, [2, 10, 1], 0, false, false, false, false, false))
+        "percentile":
+            return Some(F2Info(445, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "percentile_inc":
+            return Some(F2Info(445, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "percentile_exc":
+            return Some(F2Info(446, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "quartile":
+            return Some(F2Info(447, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "quartile_inc":
+            return Some(F2Info(447, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "quartile_exc":
+            return Some(F2Info(448, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "percentrank":
+            return Some(F2Info(449, 2, 3, [10, 1, 1], 0, false, false, false, false, false))
+        "percentrank_inc":
+            return Some(F2Info(449, 2, 3, [10, 1, 1], 0, false, false, false, false, false))
+        "percentrank_exc":
+            return Some(F2Info(450, 2, 3, [10, 1, 1], 0, false, false, false, false, false))
+        "stdev":
+            return Some(F2Info(451, 1, -1, [10], 1, false, false, false, false, false))
+        "stdev_s":
+            return Some(F2Info(451, 1, -1, [10], 1, false, false, false, false, false))
+        "stdevp":
+            return Some(F2Info(452, 1, -1, [10], 1, false, false, false, false, false))
+        "stdev_p":
+            return Some(F2Info(452, 1, -1, [10], 1, false, false, false, false, false))
+        "stdeva":
+            return Some(F2Info(453, 1, -1, [11], 1, false, false, false, false, false))
+        "stdevpa":
+            return Some(F2Info(454, 1, -1, [11], 1, false, false, false, false, false))
+        "var":
+            return Some(F2Info(455, 1, -1, [10], 1, false, false, false, false, false))
+        "var_s":
+            return Some(F2Info(455, 1, -1, [10], 1, false, false, false, false, false))
+        "varp":
+            return Some(F2Info(456, 1, -1, [10], 1, false, false, false, false, false))
+        "var_p":
+            return Some(F2Info(456, 1, -1, [10], 1, false, false, false, false, false))
+        "vara":
+            return Some(F2Info(457, 1, -1, [11], 1, false, false, false, false, false))
+        "varpa":
+            return Some(F2Info(458, 1, -1, [11], 1, false, false, false, false, false))
+        "geomean":
+            return Some(F2Info(459, 1, -1, [10], 1, false, false, false, false, false))
+        "harmean":
+            return Some(F2Info(460, 1, -1, [10], 1, false, false, false, false, false))
+        "trimmean":
+            return Some(F2Info(461, 2, 2, [10, 1], 0, false, false, false, false, false))
+        "avedev":
+            return Some(F2Info(462, 1, -1, [10], 1, false, false, false, false, false))
+        "devsq":
+            return Some(F2Info(463, 1, -1, [10], 1, false, false, false, false, false))
+        "skew":
+            return Some(F2Info(464, 1, -1, [10], 1, false, false, false, false, false))
+        "skew_p":
+            return Some(F2Info(465, 1, -1, [10], 1, false, false, false, false, false))
+        "kurt":
+            return Some(F2Info(466, 1, -1, [10], 1, false, false, false, false, false))
+        "correl":
+            return Some(F2Info(470, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "pearson":
+            return Some(F2Info(470, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "covar":
+            return Some(F2Info(471, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "covariance_p":
+            return Some(F2Info(471, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "covariance_s":
+            return Some(F2Info(472, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "slope":
+            return Some(F2Info(473, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "intercept":
+            return Some(F2Info(474, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "rsq":
+            return Some(F2Info(475, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "steyx":
+            return Some(F2Info(476, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "forecast":
+            return Some(F2Info(477, 3, 3, [1, 12, 12], 0, false, false, false, false, false))
+        "forecast_linear":
+            return Some(F2Info(477, 3, 3, [1, 12, 12], 0, false, false, false, false, false))
+        "trend":
+            return Some(F2Info(707, 1, 4, [12, 12, 12, 4], 0, false, true, false, false, false))
+        "growth":
+            return Some(F2Info(708, 1, 4, [12, 12, 12, 4], 0, false, true, false, false, false))
+        "linest":
+            return Some(F2Info(709, 1, 4, [12, 12, 4, 4], 0, false, true, false, false, false))
+        "logest":
+            return Some(F2Info(710, 1, 4, [12, 12, 4, 4], 0, false, true, false, false, false))
+        "frequency":
+            return Some(F2Info(711, 2, 2, [12, 12], 0, false, true, false, false, false))
+        "prob":
+            return Some(F2Info(478, 3, 4, [12, 12, 1, 1], 0, false, false, false, false, false))
+        "standardize":
+            return Some(F2Info(500, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "norm_dist":
+            return Some(F2Info(501, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "normdist":
+            return Some(F2Info(501, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "norm_inv":
+            return Some(F2Info(502, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "norminv":
+            return Some(F2Info(502, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "norm_s_dist":
+            return Some(F2Info(503, 2, 2, [1, 4], 0, false, false, false, false, false))
+        "normsdist":
+            return Some(F2Info(503, 1, 1, [1], 0, false, false, false, false, false))
+        "norm_s_inv":
+            return Some(F2Info(504, 1, 1, [1], 0, false, false, false, false, false))
+        "normsinv":
+            return Some(F2Info(504, 1, 1, [1], 0, false, false, false, false, false))
+        "phi":
+            return Some(F2Info(505, 1, 1, [1], 0, false, false, false, false, false))
+        "gauss":
+            return Some(F2Info(506, 1, 1, [1], 0, false, false, false, false, false))
+        "binom_dist":
+            return Some(F2Info(507, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "binomdist":
+            return Some(F2Info(507, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "binom_inv":
+            return Some(F2Info(508, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "critbinom":
+            return Some(F2Info(508, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "binom_dist_range":
+            return Some(F2Info(509, 3, 4, [1, 1, 1, 1], 0, false, false, false, false, false))
+        "negbinom_dist":
+            return Some(F2Info(510, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "negbinomdist":
+            return Some(F2Info(510, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "hypgeom_dist":
+            return Some(F2Info(511, 5, 5, [1, 1, 1, 1, 4], 0, false, false, false, false, false))
+        "hypgeomdist":
+            return Some(F2Info(511, 4, 4, [1, 1, 1, 1], 0, false, false, false, false, false))
+        "poisson_dist":
+            return Some(F2Info(512, 3, 3, [1, 1, 4], 0, false, false, false, false, false))
+        "poisson":
+            return Some(F2Info(512, 3, 3, [1, 1, 4], 0, false, false, false, false, false))
+        "expon_dist":
+            return Some(F2Info(513, 3, 3, [1, 1, 4], 0, false, false, false, false, false))
+        "expondist":
+            return Some(F2Info(513, 3, 3, [1, 1, 4], 0, false, false, false, false, false))
+        "gamma":
+            return Some(F2Info(514, 1, 1, [1], 0, false, false, false, false, false))
+        "gammaln":
+            return Some(F2Info(515, 1, 1, [1], 0, false, false, false, false, false))
+        "gammaln_precise":
+            return Some(F2Info(515, 1, 1, [1], 0, false, false, false, false, false))
+        "gamma_dist":
+            return Some(F2Info(516, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "gammadist":
+            return Some(F2Info(516, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "gamma_inv":
+            return Some(F2Info(517, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "gammainv":
+            return Some(F2Info(517, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "beta_dist":
+            return Some(F2Info(518, 4, 6, [1, 1, 1, 4, 1, 1], 0, false, false, false, false, false))
+        "betadist":
+            return Some(F2Info(519, 3, 5, [1, 1, 1, 1, 1], 0, false, false, false, false, false))
+        "beta_inv":
+            return Some(F2Info(520, 3, 5, [1, 1, 1, 1, 1], 0, false, false, false, false, false))
+        "betainv":
+            return Some(F2Info(520, 3, 5, [1, 1, 1, 1, 1], 0, false, false, false, false, false))
+        "weibull_dist":
+            return Some(F2Info(521, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "weibull":
+            return Some(F2Info(521, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "lognorm_dist":
+            return Some(F2Info(522, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "lognormdist":
+            return Some(F2Info(522, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "lognorm_inv":
+            return Some(F2Info(523, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "loginv":
+            return Some(F2Info(523, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "t_dist":
+            return Some(F2Info(524, 3, 3, [1, 1, 4], 0, false, false, false, false, false))
+        "t_dist_rt":
+            return Some(F2Info(525, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "t_dist_2t":
+            return Some(F2Info(526, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "tdist":
+            return Some(F2Info(527, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "t_inv":
+            return Some(F2Info(528, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "t_inv_2t":
+            return Some(F2Info(529, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "tinv":
+            return Some(F2Info(529, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "chisq_dist":
+            return Some(F2Info(530, 3, 3, [1, 1, 4], 0, false, false, false, false, false))
+        "chisq_dist_rt":
+            return Some(F2Info(531, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "chidist":
+            return Some(F2Info(531, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "chisq_inv":
+            return Some(F2Info(532, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "chisq_inv_rt":
+            return Some(F2Info(533, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "chiinv":
+            return Some(F2Info(533, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "f_dist":
+            return Some(F2Info(534, 4, 4, [1, 1, 1, 4], 0, false, false, false, false, false))
+        "f_dist_rt":
+            return Some(F2Info(535, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "fdist":
+            return Some(F2Info(535, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "f_inv":
+            return Some(F2Info(536, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "f_inv_rt":
+            return Some(F2Info(537, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "finv":
+            return Some(F2Info(537, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "confidence_norm":
+            return Some(F2Info(538, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "confidence":
+            return Some(F2Info(538, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "confidence_t":
+            return Some(F2Info(539, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "fisher":
+            return Some(F2Info(540, 1, 1, [1], 0, false, false, false, false, false))
+        "fisherinv":
+            return Some(F2Info(541, 1, 1, [1], 0, false, false, false, false, false))
+        "t_test":
+            return Some(F2Info(480, 4, 4, [12, 12, 1, 1], 0, false, false, false, false, false))
+        "ttest":
+            return Some(F2Info(480, 4, 4, [12, 12, 1, 1], 0, false, false, false, false, false))
+        "f_test":
+            return Some(F2Info(481, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "ftest":
+            return Some(F2Info(481, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "chisq_test":
+            return Some(F2Info(482, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "chitest":
+            return Some(F2Info(482, 2, 2, [12, 12], 0, false, false, false, false, false))
+        "z_test":
+            return Some(F2Info(483, 2, 3, [12, 1, 1], 0, false, false, false, false, false))
+        "ztest":
+            return Some(F2Info(483, 2, 3, [12, 1, 1], 0, false, false, false, false, false))
+        "text":
+            return Some(F2Info(600, 2, 2, [5, 3], 0, false, false, false, false, false))
+        "textjoin":
+            return Some(F2Info(601, 3, -1, [3, 4, 11], 1, false, false, false, false, false))
+        "concat":
+            return Some(F2Info(602, 1, -1, [11], 1, false, false, false, false, false))
+        "concatenate":
+            return Some(F2Info(603, 1, -1, [3], 1, false, false, false, false, false))
+        "join":
+            return Some(F2Info(604, 2, -1, [3, 11], 1, false, false, false, false, false))
+        "left":
+            return Some(F2Info(72, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "right":
+            return Some(F2Info(79, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "mid":
+            return Some(F2Info(75, 3, 3, [3, 1, 1], 0, false, false, false, false, false))
+        "len":
+            return Some(F2Info(73, 1, 1, [3], 0, false, false, false, false, false))
+        "lower":
+            return Some(F2Info(74, 1, 1, [3], 0, false, false, false, false, false))
+        "upper":
+            return Some(F2Info(82, 1, 1, [3], 0, false, false, false, false, false))
+        "proper":
+            return Some(F2Info(76, 1, 1, [3], 0, false, false, false, false, false))
+        "trim":
+            return Some(F2Info(605, 1, 1, [3], 0, false, false, false, false, false))
+        "clean":
+            return Some(F2Info(606, 1, 1, [3], 0, false, false, false, false, false))
+        "find":
+            return Some(F2Info(71, 2, 3, [3, 3, 1], 0, false, false, false, false, false))
+        "search":
+            return Some(F2Info(607, 2, 3, [3, 3, 1], 0, false, false, false, false, false))
+        "substitute":
+            return Some(F2Info(80, 3, 4, [3, 3, 3, 1], 0, false, false, false, false, false))
+        "replace":
+            return Some(F2Info(77, 4, 4, [3, 1, 1, 3], 0, false, false, false, false, false))
+        "rept":
+            return Some(F2Info(78, 2, 2, [3, 1], 0, false, false, false, false, false))
+        "exact":
+            return Some(F2Info(70, 2, 2, [3, 3], 0, false, false, false, false, false))
+        "value":
+            return Some(F2Info(608, 1, 1, [5], 0, false, false, false, false, false))
+        "numbervalue":
+            return Some(F2Info(609, 1, 3, [3, 3, 3], 0, false, false, false, false, false))
+        "fixed":
+            return Some(F2Info(610, 1, 3, [1, 1, 4], 0, false, false, false, false, false))
+        "dollar":
+            return Some(F2Info(611, 1, 2, [2, 1], 0, false, false, false, false, false))
+        "char":
+            return Some(F2Info(612, 1, 1, [1], 0, false, false, false, false, false))
+        "code":
+            return Some(F2Info(613, 1, 1, [3], 0, false, false, false, false, false))
+        "unichar":
+            return Some(F2Info(612, 1, 1, [1], 0, false, false, false, false, false))
+        "unicode":
+            return Some(F2Info(613, 1, 1, [3], 0, false, false, false, false, false))
+        "t":
+            return Some(F2Info(614, 1, 1, [5], 0, false, false, false, false, false))
+        "textbefore":
+            return Some(F2Info(615, 2, 6, [3, 11, 1, 1, 4, 5], 0, false, false, false, false, false))
+        "textafter":
+            return Some(F2Info(616, 2, 6, [3, 11, 1, 1, 4, 5], 0, false, false, false, false, false))
+        "textsplit":
+            return Some(F2Info(712, 2, 6, [3, 11, 11, 4, 1, 5], 0, false, true, false, false, false))
+        "split":
+            return Some(F2Info(713, 2, 4, [3, 3, 4, 4], 0, false, true, false, false, false))
+        "regextest":
+            return Some(F2Info(617, 2, 3, [3, 3, 1], 0, false, false, false, false, false))
+        "regexmatch":
+            return Some(F2Info(617, 2, 2, [3, 3], 0, false, false, false, false, false))
+        "regexextract":
+            return Some(F2Info(618, 2, 2, [3, 3], 0, false, false, false, false, false))
+        "regexreplace":
+            return Some(F2Info(619, 3, 3, [3, 3, 3], 0, false, false, false, false, false))
+        "valuetotext":
+            return Some(F2Info(620, 1, 2, [5, 1], 0, false, false, false, false, false))
+        "encodeurl":
+            return Some(F2Info(621, 1, 1, [3], 0, false, false, false, false, false))
+        "today":
+            return Some(F2Info(650, 0, 0, [], 0, false, false, false, true, false))
+        "now":
+            return Some(F2Info(651, 0, 0, [], 0, false, false, false, true, false))
+        "date":
+            return Some(F2Info(652, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "time":
+            return Some(F2Info(653, 3, 3, [1, 1, 1], 0, false, false, false, false, false))
+        "year":
+            return Some(F2Info(110, 1, 1, [6], 0, false, false, false, false, false))
+        "month":
+            return Some(F2Info(104, 1, 1, [6], 0, false, false, false, false, false))
+        "day":
+            return Some(F2Info(101, 1, 1, [6], 0, false, false, false, false, false))
+        "hour":
+            return Some(F2Info(102, 1, 1, [1], 0, false, false, false, false, false))
+        "minute":
+            return Some(F2Info(103, 1, 1, [1], 0, false, false, false, false, false))
+        "second":
+            return Some(F2Info(105, 1, 1, [1], 0, false, false, false, false, false))
+        "weekday":
+            return Some(F2Info(109, 1, 2, [6, 1], 0, false, false, false, false, false))
+        "weeknum":
+            return Some(F2Info(654, 1, 2, [6, 1], 0, false, false, false, false, false))
+        "isoweeknum":
+            return Some(F2Info(655, 1, 1, [6], 0, false, false, false, false, false))
+        "datevalue":
+            return Some(F2Info(656, 1, 1, [3], 0, false, false, false, false, false))
+        "timevalue":
+            return Some(F2Info(657, 1, 1, [3], 0, false, false, false, false, false))
+        "days":
+            return Some(F2Info(658, 2, 2, [6, 6], 0, false, false, false, false, false))
+        "days360":
+            return Some(F2Info(659, 2, 3, [6, 6, 4], 0, false, false, false, false, false))
+        "datedif":
+            return Some(F2Info(660, 3, 3, [6, 6, 3], 0, false, false, false, false, false))
+        "edate":
+            return Some(F2Info(661, 2, 2, [6, 1], 0, false, false, false, false, false))
+        "eomonth":
+            return Some(F2Info(662, 2, 2, [6, 1], 0, false, false, false, false, false))
+        "networkdays":
+            return Some(F2Info(663, 2, 3, [6, 6, 11], 0, false, false, false, false, false))
+        "networkdays_intl":
+            return Some(F2Info(664, 2, 4, [6, 6, 5, 11], 0, false, false, false, false, false))
+        "workday":
+            return Some(F2Info(665, 2, 3, [6, 1, 11], 0, false, false, false, false, false))
+        "workday_intl":
+            return Some(F2Info(666, 2, 4, [6, 1, 5, 11], 0, false, false, false, false, false))
+        "yearfrac":
+            return Some(F2Info(667, 2, 3, [6, 6, 1], 0, false, false, false, false, false))
+        "xlookup":
+            return Some(F2Info(720, 3, 6, [5, 12, 12, 5, 1, 1], 0, false, true, false, false, false))
+        "vlookup":
+            return Some(F2Info(721, 3, 4, [5, 12, 1, 4], 0, false, false, false, false, false))
+        "hlookup":
+            return Some(F2Info(722, 3, 4, [5, 12, 1, 4], 0, false, false, false, false, false))
+        "lookup":
+            return Some(F2Info(723, 2, 3, [5, 12, 12], 0, false, false, false, false, false))
+        "match":
+            return Some(F2Info(724, 2, 3, [5, 12, 1], 0, false, false, false, false, false))
+        "xmatch":
+            return Some(F2Info(725, 2, 4, [5, 12, 1, 1], 0, false, false, false, false, false))
+        "index":
+            return Some(F2Info(726, 1, 4, [12, 11, 11, 1], 0, false, true, false, false, false))
+        "choose":
+            return Some(F2Info(727, 2, -1, [1, 11], 1, false, true, false, false, false))
+        "filter":
+            return Some(F2Info(728, 2, 3, [12, 12, 11], 0, false, true, false, false, false))
+        "sort":
+            return Some(F2Info(729, 1, 4, [12, 11, 11, 4], 0, false, true, false, false, false))
+        "sortby":
+            return Some(F2Info(730, 2, -1, [12, 12, 1], 2, false, true, false, false, false))
+        "unique":
+            return Some(F2Info(731, 1, 3, [12, 4, 4], 0, false, true, false, false, false))
+        "take":
+            return Some(F2Info(732, 2, 3, [12, 1, 1], 0, false, true, false, false, false))
+        "drop":
+            return Some(F2Info(733, 2, 3, [12, 1, 1], 0, false, true, false, false, false))
+        "choosecols":
+            return Some(F2Info(734, 2, -1, [12, 11], 1, false, true, false, false, false))
+        "chooserows":
+            return Some(F2Info(735, 2, -1, [12, 11], 1, false, true, false, false, false))
+        "vstack":
+            return Some(F2Info(736, 1, -1, [11], 1, false, true, false, false, false))
+        "hstack":
+            return Some(F2Info(737, 1, -1, [11], 1, false, true, false, false, false))
+        "tocol":
+            return Some(F2Info(738, 1, 3, [12, 1, 4], 0, false, true, false, false, false))
+        "torow":
+            return Some(F2Info(739, 1, 3, [12, 1, 4], 0, false, true, false, false, false))
+        "wraprows":
+            return Some(F2Info(740, 2, 3, [12, 1, 5], 0, false, true, false, false, false))
+        "wrapcols":
+            return Some(F2Info(741, 2, 3, [12, 1, 5], 0, false, true, false, false, false))
+        "expand":
+            return Some(F2Info(742, 2, 4, [12, 1, 1, 5], 0, false, true, false, false, false))
+        "transpose":
+            return Some(F2Info(743, 1, 1, [12], 0, false, true, false, false, false))
+        "rows":
+            return Some(F2Info(744, 1, 1, [12], 0, false, false, false, false, true))
+        "columns":
+            return Some(F2Info(745, 1, 1, [12], 0, false, false, false, false, true))
+        "row":
+            return Some(F2Info(746, 0, 1, [11], 0, false, true, false, false, true))
+        "column":
+            return Some(F2Info(747, 0, 1, [11], 0, false, true, false, false, true))
+        "address":
+            return Some(F2Info(748, 2, 5, [1, 1, 1, 4, 3], 0, false, false, false, false, false))
+        "offset":
+            return Some(F2Info(749, 3, 5, [11, 1, 1, 1, 1], 0, false, true, false, false, true))
+        "indirect":
+            return Some(F2Info(750, 1, 2, [3, 4], 0, false, true, false, false, true))
+        "formulatext":
+            return Some(F2Info(751, 1, 1, [11], 0, false, false, false, false, true))
+        "hyperlink":
+            return Some(F2Info(752, 1, 2, [3, 5], 0, false, false, false, false, false))
+        "arrayformula":
+            return Some(F2Info(753, 1, 1, [11], 0, false, true, false, false, false))
+        "sheet":
+            return Some(F2Info(754, 0, 1, [11], 0, false, false, false, false, true))
+        "sheets":
+            return Some(F2Info(755, 0, 0, [], 0, false, false, false, false, true))
+        "isblank":
+            return Some(F2Info(791, 1, 1, [5], 0, true, false, false, false, false))
+        "iserror":
+            return Some(F2Info(792, 1, 1, [5], 0, true, false, false, false, false))
+        "iserr":
+            return Some(F2Info(50, 1, 1, [5], 0, true, false, false, false, false))
+        "isna":
+            return Some(F2Info(51, 1, 1, [5], 0, true, false, false, false, false))
+        "isnumber":
+            return Some(F2Info(793, 1, 1, [5], 0, true, false, false, false, false))
+        "istext":
+            return Some(F2Info(55, 1, 1, [5], 0, true, false, false, false, false))
+        "isnontext":
+            return Some(F2Info(53, 1, 1, [5], 0, true, false, false, false, false))
+        "islogical":
+            return Some(F2Info(52, 1, 1, [5], 0, true, false, false, false, false))
+        "iseven":
+            return Some(F2Info(794, 1, 1, [1], 0, false, false, false, false, false))
+        "isodd":
+            return Some(F2Info(795, 1, 1, [1], 0, false, false, false, false, false))
+        "isformula":
+            return Some(F2Info(756, 1, 1, [11], 0, false, false, false, false, true))
+        "isref":
+            return Some(F2Info(757, 1, 1, [11], 0, false, false, false, false, true))
+        "na":
+            return Some(F2Info(57, 0, 0, [], 0, false, false, false, false, false))
+        "n":
+            return Some(F2Info(796, 1, 1, [5], 0, false, false, false, false, false))
+        "type":
+            return Some(F2Info(797, 1, 1, [11], 0, true, false, false, false, false))
+        "error_type":
+            return Some(F2Info(798, 1, 1, [5], 0, true, false, false, false, false))
+        "pmt":
+            return Some(F2Info(172, 3, 5, [1, 1, 2, 2, 1], 0, false, false, true, false, false))
+        "ipmt":
+            return Some(F2Info(800, 4, 6, [1, 1, 1, 2, 2, 1], 0, false, false, true, false, false))
+        "ppmt":
+            return Some(F2Info(801, 4, 6, [1, 1, 1, 2, 2, 1], 0, false, false, true, false, false))
+        "cumipmt":
+            return Some(F2Info(802, 6, 6, [1, 1, 2, 1, 1, 1], 0, false, false, false, false, false))
+        "cumprinc":
+            return Some(F2Info(803, 6, 6, [1, 1, 2, 1, 1, 1], 0, false, false, false, false, false))
+        "fv":
+            return Some(F2Info(170, 3, 5, [1, 1, 2, 2, 1], 0, false, false, true, false, false))
+        "pv":
+            return Some(F2Info(171, 3, 5, [1, 1, 2, 2, 1], 0, false, false, true, false, false))
+        "nper":
+            return Some(F2Info(173, 3, 5, [1, 2, 2, 2, 1], 0, false, false, true, false, false))
+        "rate":
+            return Some(F2Info(174, 3, 6, [1, 2, 2, 2, 1, 1], 0, false, false, true, false, false))
+        "npv":
+            return Some(F2Info(804, 2, -1, [1, 10], 1, false, false, false, false, false))
+        "xnpv":
+            return Some(F2Info(805, 3, 3, [1, 12, 12], 0, false, false, false, false, false))
+        "irr":
+            return Some(F2Info(806, 1, 2, [10, 1], 0, false, false, false, false, false))
+        "xirr":
+            return Some(F2Info(807, 2, 3, [12, 12, 1], 0, false, false, false, false, false))
+        "mirr":
+            return Some(F2Info(808, 3, 3, [10, 1, 1], 0, false, false, false, false, false))
+        "sln":
+            return Some(F2Info(178, 3, 3, [2, 2, 1], 0, false, false, true, false, false))
+        "syd":
+            return Some(F2Info(179, 4, 4, [2, 2, 1, 1], 0, false, false, true, false, false))
+        "ddb":
+            return Some(F2Info(177, 4, 5, [2, 2, 1, 1, 1], 0, false, false, true, false, false))
+        "db":
+            return Some(F2Info(809, 4, 5, [2, 2, 1, 1, 1], 0, false, false, true, false, false))
+        "vdb":
+            return Some(F2Info(810, 5, 7, [2, 2, 1, 1, 1, 1, 4], 0, false, false, true, false, false))
+        "effect":
+            return Some(F2Info(811, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "nominal":
+            return Some(F2Info(812, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "rri":
+            return Some(F2Info(813, 3, 3, [1, 2, 2], 0, false, false, true, false, false))
+        "pduration":
+            return Some(F2Info(814, 3, 3, [1, 2, 2], 0, false, false, true, false, false))
+        "fvschedule":
+            return Some(F2Info(815, 2, 2, [2, 11], 0, false, false, false, false, false))
+        "ispmt":
+            return Some(F2Info(816, 4, 4, [1, 1, 1, 2], 0, false, false, false, false, false))
+        "dollarde":
+            return Some(F2Info(817, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "dollarfr":
+            return Some(F2Info(818, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "convert":
+            return Some(F2Info(850, 3, 3, [1, 3, 3], 0, false, false, false, false, false))
+        "dec2bin":
+            return Some(F2Info(851, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "dec2oct":
+            return Some(F2Info(852, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "dec2hex":
+            return Some(F2Info(853, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "bin2dec":
+            return Some(F2Info(854, 1, 1, [3], 0, false, false, false, false, false))
+        "bin2oct":
+            return Some(F2Info(855, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "bin2hex":
+            return Some(F2Info(856, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "oct2bin":
+            return Some(F2Info(857, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "oct2dec":
+            return Some(F2Info(858, 1, 1, [3], 0, false, false, false, false, false))
+        "oct2hex":
+            return Some(F2Info(859, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "hex2bin":
+            return Some(F2Info(860, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "hex2oct":
+            return Some(F2Info(861, 1, 2, [3, 1], 0, false, false, false, false, false))
+        "hex2dec":
+            return Some(F2Info(862, 1, 1, [3], 0, false, false, false, false, false))
+        "bitand":
+            return Some(F2Info(335, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "bitor":
+            return Some(F2Info(336, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "bitxor":
+            return Some(F2Info(337, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "bitlshift":
+            return Some(F2Info(338, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "bitrshift":
+            return Some(F2Info(339, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "delta":
+            return Some(F2Info(344, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "gestep":
+            return Some(F2Info(345, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "erf":
+            return Some(F2Info(542, 1, 2, [1, 1], 0, false, false, false, false, false))
+        "erf_precise":
+            return Some(F2Info(542, 1, 1, [1], 0, false, false, false, false, false))
+        "erfc":
+            return Some(F2Info(543, 1, 1, [1], 0, false, false, false, false, false))
+        "erfc_precise":
+            return Some(F2Info(543, 1, 1, [1], 0, false, false, false, false, false))
+        "dsum":
+            return Some(F2Info(900, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dcount":
+            return Some(F2Info(901, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dcounta":
+            return Some(F2Info(902, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "daverage":
+            return Some(F2Info(903, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dmax":
+            return Some(F2Info(904, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dmin":
+            return Some(F2Info(905, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dget":
+            return Some(F2Info(906, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dproduct":
+            return Some(F2Info(907, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dstdev":
+            return Some(F2Info(908, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dstdevp":
+            return Some(F2Info(909, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dvar":
+            return Some(F2Info(910, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "dvarp":
+            return Some(F2Info(911, 3, 3, [12, 5, 12], 0, false, false, false, false, false))
+        "array_":
+            return Some(F2Info(950, 2, -1, [1, 11], 1, false, true, false, false, false))
+        "hat_":
+            return Some(F2Info(951, 2, 2, [1, 1], 0, false, false, false, false, false))
+        "percent_":
+            return Some(F2Info(952, 1, 1, [2], 0, false, false, false, false, false))
+        "error_":
+            return Some(F2Info(953, 1, 1, [3], 0, false, false, false, false, false))
+        "spill_":
+            return Some(F2Info(954, 1, 1, [11], 0, false, true, false, false, true))
+        "single_":
+            return Some(F2Info(955, 1, 1, [11], 0, false, false, false, false, false))
+        _:
+            return None

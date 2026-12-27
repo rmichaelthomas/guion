@@ -1,0 +1,305 @@
+import "std:decimal"
+import "std:types"
+import "std:formula_types"
+import "std:formula_fn_util"
+import "std:formula_fn_finance"
+import "std:formula2_base"
+
+# std:formula2_money: the money functions of std:formula version 2 that version 1 lacks (ids 800 to
+# 849). An amount given in money gives a result in that money; the rates and times are numbers.
+
+fn o2_out(d: Decimal, args: List[FValue]) -> FValue:
+    if q_failed(d):
+        return q_out(d)
+    for v in args:
+        if v.kind == "money":
+            return fu_money(Ok(d), v.text)
+    return q_out(d)
+
+# What a payment each period and an amount at the start come to after n periods, as a debt.
+fn o2_future(rate: Decimal, n: Decimal, payment: Decimal, start: Decimal, early: Bool) -> Decimal:
+    if rate.coefficient == 0:
+        return q_neg(q_add(start, q_mul(payment, n)))
+    let grown = q_pow(q_add(q_int(1), rate), n)
+    var each = q_div(q_sub(grown, q_int(1)), rate)
+    if early:
+        set each = q_mul(each, q_add(q_int(1), rate))
+    return q_neg(q_add(q_mul(start, grown), q_mul(payment, each)))
+
+fn o2_payment(rate: Decimal, n: Decimal, start: Decimal, end: Decimal, early: Bool) -> Decimal:
+    if rate.coefficient == 0:
+        return q_neg(q_div(q_add(start, end), n))
+    let grown = q_pow(q_add(q_int(1), rate), n)
+    var each = q_div(q_sub(grown, q_int(1)), rate)
+    if early:
+        set each = q_mul(each, q_add(q_int(1), rate))
+    return q_neg(q_div(q_add(q_mul(start, grown), end), each))
+
+# The interest in payment number `at`.
+fn o2_interest(rate: Decimal, at: Decimal, payment: Decimal, start: Decimal, early: Bool) -> Decimal:
+    if early and q_cmp(at, q_int(1)) == 0:
+        return q_int(0)
+    var owed = o2_future(rate, q_sub(at, q_int(1)), payment, start, early)
+    var out = q_mul(owed, rate)
+    if early:
+        set out = q_div(out, q_add(q_int(1), rate))
+    return out
+
+# The rate at which amounts at times (in years or periods) come to nothing: Newton's method.
+fn o2_root(amounts: List[Decimal], times: List[Decimal], guess: Decimal) -> Decimal:
+    var up = false
+    var down = false
+    for a in amounts:
+        if a.coefficient > 0:
+            set up = true
+        if a.coefficient < 0:
+            set down = true
+    if not up or not down:
+        return q_bad()
+    let floor = Decimal(-999999999, -9)
+    var starts: List[Decimal] = [guess, Decimal(1, -1), Decimal(-5, -1), Decimal(1, 0), Decimal(-9, -1), Decimal(5, 0)]
+    for start in starts:
+        var r = start
+        var i = 0
+        while i < 100:
+            let base = q_add(q_int(1), r)
+            var f = q_int(0)
+            var slope = q_int(0)
+            var k = 0
+            while k < len(amounts):
+                let p = q_div(amounts[k], q_pow(base, times[k]))
+                set f = q_add(f, p)
+                set slope = q_sub(slope, q_div(q_mul(times[k], p), base))
+                set k = k + 1
+            let step = q_div(f, slope)
+            if q_failed(step):
+                break
+            var next = q_sub(r, step)
+            if q_cmp(next, floor) <= 0:
+                set next = q_div(q_add(r, floor), q_int(2))
+            let moved = q_abs(q_sub(next, r))
+            set r = next
+            if q_cmp(moved, Decimal(1, -24)) <= 0:
+                return q_round(r, 20, "half_even")
+            set i = i + 1
+    return q_bad()
+
+fn o2_flows(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    # NPV, XNPV, IRR, XIRR and MIRR
+    var at = 0
+    if id == 804 or id == 805:
+        set at = 1
+    var stop = at + 1
+    if id == 804:
+        set stop = len(args)
+    let seq = s2_seq(args, blocks, at, stop, false)
+    if seq.err.kind == "error":
+        return seq.err
+    let n = len(seq.items)
+    var times: List[Decimal] = []
+    if id == 805 or id == 807:
+        let days = s2_seq(args, blocks, at + 1, at + 2, false)
+        if days.err.kind == "error":
+            return days.err
+        if len(days.items) != n or n == 0:
+            return f2_num_error()
+        for d in days.items:
+            if q_cmp(d, days.items[0]) < 0:
+                return f2_num_error()
+            set times = list_push(times, q_div(q_sub(q_int(q_floor(d)), q_int(q_floor(days.items[0]))), q_int(365)))
+    else:
+        var i = 0
+        while i < n:
+            var t = i
+            if id == 804:
+                set t = i + 1
+            set times = list_push(times, q_int(t))
+            set i = i + 1
+    if id == 806 or id == 807:
+        return q_out(o2_root(seq.items, times, a2_num(args, id - 805, Decimal(1, -1))))
+    if id == 808:
+        var low = q_int(0)
+        var high = q_int(0)
+        let borrow = q_add(q_int(1), args[1].number)
+        let invest = q_add(q_int(1), args[2].number)
+        var i = 0
+        while i < n:
+            let x = seq.items[i]
+            if x.coefficient < 0:
+                set low = q_add(low, q_div(x, q_pow(borrow, q_int(i))))
+            else if x.coefficient > 0:
+                set high = q_add(high, q_mul(x, q_pow(invest, q_int(n - 1 - i))))
+            set i = i + 1
+        if low.coefficient == 0 or high.coefficient == 0:
+            return fv_error("R_DIV_ZERO")
+        return q_out(q_sub(q_pow(q_neg(q_div(high, low)), q_div(q_int(1), q_int(n - 1))), q_int(1)))
+    let base = q_add(q_int(1), args[0].number)
+    if base.coefficient <= 0:
+        if base.coefficient == 0:
+            return fv_error("R_DIV_ZERO")
+        if id == 805:
+            return f2_num_error()
+    var acc = q_int(0)
+    var i = 0
+    while i < n:
+        set acc = q_add(acc, q_div(seq.items[i], q_pow(base, times[i])))
+        set i = i + 1
+    return s2_out(acc, seq)
+
+# DB: a fixed rate rounded to three places; the first year has some of its months.
+fn o2_db(args: List[FValue]) -> Decimal:
+    let cost = a2_num(args, 0, q_int(0))
+    let salvage = a2_num(args, 1, q_int(0))
+    let life = q_floor(a2_num(args, 2, q_int(0)))
+    let period = q_floor(a2_num(args, 3, q_int(0)))
+    let months = a2_int(args, 4, 12)
+    if cost.coefficient < 0 or salvage.coefficient < 0 or life < 1 or period < 1 or months < 1 or months > 12 or period > life + 1 or (period == life + 1 and months == 12) or life > 10000:
+        return q_bad()
+    if cost.coefficient == 0:
+        return q_int(0)
+    var rate = q_int(1)
+    if salvage.coefficient > 0:
+        set rate = q_round(q_sub(q_int(1), q_pow(q_div(salvage, cost), q_div(q_int(1), q_int(life)))), 3, "half_up")
+    var lost = q_int(0)
+    var now = q_int(0)
+    var i = 1
+    while i <= period:
+        if i == 1:
+            set now = q_div(q_mul(q_mul(cost, rate), q_int(months)), q_int(12))
+        else if i == life + 1:
+            set now = q_div(q_mul(q_mul(q_sub(cost, lost), rate), q_int(12 - months)), q_int(12))
+        else:
+            set now = q_mul(q_sub(cost, lost), rate)
+        set lost = q_add(lost, now)
+        set i = i + 1
+    return now
+
+# VDB: what is lost from one time to another; when even shares would lose more, they take over.
+fn o2_vdb(args: List[FValue]) -> Decimal:
+    let cost = a2_num(args, 0, q_int(0))
+    let salvage = a2_num(args, 1, q_int(0))
+    let life = a2_num(args, 2, q_int(0))
+    let from = a2_num(args, 3, q_int(0))
+    let to = a2_num(args, 4, q_int(0))
+    let factor = a2_num(args, 5, q_int(2))
+    let steady = a2_flag(args, 6, false)
+    if cost.coefficient < 0 or salvage.coefficient < 0 or life.coefficient <= 0 or from.coefficient < 0 or q_cmp(from, to) > 0 or q_cmp(to, life) > 0 or factor.coefficient < 0 or q_cmp(life, q_int(10000)) > 0:
+        return q_bad()
+    var left = cost
+    var out = q_int(0)
+    var even = false
+    var share = q_int(0)
+    var i = 0
+    while q_cmp(q_int(i), to) < 0:
+        var now = q_div(q_mul(left, factor), life)
+        if q_cmp(now, left) > 0:
+            set now = left
+        if not steady:
+            if not even:
+                let straight = q_div(q_sub(left, salvage), q_sub(life, q_int(i)))
+                if q_cmp(straight, now) > 0:
+                    set even = true
+                    set share = straight
+            if even:
+                set now = share
+        if q_cmp(q_sub(left, now), salvage) < 0:
+            set now = q_sub(left, salvage)
+        if now.coefficient < 0:
+            set now = q_int(0)
+        set left = q_sub(left, now)
+        # The part of this period that lies between the two times.
+        var a = q_int(i)
+        var b = q_int(i + 1)
+        if q_cmp(a, from) < 0:
+            set a = from
+        if q_cmp(b, to) > 0:
+            set b = to
+        if q_cmp(b, a) > 0:
+            set out = q_add(out, q_mul(now, q_sub(b, a)))
+        set i = i + 1
+    return out
+
+fn o2_fraction(id: Int, args: List[FValue]) -> FValue:
+    let x = a2_num(args, 0, q_int(0))
+    let low = fu_to_int(q_round(a2_num(args, 1, q_int(0)), 0, "down"))
+    if low < 0:
+        return f2_num_error()
+    if low == 0:
+        return fv_error("R_DIV_ZERO")
+    let whole = q_round(x, 0, "down")
+    let rest = q_sub(x, whole)
+    var places = len(int_to_text(low))
+    if low == 10 or low == 100 or low == 1000:
+        set places = places - 1
+    let scale = Decimal(1, places)
+    if id == 817:
+        return q_out(q_add(whole, q_div(q_mul(rest, scale), q_int(low))))
+    return q_out(q_add(whole, q_div(q_mul(rest, q_int(low)), scale)))
+
+pub fn o2_call(id: Int, args: List[FValue], blocks: List[List[List[FValue]]]) -> FValue:
+    if id >= 804 and id <= 808:
+        return o2_flows(id, args, blocks)
+    let zero = q_int(0)
+    let one = q_int(1)
+    let x = a2_num(args, 0, zero)
+    let y = a2_num(args, 1, zero)
+    let z = a2_num(args, 2, zero)
+    if id == 800 or id == 801:
+        let start = a2_num(args, 3, zero)
+        let early = a2_num(args, 5, zero).coefficient != 0
+        if q_cmp(y, one) < 0 or q_cmp(y, z) > 0:
+            return f2_num_error()
+        let pay = o2_payment(x, z, start, a2_num(args, 4, zero), early)
+        let part = o2_interest(x, y, pay, start, early)
+        if id == 800:
+            return o2_out(part, args)
+        return o2_out(q_sub(pay, part), args)
+    if id == 802 or id == 803:
+        let first = a2_int(args, 3, 1)
+        let last = a2_int(args, 4, 1)
+        let kind = a2_num(args, 5, zero)
+        if x.coefficient <= 0 or y.coefficient <= 0 or z.coefficient <= 0 or first < 1 or last < first or q_cmp(q_int(last), y) > 0 or last > 100000 or (kind.coefficient != 0 and q_cmp(kind, one) != 0):
+            return f2_num_error()
+        let early = kind.coefficient != 0
+        let pay = o2_payment(x, y, z, zero, early)
+        var acc = zero
+        var i = first
+        while i <= last:
+            let part = o2_interest(x, q_int(i), pay, z, early)
+            if id == 802:
+                set acc = q_add(acc, part)
+            else:
+                set acc = q_add(acc, q_sub(pay, part))
+            set i = i + 1
+        return o2_out(acc, args)
+    if id == 809:
+        return o2_out(o2_db(args), args)
+    if id == 810:
+        return o2_out(o2_vdb(args), args)
+    if id == 811 or id == 812:
+        let n = q_floor(y)
+        if x.coefficient <= 0 or n < 1:
+            return f2_num_error()
+        if id == 811:
+            return q_out(q_sub(q_pow(q_add(one, q_div(x, q_int(n))), q_int(n)), one))
+        return q_out(q_mul(q_sub(q_pow(q_add(one, x), q_div(one, q_int(n))), one), q_int(n)))
+    if id == 813:
+        if x.coefficient <= 0 or y.coefficient == 0:
+            return f2_num_error()
+        return q_out(q_sub(q_pow(q_div(z, y), q_div(one, x)), one))
+    if id == 814:
+        if x.coefficient <= 0 or y.coefficient <= 0 or z.coefficient <= 0:
+            return f2_num_error()
+        return q_out(q_div(q_sub(q_ln(z), q_ln(y)), q_ln(q_add(one, x))))
+    if id == 815:
+        var out = x
+        for v in a2_cells(args, blocks, 1):
+            let r = f2_number(v)
+            if r.kind == "error":
+                return r
+            set out = q_mul(out, q_add(one, r.number))
+        return o2_out(out, args)
+    if id == 816:
+        let start = a2_num(args, 3, zero)
+        return o2_out(q_mul(q_mul(start, x), q_sub(q_div(y, z), one)), args)
+    return o2_fraction(id, args)

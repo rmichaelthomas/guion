@@ -13,8 +13,8 @@ use super::markup::Markup;
 use super::table::{by_number, numbered, rows_to_write, Table};
 use super::xlsx_write::{active_sheet, properties, with_date_format, xml};
 use super::{
-    column_name, place, Border, Cell, CellValue, Error, Range, Sheet, Style, StyleSet, Workbook,
-    MAX_COLUMNS, MAX_ROWS,
+    array_at, array_starts, column_name, place, Border, Cell, CellValue, Error, Range, Sheet,
+    Style, StyleSet, Workbook, MAX_COLUMNS, MAX_ROWS,
 };
 use std::fmt::Write as _;
 
@@ -444,6 +444,7 @@ impl Writing<'_> {
         cell: Option<&Cell>,
         span: Option<&Range>,
         covered: bool,
+        array: Option<Range>,
     ) -> Result<(), Error> {
         let element = if covered {
             "table:covered-table-cell"
@@ -471,6 +472,16 @@ impl Writing<'_> {
         }
         if !cell.formula.is_empty() {
             out.attr("table:formula", &xml(&to_open_formula(&cell.formula))?);
+            if let Some(range) = array {
+                out.attr(
+                    "table:number-matrix-columns-spanned",
+                    range.last_column - range.first_column + 1,
+                )
+                .attr(
+                    "table:number-matrix-rows-spanned",
+                    range.last_row - range.first_row + 1,
+                );
+            }
         }
         let mut shown = None;
         match &cell.value {
@@ -533,6 +544,7 @@ impl Writing<'_> {
         row: u32,
         cells: &[&Cell],
         merged: &[&Range],
+        arrays: &[(u64, Range)],
     ) -> Result<(), Error> {
         // Columns that must be written out one by one: cells, and everything a range covers. A
         // column is held with the order it was named in, so that a later word on it wins.
@@ -567,7 +579,8 @@ impl Writing<'_> {
                     .attr("table:number-columns-repeated", column - next)
                     .s("/>");
             }
-            self.cell(out, cell, span, covered)?;
+            let array = cell.and_then(|c| array_at(arrays, c));
+            self.cell(out, cell, span, covered, array)?;
             next = column + 1;
         }
         if next == 0 {
@@ -626,6 +639,7 @@ impl Writing<'_> {
             }
             others.extend(range.first_row..=range.last_row);
         }
+        let arrays = array_starts(sheet);
         let mut next = 0;
         let mut open: Vec<&Range> = Vec::new();
         let mut taken = 0;
@@ -645,7 +659,7 @@ impl Writing<'_> {
                 taken += 1;
             }
             open.retain(|r| r.last_row >= row);
-            self.row(out, row, &cells[start..end], &open)?;
+            self.row(out, row, &cells[start..end], &open, &arrays)?;
             out.push_str("</table:table-row>");
             next = row + 1;
         }

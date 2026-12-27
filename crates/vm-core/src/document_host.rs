@@ -11,6 +11,7 @@ mod workbook;
 
 use crate::{Budget, VmLimits};
 use guion_model::{BigInt, DocumentFunction, Float64, RuntimeError, Shared, Span, TextMap, Value};
+use guion_workbook::value;
 
 struct Operands<'a> {
     values: &'a [Value],
@@ -143,8 +144,16 @@ pub fn run_document(
         DocumentFunction::ImageMetadata => image::metadata(&operands, vm, budget),
         DocumentFunction::ImageEncode => image::encode(&operands, vm, budget),
         DocumentFunction::ImageTransform => image::transform(&operands, vm, budget),
-        DocumentFunction::WorkbookRead => workbook::read(&operands, vm, budget),
-        DocumentFunction::WorkbookWrite => workbook::write(&operands, vm, budget),
+        DocumentFunction::WorkbookRead => workbook::read(&operands, vm, budget, value::record_of),
+        DocumentFunction::WorkbookWrite => {
+            workbook::write(&operands, vm, budget, value::workbook_of)
+        }
+        DocumentFunction::WorkbookFileRead => {
+            workbook::read(&operands, vm, budget, value::file_record_of)
+        }
+        DocumentFunction::WorkbookFileWrite => {
+            workbook::write(&operands, vm, budget, value::workbook_of_file)
+        }
         DocumentFunction::OfficeTextRead => office::text_read(&operands, vm, budget),
         DocumentFunction::OfficeTextWrite => office::text_write(&operands, vm, budget),
         DocumentFunction::OfficeTextLosses => office::text_losses(&operands, budget),

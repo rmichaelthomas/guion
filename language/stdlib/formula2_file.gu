@@ -1,0 +1,224 @@
+import "std:formula_types"
+import "std:formula_syntax"
+import "std:formula2_registry"
+import "std:formula2_syntax"
+import "std:formula2_sheet"
+import "std:formula2_names"
+import "std:formula_sheet"
+
+# std:formula2_file: version 2 formulas as spreadsheet files hold them. A file knows two readings of a
+# formula. In a plain cell it comes to one value: a range where one value is wanted is its cell in the
+# formula's own row or column, single_(..) here and @ as people write it. In an array the formula works on
+# every cell and fills a range. The newer functions have longer names in files, other ones in each format.
+
+# A formula of a file: its text without the "=", and whether its cell is an array.
+pub record FileFormula:
+    text: Text
+    array: Bool
+
+# ---- One cell ------------------------------------------------------------------------------------------------
+
+# A part of a source: what it may come to besides one value (0 nothing, 1 the cells of a range, 2 the
+# answer of a function, 3 a block written out), and the token after it.
+record F2Part1:
+    text: Text
+    kind: Int
+    next: Int
+
+fn l3_one(p: F2Part1) -> Text:
+    if p.kind == 1 or p.kind == 2:
+        return "single_(" + p.text + ")"
+    return p.text
+
+# Functions that work on every cell of their arguments in a plain cell too.
+fn l3_deep(id: Int) -> Bool:
+    return id == 401 or id == 404 or (id >= 408 and id <= 411) or (id >= 470 and id <= 477) or (id >= 702 and id <= 713) or id == 720 or id == 723 or id == 726 or (id >= 728 and id <= 743)
+
+# The tokens of a source; and( .. ), or( .. ) and not( .. ) are calls like any other here.
+fn l3_lex(source: Text) -> Result[FLex, FormulaError]:
+    let bytes = bytes_from_text(source)
+    var lx = fs_lex_in(bytes, len(source) == len(bytes), 2)?
+    var i = 0
+    while i + 1 < len(lx.kinds):
+        if lx.kinds[i] >= 32 and lx.kinds[i] <= 34 and lx.kinds[i + 1] == 10:
+            set lx.kinds = list_set(lx.kinds, i, 3)
+        set i = i + 1
+    return Ok(lx)
+
+fn l3_level(op: Int) -> Int:
+    if op >= 26 and op <= 31:
+        return 1
+    if op == 35:
+        return 2
+    if op == 20 or op == 21:
+        return 3
+    if op == 22 or op == 23:
+        return 4
+    return 0
+
+fn l3_expr(bytes: Bytes, lx: FLex, many: List[Text], i: Int, level: Int, deep: Bool) -> F2Part1:
+    var left = l3_prefix(bytes, lx, many, i, deep)
+    while true:
+        let own = l3_level(lx.kinds[left.next])
+        if own == 0 or own < level:
+            return left
+        let right = l3_expr(bytes, lx, many, left.next + 1, own + 1, deep)
+        var kind = 0
+        if left.kind == 3 or right.kind == 3:
+            set kind = 3
+        let sign = fs_slice(bytes, lx.ends[left.next - 1], lx.starts[left.next + 1])
+        if deep:
+            set left = F2Part1(left.text + sign + right.text, kind, right.next)
+        else:
+            set left = F2Part1(l3_one(left) + sign + l3_one(right), kind, right.next)
+    return left
+
+fn l3_prefix(bytes: Bytes, lx: FLex, many: List[Text], i: Int, deep: Bool) -> F2Part1:
+    if lx.kinds[i] != 21:
+        return l3_atom(bytes, lx, many, i, deep)
+    let inner = l3_prefix(bytes, lx, many, i + 1, deep)
+    var kind = 0
+    if inner.kind == 3:
+        set kind = 3
+    if deep:
+        return F2Part1("-" + inner.text, kind, inner.next)
+    return F2Part1("-" + l3_one(inner), kind, inner.next)
+
+fn l3_atom(bytes: Bytes, lx: FLex, many: List[Text], i: Int, deep: Bool) -> F2Part1:
+    let kind = lx.kinds[i]
+    let text = lx.texts[i]
+    if kind == 10:
+        let inner = l3_expr(bytes, lx, many, i + 1, 1, deep)
+        return F2Part1("(" + inner.text + ")", inner.kind, inner.next + 1)
+    if kind != 3 or lx.kinds[i + 1] != 10:
+        return F2Part1(fs_slice(bytes, lx.starts[i], lx.ends[i]), 0, i + 1)
+    if text == "ref":
+        var stands = 0
+        for key in many:
+            if key == lx.texts[i + 2]:
+                set stands = 1
+        return F2Part1(fs_slice(bytes, lx.starts[i], lx.ends[i + 3]), stands, i + 4)
+    if text == "range":
+        return F2Part1(fs_slice(bytes, lx.starts[i], lx.ends[i + 11]), 1, i + 12)
+    var info = F2Info(0, 0, 0, [], 0, false, false, false, false, false)
+    match f2_lookup(text):
+        Some(found):
+            set info = found
+        None:
+            pass
+    let chooses = info.id == 2 or info.id == 727 or info.id == 782 or info.id == 783 or info.id == 780 or info.id == 781 or info.id == 790
+    var out = text + "("
+    var gives = 0
+    var at = i + 2
+    var k = 0
+    while lx.kinds[at] != 11:
+        if lx.kinds[at] == 12:
+            set out = out + ", "
+            set at = at + 1
+            set k = k + 1
+            continue
+        let code = f2_param(info, k)
+        let inner = deep or l3_deep(info.id) and code >= 10
+        let part = l3_expr(bytes, lx, many, at, 1, inner)
+        # IF, CHOOSE and their like hand a range on as it is.
+        let hands_on = chooses and (k > 0 or info.id == 780 or info.id == 781) and not ((info.id == 782 or info.id == 783) and k % 2 == 0)
+        if inner or code >= 10 or info.id == 955 or hands_on:
+            set out = out + part.text
+        else:
+            set out = out + l3_one(part)
+        if part.kind == 3 and code < 10 or hands_on and part.kind > gives:
+            set gives = part.kind
+        set at = part.next
+    if info.id == 950:
+        set gives = 3
+    else if info.several and not chooses and info.id != 726 and info.id != 749 and info.id != 750 and info.id != 954:
+        set gives = 2
+    if info.id == 954:
+        set gives = 1
+    if (info.id == 746 or info.id == 747) and k == 0 and at == i + 2:
+        set gives = 0
+    return F2Part1(out + ")", gives, at + 1)
+
+# A source as a plain cell of a file reads it: a range where one value is wanted becomes its cell in the
+# formula's own row or column. `many`: the keys, such as names, that stand for several cells.
+pub fn formula_one_cell(source: Text, many: List[Text]) -> Result[Text, FormulaError]:
+    let whole = f2_compile(source)?.canonical
+    let bytes = bytes_from_text(whole)
+    let lx = l3_lex(whole)?
+    let read = l3_expr(bytes, lx, many, 0, 1, false)
+    var text = read.text
+    if read.kind != 0:
+        set text = "single_(" + text + ")"
+    return Ok(f2_compile(text)?.canonical)
+
+# The token that closes the bracket at token i.
+fn l3_close(lx: FLex, i: Int) -> Int:
+    var depth = 0
+    var j = i
+    while j < len(lx.kinds):
+        if lx.kinds[j] == 10:
+            set depth = depth + 1
+        if lx.kinds[j] == 11:
+            set depth = depth - 1
+            if depth == 0:
+                return j
+        set j = j + 1
+    return len(lx.kinds) - 1
+
+# The source without its single_( .. ); the brackets go too where one call is all that is in them.
+fn f2_unalone(source: Text) -> Result[Text, FormulaError]:
+    let bytes = bytes_from_text(source)
+    let lx = l3_lex(source)?
+    var gone: Map[Int, Bool] = {}
+    var i = 0
+    while i + 3 < len(lx.kinds):
+        if lx.kinds[i] == 3 and lx.texts[i] == "single_" and lx.kinds[i + 1] == 10:
+            set gone = map_set(gone, i, true)
+            let close = l3_close(lx, i + 1)
+            if lx.kinds[i + 2] == 3 and lx.kinds[i + 3] == 10 and l3_close(lx, i + 3) == close - 1:
+                set gone = map_set(gone, i + 1, true)
+                set gone = map_set(gone, close, true)
+        set i = i + 1
+    var out: List[Text] = []
+    var at = 0
+    set i = 0
+    while i < len(lx.kinds):
+        if map_has(gone, i):
+            set out = list_push(out, fs_slice(bytes, at, lx.starts[i]))
+            set at = lx.ends[i]
+        set i = i + 1
+    return Ok(f2_compile(text_join_native(list_push(out, fs_slice(bytes, at, len(bytes))), ""))?.canonical)
+
+# ---- Both ways -----------------------------------------------------------------------------------------------
+
+# Reads a formula of an .xlsx or .ods file, given without its "=", as formula_from_spreadsheet does. It is
+# read as an array's, which works on every cell; formula_one_cell makes it a plain cell's.
+pub fn formula_from_file(text: Text, format: Text) -> Result[SheetFormula, FormulaError]:
+    let read = f2_from_words("=" + text, ",", format)?
+    return Ok(SheetFormula(read[0][0], read[1]))
+
+# Writes a source as an .xlsx or .ods file holds it; `names` as for formula_to_spreadsheet and
+# `many` as for formula_one_cell. E_FORMULA_FILE: it uses what the format has no word for.
+pub fn formula_to_file(source: Text, names: Map[Text, Text], many: List[Text], format: Text) -> Result[FileFormula, FormulaError]:
+    var own = f2_compile(source)?.canonical
+    var array = false
+    let bare = f2_unalone(own)?
+    if text_find(own, "arrayformula(", 0) >= 0:
+        set array = true
+    else if formula_one_cell(bare, many)? == own:
+        set own = bare
+    else:
+        set array = true
+    let lx = l3_lex(own)?
+    var i = 0
+    while i + 1 < len(lx.kinds):
+        if lx.kinds[i] == 3 and lx.kinds[i + 1] == 10 and lx.texts[i] != "ref" and lx.texts[i] != "range":
+            var name = f2_shown_name(lx.texts[i])
+            if lx.texts[i] == "single_":
+                set name = "SINGLE"
+            if lx.texts[i] == "spill_":
+                set name = "ANCHORARRAY"
+            if m3_to_file(name, format) == "":
+                return Err(FormulaError("E_FORMULA_FILE", f"a file of this kind has no function {name}", 0, len(source)))
+        set i = i + 1
+    return Ok(FileFormula(f2_to_words(own, names, format)?, array))

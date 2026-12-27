@@ -1,5 +1,6 @@
 import "std:decimal"
 import "std:types"
+import "std:formula2_registry"
 
 # std:formula_types: the values, records and error names of std:formula. formula.gu re-exports this
 # module; read formula.gu's header for the contract.
@@ -19,6 +20,34 @@ pub record FormulaError:
 pub record FRange:
     first: Text
     last: Text
+
+# Something version 2 asks about the sheet beside the values in it: `what` is "place" (where the cells
+# from `first` to `last` are, or the formula's own cell when both are ""), "formula" (the formula of a
+# cell as people write it), "formulas" (which cells have a formula), "skip" (which cells a subtotal
+# leaves out), "sheet" (the number of a cell's sheet) or "sheets" (how many there are).
+pub record FAsk:
+    what: Text
+    first: Text
+    last: Text
+
+# What a version 2 formula is worked out from. `asks` answers formula_asks, one block of rows each (a
+# single answer is one row of one cell); `found` holds what earlier answers needed (see FAnswer);
+# `seed` makes the random numbers of a cell its own.
+pub record FGiven:
+    values: Map[Text, FValue]
+    blocks: List[List[List[FValue]]]
+    asks: List[List[List[FValue]]]
+    found: Map[Text, List[List[FValue]]]
+    seed: Int
+    now_ms: Int
+    zone: Text
+
+# The answer: a single value, with no rows; several values, with kind "block" and their rows; or kind
+# "need", when a place was worked out on the way: put the cells `value.text` names in `found`, under
+# that text, and ask again.
+pub record FAnswer:
+    value: FValue
+    rows: List[List[FValue]]
 
 # The compiled form. Callers treat it as opaque: formula_refs, formula_ranges, formula_source and
 # formula_eval are the interface. The instruction i is ops[i], dsts[i], as_[i], bs[i], cs[i]
@@ -41,6 +70,12 @@ pub record Formula:
     ranges: List[FRange]
     result: Int
     ref_base: Int
+    asks: List[FAsk]
+    ask_slots: List[Int]
+    infos: List[F2Info]
+    several: Bool
+    changes: Bool
+    dynamic: Bool
 
 # A Decimal with its trailing zeros stripped (zero is Decimal(0, 0)); no rounding.
 pub fn fv_norm(d: Decimal) -> Decimal:
@@ -71,6 +106,19 @@ pub fn fv_bool(b: Bool) -> FValue:
 pub fn fv_date(days: Int) -> FValue:
     return FValue("date", fv_norm(Decimal(days, 0)), "", false)
 
+# A time of day or a length of time, in days (0.5 is twelve hours). Version 2 only.
+pub fn fv_time(days: Decimal) -> FValue:
+    return FValue("time", fv_norm(days), "", false)
+
+# A day with its time, in days since 1970-01-01. Version 2 only.
+pub fn fv_moment(days: Decimal) -> FValue:
+    return FValue("date", fv_norm(days), "", false)
+
+# Where cells are: a name for their sheet that only the caller reads, and the first and last row and
+# column, counted from 0. The answer to a "place" ask.
+pub fn fv_place(sheet: Text, top: Int, left: Int, bottom: Int, right: Int) -> FValue:
+    return FValue("place", Decimal(0, 0), f"{top}|{left}|{bottom}|{right}|{sheet}", false)
+
 # An amount of money in the currency with the ISO 4217 alphabetic code `code`.
 pub fn fv_money(amount: Decimal, code: Text) -> FValue:
     return FValue("money", fv_norm(amount), code, false)
@@ -86,7 +134,7 @@ pub fn fv_equal(a: FValue, b: FValue) -> Bool:
     let k = a.kind
     if k != b.kind:
         return false
-    if k == "number" or k == "date":
+    if k == "number" or k == "date" or k == "time":
         let an = a.number
         let bn = b.number
         if an.exponent == bn.exponent:
@@ -119,6 +167,12 @@ pub fn formula_error_name(code: Text) -> Text:
             return "#NAME?"
         "R_FORMULA_NA":
             return "#N/A"
+        "R_FORMULA_SPILL":
+            return "#SPILL!"
+        "R_FORMULA_CALC":
+            return "#CALC!"
+        "R_FORMULA_NULL":
+            return "#NULL!"
         "R_FORMULA_NUM":
             return "#NUM!"
         "R_DECIMAL_OVERFLOW":
@@ -127,4 +181,4 @@ pub fn formula_error_name(code: Text) -> Text:
             return "#NAME?"
 
 pub fn formula_versions() -> List[Int]:
-    return [1]
+    return [1, 2]
