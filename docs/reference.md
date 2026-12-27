@@ -2,7 +2,7 @@
 
 For supported artifact, package, Python and host versions plus upgrade guidance, see [`compatibility-and-migrations.md`](compatibility-and-migrations.md).
 
-The current format is 118. The runtime also reads supported earlier artifact formats; see the compatibility guide for the exact range.
+The current format is 119. The runtime also reads supported earlier artifact formats; see the compatibility guide for the exact range.
 
 ## Minimal program
 
@@ -246,6 +246,33 @@ fn main() -> Int:
             print(document_to_text(found))
     return 0
 ```
+
+`office_text_read(data, format)` and `office_text_write(document, format)` read and write the two text formats in detail (artifact format 119): `.docx` (ECMA-376 Transitional) and `.odt` (OpenDocument 1.4). Where `document_read` gives the text of any office file, these give an `OfficeText` that can be changed and written again:
+
+- `properties` (title, creator, language and the rest), `defaults`, `styles` with the built-in one each is (`role`), and `lists` with their numbering by level;
+- `blocks`: paragraphs, headings, list items, tables with joined cells, page and section breaks, contents lists, equations (MathML), figures with captions; each of `runs` with formatting, links, bookmarks, fields, references, notes and pictures;
+- `sections` with page size, margins, columns, page numbers and headers and footers for the first, the even and the other pages;
+- `notes`, `comments` with their answers and whether they are resolved, and tracked `changes`, which runs, paragraphs and rows name by id;
+- `kept`: pieces the module has no word for (charts, text boxes, embedded objects), as they stood in the file. They go back only into the format they came from; into the other one only their words go. Macros are never kept.
+
+Formatting is a `Map[Text, Text]` that says only what is set: `{"bold": "true", "size": "11"}`. The comments of [`language/stdlib/document.gu`](../language/stdlib/document.gu) list every kind and key. `office_text`, `office_block`, `office_run` and `office_section` start each record.
+
+```guion
+import "std:document"
+
+fn main() -> Int:
+    var name = office_run("Ana")
+    set name.format = {"bold": "true"}
+    var heading = office_block("heading", [office_run("The lease")])
+    set heading.level = 1
+    let document = office_text([heading, office_block("paragraph", [office_run("Tenant: "), name])])
+    for loss in office_text_losses(document, "odt"):
+        print("not in .odt: " + loss)
+    unwrap(write_bytes("lease.odt", unwrap(office_text_write(document, "odt"))))
+    return 0
+```
+
+The same document gives the same bytes on every machine, and the file says nothing it was not given: no user, computer, time or program. `office_text_read(office_text_write(d))` is `d`, in the module's one way of saying things (neighbouring runs that look alike are one run, lengths are in twentieths of a point), but for what `office_text_losses(d, format)` lists, one code for each. A document that names a style, note, list, comment or picture it does not have, or a kind there is not, is `E_DOCUMENT_VALUE`; blocks more than 20 deep are `E_DOCUMENT_LIMIT`. Reading refuses what `document_read` refuses, with the same codes, and `office_text_read_limited` takes `DocumentLimits`. Neither needs a grant, and both run in the browser VM.
 
 `std:workbook` reads and writes spreadsheet workbooks as workbooks (artifact format 118), on Guion's own readers and writers (`crates/workbook`); `std:document` reads a spreadsheet as text blocks and the `frames` package reads a sheet as a table. `workbook_read(data)` reads an `.xlsx`, `.xlsm` or `.ods` file into a `Workbook`: sheets (name, visibility, cells, column widths, row heights, frozen rows and columns, merged ranges, autofilter), defined names, the 1900 or 1904 date system and document properties. A cell has a value (`EmptyCell`, `NumberCell`, `TextCell`, `BoolCell`, `DateCell` or `ErrorCell`), the text of its formula and a `CellStyle` (number format, bold, italic, underline, font, colours, alignment, wrapping, borders). A number whose format shows a date or time is a `DateCell` holding ISO 8601 text; in the 1900 system serial 60 is "1900-02-29", as spreadsheets count. `workbook_write` makes an `.xlsx` file and `workbook_write_ods` an `.ods` file; the same workbook gives the same bytes, and a workbook no spreadsheet program would open (a bad sheet name, two cells at one place, overlapping merged ranges) is `E_WORKBOOK_INVALID`.
 

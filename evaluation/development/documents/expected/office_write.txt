@@ -1,0 +1,67 @@
+==== made as docx
+the same bytes again: true
+heading 1 [Heading1] The lease
+contents 0 [] Contents
+  paragraph 1 [] The lease	1
+paragraph 0 [] Plain, bold, small and high, marked and linked. See <reference lease|The lease> on page <reference page:lease|1><footnote footnote-1|><endnote endnote-1|>. Said with a remark added taken away on <field date-fixed|26 December 2026>
+list-item 0 [] Pay the rent
+list-item 0 [] by the first
+list-item 0 [] From five
+list-item 0 [] Keys
+list-item 0 [] Deposit
+list-item 0 [] A point
+equation 0 [] <equation <math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>r</mi><mo>=</mo><mfrac><mn>1</mn><mn>2</mn></mfrac></math>|r=1/2>
+figure 0 [] <image |>
+  paragraph 0 [Caption] Figure <field =SEQ Figure \* ARABIC|1>: squares
+table 0 [] 
+  cell 1 by 1
+    paragraph 0 [] Month
+  cell 2 by 1
+    paragraph 0 [] Rent
+  cell 1 by 2
+    paragraph 0 [] May
+  cell 1 by 1
+    paragraph 0 [] 900
+  cell 1 by 1
+  cell 1 by 1
+    paragraph 0 [] 950
+  cell 1 by 1
+page-break 0 [] 
+paragraph 0 [Aside] An aside, over two columns.
+section-break 0 [] 
+paragraph 0 [Aside] An aside, over two columns.
+blocks: 23
+==== made as odt
+the same bytes again: true
+heading 1 [Heading1] The lease
+contents 0 [] Contents
+  paragraph 1 [] The lease	1
+paragraph 0 [] Plain, bold, small and high, marked and linked. See <reference lease|The lease> on page <reference page:lease|1><footnote footnote-1|><endnote endnote-1|>. Said with a remark added taken away on <field date-fixed|26 December 2026>
+list-item 0 [] Pay the rent
+list-item 0 [] by the first
+list-item 0 [] From five
+list-item 0 [] Keys
+list-item 0 [] Deposit
+list-item 0 [] A point
+equation 0 [] <equation <math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>r</mi><mo>=</mo><mfrac><mn>1</mn><mn>2</mn></mfrac></math>|r=1/2>
+figure 0 [] <image |>
+  paragraph 0 [Caption] Figure <field =SEQ Figure \* ARABIC|1>: squares
+table 0 [] 
+  cell 1 by 1
+    paragraph 0 [] Month
+  cell 2 by 1
+    paragraph 0 [] Rent
+  cell 1 by 2
+    paragraph 0 [] May
+  cell 1 by 1
+    paragraph 0 [] 900
+  cell 1 by 1
+  cell 1 by 1
+    paragraph 0 [] 950
+  cell 1 by 1
+page-break 0 [] 
+paragraph 0 [Aside] An aside, over two columns.
+section-break 0 [] 
+paragraph 0 [Aside] An aside, over two columns.
+blocks: 23
+E_DOCUMENT_VALUE the document has a block of the kind "riddle", which is not one of paragraph, heading, list-item, table, page-break, section-break, contents, equation, figure, kept

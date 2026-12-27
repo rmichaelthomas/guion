@@ -1,4 +1,5 @@
-//! `DocumentRead` and `RtfText`: `guion-office`, with zip packages read by this crate's zip.
+//! `DocumentRead`, `RtfText` and the `OfficeText` functions: `guion-office`, with zip packages
+//! read and written by this crate's zip.
 
 use std::io::Cursor;
 
@@ -6,7 +7,8 @@ use super::{failure, int, list, map, record, success, text, too_large, Operands}
 use crate::zip::{read_directory, read_entry, Entry, ZipError};
 use crate::{Budget, VmLimits};
 use guion_model::{Float64, RuntimeError, Value};
-use guion_office::{Block, Document, Error, Limits, Parts};
+use guion_office::text::OfficeText;
+use guion_office::{value, Block, Document, Error, Limits, Parts};
 
 /// The most entries a package may have.
 const MAX_ENTRIES: usize = 20_000;
@@ -72,6 +74,12 @@ impl Parts for Package<'_> {
         let mut out = Vec::new();
         read_entry(&mut self.reader, entry, None, limit as u64, &mut out).map_err(zip_failure)?;
         Ok(Some(out))
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.entries.keys().cloned().collect();
+        names.sort_unstable();
+        names
     }
 }
 
@@ -182,20 +190,28 @@ fn zero() -> Float64 {
     Float64::new(0.0).expect("zero is a number")
 }
 
+fn limits(given: [usize; 5], vm: &VmLimits) -> Limits {
+    let [max_bytes, max_parts, max_items, max_text, max_images] = given;
+    Limits {
+        max_bytes,
+        max_part_bytes: max_parts.min(vm.allocation_limit_bytes),
+        max_items: max_items.min(vm.allocation_limit_bytes / 128),
+        max_text_bytes: max_text.min(vm.max_text_bytes),
+        max_image_bytes: max_images.min(vm.allocation_limit_bytes),
+    }
+}
+
+fn refused(error: Error) -> Value {
+    failure(error.code, error.message)
+}
+
 pub(super) fn document_read(
     operands: &Operands,
     vm: &VmLimits,
     budget: &Budget,
 ) -> Result<Value, RuntimeError> {
     let data = operands.bytes(0)?;
-    let [max_bytes, max_parts, max_items, max_text, max_images] = operands.sizes(3)?;
-    let limits = Limits {
-        max_bytes,
-        max_part_bytes: max_parts.min(vm.allocation_limit_bytes),
-        max_items: max_items.min(vm.allocation_limit_bytes / 128),
-        max_text_bytes: max_text.min(vm.max_text_bytes),
-        max_image_bytes: max_images.min(vm.allocation_limit_bytes),
-    };
+    let limits = limits(operands.sizes(3)?, vm);
     let found = match read(data, operands.text(1)?, operands.int(2)? & 1 != 0, limits) {
         Ok(found) => found,
         Err(error) => return Ok(failure(error.code, error.message)),
@@ -314,4 +330,78 @@ pub(super) fn rtf_text(operands: &Operands, budget: &Budget) -> Result<Value, Ru
     }
     let (plain, html) = guion_office::rtf::text(data);
     Ok(record("RtfText", vec![text(plain), text(html)]))
+}
+
+/// The records of a document, or `None` when blocks are nested past any that is written.
+fn text_of(operands: &Operands) -> Result<Option<OfficeText>, RuntimeError> {
+    match value::text_of(&operands.values[0]) {
+        Ok(found) => Ok(Some(found)),
+        Err(value::TOO_DEEP) => Ok(None),
+        Err(what) => Err(operands.invalid(what)),
+    }
+}
+
+pub(super) fn text_read(
+    operands: &Operands,
+    vm: &VmLimits,
+    budget: &Budget,
+) -> Result<Value, RuntimeError> {
+    let data = operands.bytes(0)?;
+    let limits = limits(operands.sizes(2)?, vm);
+    if data.len() > limits.max_bytes {
+        return Ok(refused(Error::limit("bytes (max_bytes)")));
+    }
+    if !data.starts_with(b"PK") {
+        return Ok(refused(Error::unsupported(
+            "the bytes are not a .docx or .odt file",
+        )));
+    }
+    let format = operands.text(1)?;
+    let found = Package::open(data)
+        .and_then(|mut package| guion_office::read_text(&mut package, format, limits));
+    let found = match found {
+        Ok(found) => found,
+        Err(error) => return Ok(refused(error)),
+    };
+    if !budget.allocate(value::weight(&found)) {
+        return Ok(too_large("E_DOCUMENT_LIMIT"));
+    }
+    Ok(success(value::record_of(found)))
+}
+
+pub(super) fn text_write(
+    operands: &Operands,
+    vm: &VmLimits,
+    budget: &Budget,
+) -> Result<Value, RuntimeError> {
+    let Some(found) = text_of(operands)? else {
+        return Ok(refused(Error::limit("levels of nesting")));
+    };
+    let parts = match guion_office::write_text(&found, operands.text(1)?) {
+        Ok(parts) => parts,
+        Err(error) => return Ok(refused(error)),
+    };
+    let size: usize = parts.iter().map(|(_, data)| data.len()).sum();
+    if size > vm.allocation_limit_bytes || !budget.allocate(size) {
+        return Ok(too_large("E_DOCUMENT_LIMIT"));
+    }
+    Ok(match super::workbook::pack(parts) {
+        Ok(data) => success(Value::Bytes(data.into())),
+        Err(_) => refused(Error::limit("bytes than a zip file of this kind holds")),
+    })
+}
+
+pub(super) fn text_losses(operands: &Operands, budget: &Budget) -> Result<Value, RuntimeError> {
+    let losses = match text_of(operands)? {
+        Some(found) => guion_office::text_losses(&found, operands.text(1)?),
+        None => Vec::new(),
+    };
+    if !budget.allocate(losses.len() * 48) {
+        return Err(RuntimeError::new(
+            "R_ALLOCATION_LIMIT",
+            "the losses need more memory than the allocation limit allows",
+            operands.span,
+        ));
+    }
+    Ok(list(losses.into_iter().map(text).collect()))
 }

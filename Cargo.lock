@@ -940,7 +940,9 @@ dependencies = [
 name = "guion-office"
 version = "0.17.0"
 dependencies = [
+ "guion-deflate",
  "guion-encodings",
+ "guion-model",
  "guion-sort",
  "guion-xml",
 ]

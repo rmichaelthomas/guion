@@ -74,7 +74,7 @@ fn prefix(namespace: &str) -> &'static str {
     }
 }
 
-fn named(namespace: &str, local: &str) -> String {
+pub(crate) fn named(namespace: &str, local: &str) -> String {
     match prefix(namespace) {
         "" => local.to_owned(),
         p => format!("{p}:{local}"),

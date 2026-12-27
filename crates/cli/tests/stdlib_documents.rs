@@ -122,6 +122,24 @@ fn std_document_reads_each_office_format() {
 }
 
 #[test]
+fn std_document_writes_docx_and_odt() {
+    let scratch = Scratch::new("office-write");
+    scratch.copy("evaluation/development/documents/office_write.gu");
+    std::fs::create_dir(scratch.0.join("image")).unwrap();
+    std::fs::copy(
+        root().join("evaluation/development/documents/image/basi6a08.png"),
+        scratch.0.join("image/basi6a08.png"),
+    )
+    .unwrap();
+    let report = guion(&scratch.0, &["run", "office_write.gu"]);
+    assert_eq!(report, expected("office_write.txt"));
+    // What it wrote, `document_read` reads as it reads any other file.
+    for file in ["made.docx", "made.odt"] {
+        assert!(scratch.0.join(file).is_file(), "{file}");
+    }
+}
+
+#[test]
 fn std_workbook_writes_and_reads_workbooks() {
     let scratch = Scratch::new("workbook");
     scratch.copy("evaluation/development/documents/workbook.gu");
