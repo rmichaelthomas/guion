@@ -1,4 +1,4 @@
-//! The `Op::Document` instructions (artifact format 118): the PDF reader of `guion-pdf`, the
+//! The `Op::Document` instructions (artifact formats 118 and 119): the PDF reader of `guion-pdf`, the
 //! office documents of `guion-office` and the images of `guion-image`. They need no host
 //! capability, so the native runtime and the browser VM run this same code.
 //!
@@ -145,6 +145,9 @@ pub fn run_document(
         DocumentFunction::ImageTransform => image::transform(&operands, vm, budget),
         DocumentFunction::WorkbookRead => workbook::read(&operands, vm, budget),
         DocumentFunction::WorkbookWrite => workbook::write(&operands, vm, budget),
+        DocumentFunction::OfficeTextRead => office::text_read(&operands, vm, budget),
+        DocumentFunction::OfficeTextWrite => office::text_write(&operands, vm, budget),
+        DocumentFunction::OfficeTextLosses => office::text_losses(&operands, budget),
     }
 }
 

@@ -1913,13 +1913,13 @@ mod tests {
     }
 
     #[test]
-    fn the_document_operations_are_gated_on_format_118() {
+    fn the_document_operations_are_gated_on_formats_118_and_119() {
         for function in DocumentFunction::ALL {
             assert_eq!(
                 DocumentFunction::from_op_name(function.op_name()),
                 Some(function)
             );
-            assert_gated(Op::Document(function), 118);
+            assert_gated(Op::Document(function), function.first_format());
         }
     }
 
@@ -9376,6 +9376,8 @@ impl HtmlFunction {
 
 /// The first artifact format with `Op::Document`.
 pub const DOCUMENT_FIRST_FORMAT: u32 = 118;
+/// `DocumentFunction::OfficeTextRead`, `OfficeTextWrite` and `OfficeTextLosses`.
+pub const OFFICE_TEXT_FIRST_FORMAT: u32 = 119;
 /// `unicode_bidi_levels` and `unicode_bidi_reorder`.
 pub const BIDI_FIRST_FORMAT: u32 = 118;
 
@@ -9418,10 +9420,20 @@ pub enum DocumentFunction {
     /// `(workbook: Record[Workbook], format: Text)` -> `Result[Bytes, Record[StdError]]`: an
     /// "xlsx" or "ods" file.
     WorkbookWrite,
+    /// `(data: Bytes, format: Text, limits: List[Int])` ->
+    /// `Result[Record[OfficeText], Record[StdError]]`: a `.docx` or `.odt` in the detail a word
+    /// processor keeps (format 119). `format` is "" to tell from the bytes.
+    OfficeTextRead,
+    /// `(document: Record[OfficeText], format: Text)` -> `Result[Bytes, Record[StdError]]`: a
+    /// "docx" or "odt" file (format 119).
+    OfficeTextWrite,
+    /// `(document: Record[OfficeText], format: Text)` -> `List[Text]`: a code for each thing the
+    /// format has no form for (format 119).
+    OfficeTextLosses,
 }
 
 impl DocumentFunction {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::PdfRead,
         Self::DocumentRead,
         Self::RtfText,
@@ -9432,7 +9444,20 @@ impl DocumentFunction {
         Self::ImageTransform,
         Self::WorkbookRead,
         Self::WorkbookWrite,
+        Self::OfficeTextRead,
+        Self::OfficeTextWrite,
+        Self::OfficeTextLosses,
     ];
+
+    /// The first artifact format that has this function.
+    pub fn first_format(self) -> u32 {
+        match self {
+            Self::OfficeTextRead | Self::OfficeTextWrite | Self::OfficeTextLosses => {
+                OFFICE_TEXT_FIRST_FORMAT
+            }
+            _ => DOCUMENT_FIRST_FORMAT,
+        }
+    }
 
     pub fn code(self) -> u8 {
         self as u8
@@ -9454,6 +9479,9 @@ impl DocumentFunction {
             Self::ImageTransform => "ImageTransform",
             Self::WorkbookRead => "WorkbookRead",
             Self::WorkbookWrite => "WorkbookWrite",
+            Self::OfficeTextRead => "OfficeTextRead",
+            Self::OfficeTextWrite => "OfficeTextWrite",
+            Self::OfficeTextLosses => "OfficeTextLosses",
         }
     }
 
@@ -9488,6 +9516,10 @@ impl DocumentFunction {
             }
             Self::WorkbookRead => vec![Type::Bytes, limits],
             Self::WorkbookWrite => vec![Type::Record("Workbook".into()), Type::Text],
+            Self::OfficeTextRead => vec![Type::Bytes, Type::Text, limits],
+            Self::OfficeTextWrite | Self::OfficeTextLosses => {
+                vec![Type::Record("OfficeText".into()), Type::Text]
+            }
         }
     }
 
@@ -9510,7 +9542,9 @@ impl DocumentFunction {
             Self::DocumentRead => fallible("Document"),
             Self::RtfText => Type::Record("RtfText".into()),
             Self::WorkbookRead => fallible("Workbook"),
-            Self::WorkbookWrite => or_error(Type::Bytes),
+            Self::WorkbookWrite | Self::OfficeTextWrite => or_error(Type::Bytes),
+            Self::OfficeTextRead => fallible("OfficeText"),
+            Self::OfficeTextLosses => Type::List(Box::new(Type::Text)),
         }
     }
 }
@@ -9695,7 +9729,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 118;
+    pub const CURRENT_VERSION: u32 = 119;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -10131,6 +10165,19 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 DOCUMENT_REQUIRES_118,
+            ));
+        }
+        if self.format_version < OFFICE_TEXT_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(instruction.op, Op::Document(found)
+                        if found.first_format() == OFFICE_TEXT_FIRST_FORMAT)
+                })
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                OFFICE_TEXT_REQUIRES_119,
             ));
         }
         if self.format_version < SHOW_FIRST_FORMAT
@@ -12153,16 +12200,24 @@ impl Artifact {
                                     HTML_REQUIRES_118,
                                 ));
                             }
-                            26 if format_version >= DOCUMENT_FIRST_FORMAT => Op::Document(
-                                DocumentFunction::from_code(code).ok_or_else(|| {
-                                    ArtifactError::new(
-                                        "E_ARTIFACT_ENCODING",
-                                        format!(
+                            26 if format_version >= DOCUMENT_FIRST_FORMAT => {
+                                let function =
+                                    DocumentFunction::from_code(code).ok_or_else(|| {
+                                        ArtifactError::new(
+                                            "E_ARTIFACT_ENCODING",
+                                            format!(
                                             "document instruction has unknown function code {code}"
                                         ),
-                                    )
-                                })?,
-                            ),
+                                        )
+                                    })?;
+                                if format_version < function.first_format() {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_VERSION",
+                                        OFFICE_TEXT_REQUIRES_119,
+                                    ));
+                                }
+                                Op::Document(function)
+                            }
                             26 => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
@@ -13473,6 +13528,8 @@ fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
 const HTML_REQUIRES_118: &str = "std:html (html_parse and the rest) requires artifact format 118";
 
 const DOCUMENT_REQUIRES_118: &str = "reading PDF files, documents and images (pdf_read, document_read, image_decode and the rest) requires artifact format 118";
+
+const OFFICE_TEXT_REQUIRES_119: &str = "reading and writing texts in detail (office_text_read, office_text_write and office_text_losses) requires artifact format 119";
 
 /// The first format with `XmlFunction::NextEvent`.
 pub const XML_EVENT_FIRST_FORMAT: u32 = 118;

@@ -2507,6 +2507,58 @@ fn main() -> Int:
 }
 
 #[test]
+fn browser_office_text_work_matches_native() {
+    agree(
+        "office-text-work",
+        r#"import "std:document"
+import "std:types"
+
+fn transcript() -> Text:
+    var bold = office_run("The lease")
+    set bold.format = {"bold": "true"}
+    let heading = office_block("heading", [bold])
+    var body = office_run(" & its terms")
+    set body.kind = "page-break"
+    let document = office_text([heading, office_block("paragraph", [office_run("Rent"), body, office_run("due")])])
+    var out = ""
+    for format in ["docx", "odt"]:
+        let data = unwrap(office_text_write(document, format))
+        let read = unwrap(office_text_read(data))
+        set out = out + format + " " + int_to_text(len(data)) + " " + to_text(unwrap(office_text_write(read, format)) == data)
+        for loss in office_text_losses(document, format):
+            set out = out + " loses " + loss
+        for block in read.blocks:
+            for run in block.runs:
+                set out = out + " " + block.kind + ":" + run.kind + ":" + run.text
+        set out = out + "|"
+    match office_text_write(document, "rtf"):
+        Err(problem):
+            set out = out + problem.code
+        Ok(data):
+            set out = out + "written"
+    match office_text_read(bytes_from_text("junk")):
+        Err(problem):
+            set out = out + "|" + problem.code
+        Ok(found):
+            set out = out + "|read"
+    return out
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &[
+            "docx ",
+            "odt ",
+            " true",
+            ":The lease",
+            "loses page-break",
+            "|E_DOCUMENT_UNSUPPORTED|E_DOCUMENT_",
+        ],
+    )
+}
+
+#[test]
 fn browser_workbook_work_matches_native() {
     agree(
         "workbook-work",

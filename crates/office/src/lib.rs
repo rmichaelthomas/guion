@@ -4,13 +4,26 @@
 //! The zip formats are read through [`Parts`], which the caller gives. A damaged or hostile file
 //! is an error or a result bounded by [`Limits`].
 
+mod check;
+mod dates;
 mod doc;
 mod docformat;
 mod docx;
+mod docx_text;
+mod docx_write;
+mod flow;
+mod losses;
+#[doc(hidden)]
+pub mod mathml;
 mod odf;
+mod odf_text;
+mod odf_write;
 mod pptx;
+mod raw;
 pub mod rtf;
+pub mod text;
 mod theme;
+pub mod value;
 #[doc(hidden)]
 pub mod xml;
 
@@ -92,6 +105,10 @@ pub trait Parts {
     fn has(&self, name: &str) -> bool;
     /// The entry's bytes, or `None` when there is no such entry. No entry is larger than `limit`.
     fn read(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, Error>;
+    /// The names of the entries.
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -366,6 +383,48 @@ pub fn read_package(
     document.format = format;
     Ok(document)
 }
+
+/// Reads a `.docx` or `.odt` package in detail; `format` is "docx", "odt" or "" to tell.
+pub fn read_text(
+    parts: &mut dyn Parts,
+    format: &str,
+    limits: Limits,
+) -> Result<text::OfficeText, Error> {
+    let mut budget = Budget::new(limits);
+    let format = match format {
+        "" => match detect(b"", Some(parts)) {
+            Some(found) => found,
+            None => match budget.part(parts, "mimetype")?.as_deref() {
+                Some(
+                    b"application/vnd.oasis.opendocument.text"
+                    | b"application/vnd.oasis.opendocument.text-template",
+                ) => "odt",
+                Some(_) => "",
+                None => return Err(Error::format("the zip file is not an office document")),
+            },
+        },
+        other => other,
+    };
+    match format {
+        "docx" => docx_text::read(parts, &mut budget),
+        "odt" => odf_text::read(parts, &mut budget),
+        _ => Err(Error::unsupported("the format is not one that is read")),
+    }
+}
+
+/// The parts of a `.docx` or `.odt` package, in the order the zip file holds them.
+pub fn write_text(text: &text::OfficeText, format: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    check::check(text)?;
+    let mut text = text.clone();
+    text.tidy();
+    match format {
+        "docx" => docx_write::write(&text),
+        "odt" => odf_write::write(&text),
+        _ => Err(Error::unsupported("the format is not one that is written")),
+    }
+}
+
+pub use losses::losses as text_losses;
 
 /// Reads an `.rtf` or `.doc` file.
 pub fn read_flat(data: &[u8], format: &str, limits: Limits) -> Result<Document, Error> {

@@ -85,7 +85,7 @@ pub(super) fn read(
 
 // ---- Writing ------------------------------------------------------------------------------------
 
-fn pack(parts: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, Error> {
+pub(super) fn pack(parts: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, Error> {
     let failed = |_| Error::limit("bytes than a zip file of this kind holds");
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer.method = Method::Deflate;

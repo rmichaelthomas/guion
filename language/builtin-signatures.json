@@ -6709,6 +6709,34 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "WorkbookWrite"
+    },
+    {
+      "name": "native_office_text_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Result[Record[OfficeText], Record[StdError]]",
+      "operation": "OfficeTextRead"
+    },
+    {
+      "name": "native_office_text_write",
+      "parameters": [
+        "Record[OfficeText]",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OfficeTextWrite"
+    },
+    {
+      "name": "native_office_text_losses",
+      "parameters": [
+        "Record[OfficeText]",
+        "Text"
+      ],
+      "result": "List[Text]",
+      "operation": "OfficeTextLosses"
     }
   ]
 }

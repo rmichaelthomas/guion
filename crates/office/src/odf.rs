@@ -923,7 +923,7 @@ fn cell_text_length(cell: &Cell) -> usize {
         .sum()
 }
 
-fn base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut held, mut bits) = (0u32, 0u32);
     for c in text.bytes() {

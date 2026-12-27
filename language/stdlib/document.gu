@@ -20,7 +20,11 @@
 #
 # Errors: E_DOCUMENT_FORMAT (damaged), E_DOCUMENT_UNSUPPORTED (another kind of file),
 # E_DOCUMENT_ENCRYPTED, E_DOCUMENT_LIMIT. Document type definitions in a package's XML are
-# refused, so entities cannot grow. Writing these formats is not part of this module.
+# refused, so entities cannot grow.
+#
+# `document_read` is for reading what a document says. To change a document, make one or carry one
+# from one format to the other, use `OfficeText` below: a `.docx` or `.odt` text in the detail a
+# word processor keeps, read by `office_text_read` and written by `office_text_write`.
 
 import "std:types"
 pub import "std:http_types"
@@ -290,3 +294,253 @@ pub fn document_to_html(document: Document) -> Text:
     for note in document.notes:
         set out = list_push(out, "<div id=\"" + html_escape_attribute(note.id) + "\">" + document_blocks_html(document, note.blocks) + "</div>\n")
     return text_join(out, "")
+
+# ---- Texts in detail: .docx and .odt, read and written (artifact format 119) ---------------------
+
+# Formatting: only what is said, by name; what is not there is as the style, and then `defaults`,
+# has it. Lengths are in points, colours are `#rrggbb` in small letters, and yes or no is "true"
+# or "false".
+#
+# Runs, and the defaults and styles of paragraphs: bold, italic, underline, strike, small_caps,
+# all_caps, hidden, rtl, position ("super", "sub", "normal"), color, highlight (or "none"), size,
+# font, language ("en-GB"), code (the look of code) and style (the id of a character style). A date
+# field may have a pattern ("d MMMM yyyy") and a picture wrap ("left", "right": the text beside it).
+#
+# Paragraphs, their styles and the defaults: align ("start", "end", "center", "justify"), direction
+# ("ltr", "rtl"), indent_left, indent_right, indent_first, space_before, space_after, line_height
+# ("1.5" times, "=14" exactly, ">=14" at least), keep_next, keep_together, page_break_before and
+# background. A style may have an outline level, "1" to "9".
+#
+# A table: align and borders ("all", "none"). A row: header, and inserted and deleted, each the id
+# of a change. A cell: background, borders and align ("top", "middle", "bottom"). A contents list:
+# levels ("1-3").
+
+# `kind` is one of
+#   "text"         `text`; "\n" is a line break and "\t" a tab;
+#   "field"        `target` is page, pages, date, date-fixed, title or author, or "=" and a Word
+#                  field's code; `text` is what it shows;
+#   "reference"    `target` is a bookmark's name, or "page:" and the name for the page it is on;
+#   "footnote", "endnote"   `target` is the note's id;
+#   "image"        `item` is the index into `images`; `width`, `height` in points; `alt`;
+#   "equation"     `target` is Presentation MathML; `text` its characters;
+#   "kept"         `item` is the index into `kept`; `text` the words it shows;
+#   "page-break", "column-break"   one inside a paragraph.
+# `bookmarks` and `comments` are the names and ids of those that cover the run, and `inserted` and
+# `deleted` the id of a tracked change, or "". `item` is -1 when there is none.
+pub record OfficeRun:
+    kind: Text
+    text: Text
+    format: Map[Text, Text]
+    link: Text
+    target: Text
+    bookmarks: List[Text]
+    comments: List[Text]
+    inserted: Text
+    deleted: Text
+    item: Int
+    width: Float64
+    height: Float64
+    alt: Text
+
+pub record OfficeCell:
+    blocks: List[OfficeBlock]
+    column_span: Int
+    row_span: Int
+    format: Map[Text, Text]
+
+# A cell that others are joined over is left out of its row.
+pub record OfficeRow:
+    cells: List[OfficeCell]
+    format: Map[Text, Text]
+
+# `kind` is "paragraph", "heading" (`level`), "list-item", "table" (`rows`, and `columns` their
+# widths or none), "page-break", "section-break", "contents" (its title in `runs`, its entries in
+# `blocks`, each with a `level`), "equation", "figure" (its picture in `runs`, its caption in
+# `blocks`) or "kept". `list` is the id of the list an item, a numbered heading or a further
+# paragraph of an item is in, and `list_level` its depth from 1; `restart` is the number to start
+# again from, or -1. `inserted` and `deleted` are the changes of the paragraph's end.
+pub record OfficeBlock:
+    kind: Text
+    level: Int
+    style: Text
+    list: Text
+    list_level: Int
+    restart: Int
+    checked: Bool
+    format: Map[Text, Text]
+    runs: List[OfficeRun]
+    inserted: Text
+    deleted: Text
+    rows: List[OfficeRow]
+    columns: List[Float64]
+    blocks: List[OfficeBlock]
+
+# `kind` is "paragraph", "character" or "table". `role` says which built-in style it is, whatever
+# its name: title, subtitle, heading-1 to heading-9, quote, caption, code, list, body,
+# contents-title, contents-1 to contents-9, or "".
+pub record OfficeStyle:
+    id: Text
+    name: Text
+    role: Text
+    kind: Text
+    based_on: Text
+    next: Text
+    format: Map[Text, Text]
+
+# `kind` is "bullet", "number" or "check". `format` is a number's: decimal, lower-letter,
+# upper-letter, lower-roman, upper-roman, decimal-zero or none. `text` is the bullet, or the number
+# with "%1" for the first level's counter: "%1.%2.".
+pub record OfficeLevel:
+    kind: Text
+    format: Text
+    text: Text
+    start: Int
+    indent: Float64
+    hanging: Float64
+
+pub record OfficeList:
+    id: Text
+    levels: List[OfficeLevel]
+
+# How the pages of one stretch of blocks are set. `start` is "next-page", "odd-page", "even-page"
+# or "continuous"; `orientation` "portrait" or "landscape"; `page_start` the number of its first
+# page, or -1 to go on. The first page's and the even pages' headers and footers are used where the
+# section says those pages are different.
+pub record OfficeSection:
+    start: Text
+    width: Float64
+    height: Float64
+    orientation: Text
+    margin_top: Float64
+    margin_right: Float64
+    margin_bottom: Float64
+    margin_left: Float64
+    header_distance: Float64
+    footer_distance: Float64
+    columns: Int
+    column_gap: Float64
+    page_start: Int
+    first_page_different: Bool
+    even_pages_different: Bool
+    header: List[OfficeBlock]
+    footer: List[OfficeBlock]
+    first_header: List[OfficeBlock]
+    first_footer: List[OfficeBlock]
+    even_header: List[OfficeBlock]
+    even_footer: List[OfficeBlock]
+
+# `kind` is "footnote" or "endnote".
+pub record OfficeNote:
+    id: Text
+    kind: Text
+    blocks: List[OfficeBlock]
+
+# `parent` is the comment this one answers, or "".
+pub record OfficeComment:
+    id: Text
+    author: Text
+    date: Text
+    parent: Text
+    resolved: Bool
+    blocks: List[OfficeBlock]
+
+# `kind` is "insert" or "delete".
+pub record OfficeChange:
+    id: Text
+    kind: Text
+    author: Text
+    date: Text
+
+pub record OfficePicture:
+    content_type: Text
+    data: Bytes
+
+pub record OfficePart:
+    name: Text
+    content_type: Text
+    data: Bytes
+
+pub record OfficeLink:
+    source: Text
+    id: Text
+    kind: Text
+    target: Text
+    external: Bool
+
+# A piece this module has no word for, as it stood in the file: `label` says what it is ("Text
+# box", "Drawing", "Chart"), `text` the words it shows, and `format` ("docx" or "odt") the only
+# kind of file it can go back into. The rest is for `office_text_write`. Macros are never kept.
+pub record OfficeKept:
+    label: Text
+    text: Text
+    format: Text
+    xml: Text
+    styles: Text
+    parts: List[OfficePart]
+    links: List[OfficeLink]
+
+# `properties` may hold title, subject, creator, keywords, description, language, category,
+# company, created, modified, last_modified_by and application. `sections` has one for each stretch
+# of `blocks` between section breaks.
+pub record OfficeText:
+    properties: Map[Text, Text]
+    defaults: Map[Text, Text]
+    styles: List[OfficeStyle]
+    lists: List[OfficeList]
+    blocks: List[OfficeBlock]
+    sections: List[OfficeSection]
+    notes: List[OfficeNote]
+    comments: List[OfficeComment]
+    changes: List[OfficeChange]
+    images: List[OfficePicture]
+    kept: List[OfficeKept]
+
+pub fn office_run(text: Text, format: Map[Text, Text] = {}) -> OfficeRun:
+    return OfficeRun("text", text, format, "", "", [], [], "", "", -1, 0.0, 0.0, "")
+
+# A block of a kind with its runs and nothing else said.
+pub fn office_block(kind: Text, runs: List[OfficeRun] = []) -> OfficeBlock:
+    return OfficeBlock(kind, 0, "", "", 0, -1, false, {}, runs, "", "", [], [], [])
+
+# A US Letter page with margins of an inch.
+pub fn office_section() -> OfficeSection:
+    return OfficeSection("next-page", 612.0, 792.0, "portrait", 72.0, 72.0, 72.0, 72.0, 36.0, 36.0, 1, 36.0, -1, false, false, [], [], [], [], [], [])
+
+pub fn office_text(blocks: List[OfficeBlock]) -> OfficeText:
+    return OfficeText({}, {}, [], [], blocks, [office_section()], [], [], [], [], [])
+
+# A `.docx` or `.odt` text; `format` is told from the bytes when it is "". What is read has one
+# form: runs that look alike are one run, lengths are rounded to a twentieth of a point and the
+# size of letters to half a point, and lists, notes, comments, changes, pictures and kept pieces
+# are numbered in the order they come. Errors are those of `document_read`.
+pub fn office_text_read_limited(data: Bytes, format: Text, limits: DocumentLimits) -> Result[OfficeText, StdError]:
+    return native_office_text_read(data, format, [limits.max_bytes, limits.max_part_bytes, limits.max_items, limits.max_text_bytes, limits.max_image_bytes])
+
+pub fn office_text_read(data: Bytes, format: Text = "") -> Result[OfficeText, StdError]:
+    return office_text_read_limited(data, format, document_limits_default())
+
+# A "docx" (ECMA-376, Transitional) or "odt" (OpenDocument 1.4) file. The same document gives the
+# same bytes: nothing is added of who, when or on what it was written. Reading it gives the
+# document again, in the form `office_text_read` gives, short of what `office_text_losses` names.
+# E_DOCUMENT_VALUE is a document that says what there is no word for: a format, a kind or a colour
+# that is not one, or a note, list, comment, change or picture it does not have.
+pub fn office_text_write(document: OfficeText, format: Text) -> Result[Bytes, StdError]:
+    return native_office_text_write(document, format)
+
+# A code for each thing `format` ("docx" or "odt") has no form for, one for each time:
+#   kept              a kept piece of the other format, of which only the words go
+#   equation          an equation that is not MathML this module knows, which goes as its characters
+#   field             a Word field, which goes as the words it shows
+#   list-paragraph    a further paragraph of a list item, which leaves the list
+#   list-format       a list with numbers written 01, 02, which become 1, 2
+#   contents-levels   a contents list that leaves out the first level
+#   paragraph-change  the tracked change of a paragraph's end
+#   row-change        the tracked change of a table's row
+#   section-start     a section that starts otherwise than on a new page
+#   even-pages        sections that do not agree whether even pages are different
+#   page-break        a page or column break inside a paragraph, which becomes a line break
+#   run-direction     words that run the other way than their paragraph
+#   table-style       table styles with borders, which are given to the cells instead
+#   character         a control character, which no file can hold
+pub fn office_text_losses(document: OfficeText, format: Text) -> List[Text]:
+    return native_office_text_losses(document, format)

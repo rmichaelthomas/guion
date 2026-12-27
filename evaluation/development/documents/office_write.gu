@@ -1,0 +1,197 @@
+# Makes a text with one of everything, writes it as .docx and .odt, and reads both again. With
+# file names it reads each and writes it in both formats beside the working directory.
+import "std:document"
+
+fn pointing(kind: Text, text: Text, target: Text) -> OfficeRun:
+    var run = office_run(text)
+    set run.kind = kind
+    set run.target = target
+    return run
+
+fn said(kind: Text, runs: List[OfficeRun], format: Map[Text, Text], style: Text, level: Int) -> OfficeBlock:
+    var block = office_block(kind, runs)
+    set block.format = format
+    set block.style = style
+    set block.level = level
+    return block
+
+fn line(text: Text) -> OfficeBlock:
+    return office_block("paragraph", [office_run(text)])
+
+fn item(list: Text, level: Int, text: Text, checked: Bool = false, restart: Int = -1) -> OfficeBlock:
+    var block = office_block("list-item", [office_run(text)])
+    set block.list = list
+    set block.list_level = level
+    set block.checked = checked
+    set block.restart = restart
+    return block
+
+fn cell(blocks: List[OfficeBlock], across: Int = 1, down: Int = 1, format: Map[Text, Text] = {}) -> OfficeCell:
+    return OfficeCell(blocks, across, down, format)
+
+fn words() -> OfficeBlock:
+    var linked = office_run("linked")
+    set linked.link = "https://example.org/?a=1&b=2"
+    var remarked = office_run(" remark")
+    set remarked.comments = ["1"]
+    var added = office_run(" added")
+    set added.inserted = "i"
+    var gone = office_run(" taken away")
+    set gone.deleted = "d"
+    var date = pointing("field", "26 December 2026", "date-fixed")
+    set date.format = {"pattern": "d MMMM yyyy"}
+    let runs = [
+        office_run("Plain, "),
+        office_run("bold", {"bold": "true"}),
+        office_run(", "),
+        office_run("small and high", {"position": "super", "size": "9"}),
+        office_run(", marked", {"highlight": "#ffff00"}),
+        office_run(" and "),
+        linked,
+        office_run(". See "),
+        pointing("reference", "The lease", "lease"),
+        office_run(" on page "),
+        pointing("reference", "1", "page:lease"),
+        pointing("footnote", "", "f"),
+        pointing("endnote", "", "e"),
+        office_run(". Said with a", {"style": "Strong"}),
+        remarked,
+        added,
+        gone,
+        office_run(" on "),
+        date,
+    ]
+    return said("paragraph", runs, {"align": "justify", "line_height": "1.5"}, "", 0)
+
+fn figure() -> OfficeBlock:
+    var picture = pointing("image", "", "")
+    set picture.item = 0
+    set picture.width = 96.0
+    set picture.height = 96.0
+    set picture.alt = "Coloured squares"
+    var block = office_block("figure", [picture])
+    set block.blocks = [said("paragraph", [office_run("Figure "), pointing("field", "1", "=SEQ Figure \\* ARABIC"), office_run(": squares")], {}, "Caption", 0)]
+    return block
+
+fn table() -> OfficeBlock:
+    let head = OfficeRow([cell([line("Month")], 1, 1, {"background": "#eeeeee"}), cell([line("Rent")], 2)], {"header": "true"})
+    let tall = OfficeRow([cell([line("May")], 1, 2, {"align": "middle"}), cell([line("900")]), cell([])], {})
+    let last = OfficeRow([cell([line("950")]), cell([])], {})
+    var block = said("table", [], {"borders": "all", "align": "center"}, "", 0)
+    set block.rows = [head, tall, last]
+    set block.columns = [120.0, 80.0, 80.0]
+    return block
+
+fn made() -> OfficeText:
+    var name = office_run("The lease")
+    set name.bookmarks = ["lease"]
+    var entry_run = office_run("The lease\t1")
+    set entry_run.link = "#lease"
+    var contents = said("contents", [office_run("Contents")], {"levels": "1-2"}, "", 0)
+    set contents.blocks = [said("paragraph", [entry_run], {}, "", 1)]
+    let half = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mi>r</mi><mo>=</mo><mfrac><mn>1</mn><mn>2</mn></mfrac></math>"
+    let aside = said("paragraph", [office_run("An aside, over two columns.")], {}, "Aside", 0)
+    let blocks = [
+        said("heading", [name], {}, "Heading1", 1),
+        contents,
+        words(),
+        item("n", 1, "Pay the rent"),
+        item("n", 2, "by the first"),
+        item("n", 1, "From five", false, 5),
+        item("c", 1, "Keys", true),
+        item("c", 1, "Deposit"),
+        item("b", 1, "A point"),
+        office_block("equation", [pointing("equation", "", half)]),
+        figure(),
+        table(),
+        office_block("page-break"),
+        aside,
+        office_block("section-break"),
+        aside,
+    ]
+    let page = [said("paragraph", [office_run("Page "), pointing("field", "1", "page"), office_run(" of "), pointing("field", "2", "pages")], {"align": "center"}, "", 0)]
+    var front = office_section()
+    set front.header = [line("Every page but the first")]
+    set front.first_header = [line("The first page")]
+    set front.first_page_different = true
+    set front.footer = page
+    var wide = office_section()
+    set wide.width = 792.0
+    set wide.height = 612.0
+    set wide.orientation = "landscape"
+    set wide.columns = 2
+    set wide.footer = page
+    set wide.page_start = 1
+    var document = office_text(blocks)
+    set document.properties = {"title": "The lease", "creator": "Ana"}
+    set document.defaults = {"font": "Georgia", "size": "11", "language": "en-GB"}
+    set document.styles = [
+        OfficeStyle("Normal", "Normal", "body", "paragraph", "", "", {"space_after": "8"}),
+        OfficeStyle("Heading1", "", "heading-1", "paragraph", "Normal", "Normal", {"bold": "true", "size": "18", "keep_next": "true"}),
+        OfficeStyle("Caption", "", "caption", "paragraph", "Normal", "", {"italic": "true"}),
+        OfficeStyle("Aside", "Aside", "", "paragraph", "Normal", "", {"indent_left": "18", "color": "#335577"}),
+        OfficeStyle("Strong", "Strong", "", "character", "", "", {"bold": "true"}),
+    ]
+    set document.lists = [
+        OfficeList("n", [OfficeLevel("number", "decimal", "%1.", 1, 18.0, 18.0), OfficeLevel("number", "lower-letter", "%1.%2)", 1, 36.0, 18.0)]),
+        OfficeList("c", [OfficeLevel("check", "", "☐", 1, 18.0, 18.0)]),
+        OfficeList("b", [OfficeLevel("bullet", "", "•", 1, 18.0, 18.0)]),
+    ]
+    set document.sections = [front, wide]
+    set document.notes = [OfficeNote("f", "footnote", [line("At the foot.")]), OfficeNote("e", "endnote", [line("At the end.")])]
+    set document.comments = [
+        OfficeComment("1", "Ana", "2026-12-26T09:00:00Z", "", true, [line("Is this so?")]),
+        OfficeComment("2", "Ben", "2026-12-26T10:00:00Z", "1", false, [line("It is.")]),
+    ]
+    set document.changes = [
+        OfficeChange("i", "insert", "Ben", "2026-12-26T10:00:00Z"),
+        OfficeChange("d", "delete", "Ben", "2026-12-26T10:00:00Z"),
+    ]
+    set document.images = [OfficePicture("image/png", unwrap(read_bytes("image/basi6a08.png")))]
+    return document
+
+# The blocks as lines, and how many there were.
+fn outlined(blocks: List[OfficeBlock], indent: Text) -> Int:
+    var count = len(blocks)
+    for block in blocks:
+        var said = ""
+        for run in block.runs:
+            if run.kind == "text":
+                set said = said + run.text
+            else:
+                set said = said + "<" + run.kind + " " + run.target + "|" + run.text + ">"
+        print(indent + block.kind + " " + int_to_text(block.level) + " [" + block.style + "] " + said)
+        for row in block.rows:
+            for cell in row.cells:
+                print(indent + "  cell " + int_to_text(cell.column_span) + " by " + int_to_text(cell.row_span))
+                set count = count + outlined(cell.blocks, indent + "    ")
+        set count = count + outlined(block.blocks, indent + "  ")
+    return count
+
+fn saved(name: Text, document: OfficeText) -> Int:
+    for format in ["docx", "odt"]:
+        print("==== " + name + " as " + format)
+        for loss in office_text_losses(document, format):
+            print("loses " + loss)
+        let data = unwrap(office_text_write(document, format))
+        unwrap(write_bytes(name + "." + format, data))
+        let back = unwrap(office_text_read(data))
+        print("the same bytes again: " + to_text(unwrap(office_text_write(back, format)) == data))
+        if name == "made":
+            print("blocks: " + int_to_text(outlined(back.blocks, "")))
+    return 0
+
+fn main() -> Int:
+    let names = args()
+    if len(names) == 0:
+        let done = saved("made", made())
+    var count = 0
+    for name in names:
+        set count = count + 1
+        let done = saved("file" + int_to_text(count), unwrap(office_text_read(unwrap(read_bytes(name)))))
+    match office_text_write(office_text([office_block("riddle")]), "odt"):
+        Err(problem):
+            print(problem.code + " " + problem.message)
+        Ok(data):
+            print("written")
+    return 0
