@@ -97,6 +97,32 @@ w("imap-idle-early", "imap", *IM, ["secured"], S("* PREAUTH [CAPABILITY IMAP4rev
 w("imap-bare-lf-latin", "imap", *IM, ["secured"], ["bytes", base64.b64encode(b"* OK caf\xe9\n").decode()], C("noop"), S("g1 OK fine\n"))
 w("imap-gmail-label-atoms", "imap", *IM, ["secured"], S("* PREAUTH [CAPABILITY IMAP4rev1 X-GM-EXT-1] hi\r\n"), C("sizes", 1), S('* 1 FETCH (X-GM-LABELS (\\Inbox \\Sent Muy "&AOk-t") UID 1 RFC822.SIZE 9 FLAGS ())\r\ng1 OK ok\r\n'))
 
+# Moving messages. `both` opens a mailbox to change on a server that offers what `can` names.
+OPENED = "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] UIDs valid\r\ng1 OK [READ-WRITE] Select completed.\r\n"
+both = lambda can: [["secured"], S(f"* PREAUTH [CAPABILITY IMAP4rev1 {can}] ready\r\n"), C("select", "INBOX"), S(OPENED)]
+MOVED = "* OK [COPYUID 9 11:12 1:2] Moved UIDs.\r\n* 2 EXPUNGE\r\n* 1 EXPUNGE\r\n"
+w("imap-move", "imap", *IM, *both("MOVE UIDPLUS LITERAL+"), C("create", "MyMatters"), S("g2 OK Create completed.\r\n"),
+  C("create", "MyMatters"), S("g3 NO [ALREADYEXISTS] Mailbox already exists\r\n"),
+  C("move", "MyMatters", 11, 12), C("noop"), S(MOVED + "g4 OK Move completed.\r\n"),
+  C("move", "MyMatters", 11), S("g5 OK No messages found.\r\n"), C("move", "R&AOk-sum&AOk-", 13), S("g6 OK done\r\n"), C("move", "Résumé", 13), S("g7 BAD name\r\n"))
+w("imap-move-refused", "imap", *IM, *both("MOVE"), C("move", "MyMatters", 11), S("g2 NO [TRYCREATE] Mailbox doesn't exist\r\n"), C("move", "MyMatters", 11), S("g3 NO [OVERQUOTA] full\r\n"), C("noop"), S("g4 OK\r\n"))
+w("imap-move-copies", "imap", *IM, *both("UIDPLUS"), C("move", "MyMatters", 11, 12), C("noop"),
+  S("g2 OK [COPYUID 9 11:12 1:2] Copy completed.\r\n"), C("noop"), S("g3 OK Store completed.\r\n"), S("* 2 EXPUNGE\r\n* 1 EXPUNGE\r\ng4 OK Expunge completed.\r\n"),
+  C("move", "Résumé", 13), S("+ go\r\n"), S("g5 OK Copy completed.\r\ng6 OK\r\ng7 OK gone already\r\n"), C("noop"))
+w("imap-move-copy-refused", "imap", *IM, *both("UIDPLUS"), C("move", "MyMatters", 11), S("g2 NO [TRYCREATE] no such mailbox\r\n"), C("move", "Résumé", 11), S("g3 BAD literal\r\n"), C("noop"), S("g4 OK\r\n"))
+w("imap-move-mark-refused", "imap", *IM, *both("UIDPLUS"), C("move", "MyMatters", 11), S("g2 OK copied\r\n"), S("g3 NO [NOPERM] not yours\r\n"), C("noop"), S("g4 OK\r\n"))
+w("imap-move-removal-refused", "imap", *IM, *both("UIDPLUS"), C("move", "MyMatters", 11), S("g2 OK copied\r\n"), S("g3 OK marked\r\n"), S("g4 NO not now\r\n"), C("noop"), S("g5 OK\r\n"))
+for n, said in enumerate(["", "g2 OK copied\r\n", "g2 OK copied\r\ng3 OK marked\r\n"]):
+    w(f"imap-move-ends-{n}", "imap", *IM, *both("UIDPLUS"), C("move", "MyMatters", 11), *([S(said)] if said else []), S("* BYE shutting down\r\n"), C("move", "MyMatters", 11))
+w("imap-move-wrong-tag", "imap", *IM, *both("UIDPLUS"), C("move", "MyMatters", 11), S("g2 OK copied\r\ng2 OK copied\r\n"))
+w("imap-move-neither", "imap", *IM, *both("IDLE"), C("move", "MyMatters", 11), C("noop"), S("g2 OK\r\n"))
+w("imap-move-not-open", "imap", *IM, ["secured"], S("* PREAUTH [CAPABILITY IMAP4rev1 MOVE UIDPLUS] ready\r\n"), C("move", "MyMatters", 1),
+  C("examine", "INBOX"), C("move", "MyMatters", 1), S("g1 OK [READ-ONLY] Examine completed.\r\n"), C("move", "MyMatters", 1),
+  C("select", "INBOX"), S("g2 OK [READ-ONLY] not yours to change\r\n"), C("move", "MyMatters", 1),
+  C("select", "INBOX"), S("g3 OK [READ-WRITE] in\r\n"), C("select", "Gone"), S("g4 NO no such mailbox\r\n"), C("move", "MyMatters", 1),
+  C("select", "INBOX"), S("g5 OK in\r\n"), C("move", "a\r\nb", 1), C("move", "", 1), C("move", "MyMatters"), C("move", "MyMatters", 0), C("move", "MyMatters", 1, 4294967296),
+  C("move", "MyMatters", *range(1, 1002)), C("create", ""), C("create", "a\nb"), C("move", "MyMatters", 1), S("g6 OK moved\r\n"))
+
 HELLO = "250-mail.example.com\r\n250-SIZE 1000\r\n250-8BITMIME\r\n250-SMTPUTF8\r\n250-ENHANCEDSTATUSCODES\r\n250 AUTH PLAIN LOGIN\r\n"
 BODY = "Subject: x\r\n\r\n.dot\r\n..two\r\nend"
 w("smtp-gmail", "smtp", *SM, ["secured"], S("220 smtp.gmail.com ESMTP a1 - gsmtp\r\n"), C("hello", "[127.0.0.1]"),

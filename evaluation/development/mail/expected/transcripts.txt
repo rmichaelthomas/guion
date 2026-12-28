@@ -345,6 +345,325 @@ server
 server
   error code=E_IMAP_LIMIT text=a line is longer than 64 bytes
 state failed
+== transcripts/imap-move-copies.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11,12 \"MyMatters\"\r\n"
+call noop
+  refused code=E_IMAP_STATE text=the move command has not been answered yet
+server
+  > "g3 UID STORE 11,12 +FLAGS.SILENT (\\Deleted)\r\n"
+call noop
+  refused code=E_IMAP_STATE text=the move command has not been answered yet
+server
+  > "g4 UID EXPUNGE 11,12\r\n"
+server
+  expunge number=2
+  expunge number=1
+  done command=move status=OK text=Expunge completed.
+call move
+  > "g5 UID COPY 13 {8}\r\n"
+server
+  > "Résumé\r\n"
+server
+  > "g6 UID STORE 13 +FLAGS.SILENT (\\Deleted)\r\ng7 UID EXPUNGE 13\r\n"
+  done command=move status=OK text=gone already
+call noop
+  > "g8 NOOP\r\n"
+state ready
+== transcripts/imap-move-copy-refused.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11 \"MyMatters\"\r\n"
+server
+  done command=move status=NO code=TRYCREATE text=no such mailbox
+call move
+  > "g3 UID COPY 11 {8}\r\n"
+server
+  done command=move status=BAD text=literal
+call noop
+  > "g4 NOOP\r\n"
+server
+  done command=noop status=OK
+state ready
+== transcripts/imap-move-ends-0.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11 \"MyMatters\"\r\n"
+server
+  bye text=shutting down
+call move
+  refused code=E_IMAP_STATE text=the connection is closed
+state closed
+== transcripts/imap-move-ends-1.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11 \"MyMatters\"\r\n"
+server
+  > "g3 UID STORE 11 +FLAGS.SILENT (\\Deleted)\r\n"
+server
+  bye text=shutting down
+call move
+  refused code=E_IMAP_STATE text=the connection is closed
+state closed
+== transcripts/imap-move-ends-2.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11 \"MyMatters\"\r\n"
+server
+  > "g3 UID STORE 11 +FLAGS.SILENT (\\Deleted)\r\ng4 UID EXPUNGE 11\r\n"
+server
+  bye text=shutting down
+call move
+  refused code=E_IMAP_STATE text=the connection is closed
+state closed
+== transcripts/imap-move-mark-refused.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11 \"MyMatters\"\r\n"
+server
+  > "g3 UID STORE 11 +FLAGS.SILENT (\\Deleted)\r\n"
+server
+  done command=move status=NO code=NOPERM names=copy text=not yours
+call noop
+  > "g4 NOOP\r\n"
+server
+  done command=noop status=OK
+state ready
+== transcripts/imap-move-neither.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|IDLE
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  refused code=E_IMAP_STATE text=the server cannot move a message safely
+call noop
+  > "g2 NOOP\r\n"
+server
+  done command=noop status=OK
+state ready
+== transcripts/imap-move-not-open.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|MOVE|UIDPLUS
+call move
+  refused code=E_IMAP_STATE text=no mailbox is open
+call examine
+  > "g1 EXAMINE \"INBOX\"\r\n"
+call move
+  refused code=E_IMAP_STATE text=the examine command has not been answered yet
+server
+  done command=examine status=OK code=READ-ONLY text=Examine completed.
+call move
+  refused code=E_IMAP_STATE text=the mailbox is open to read only
+call select
+  > "g2 SELECT \"INBOX\"\r\n"
+server
+  done command=select status=OK code=READ-ONLY text=not yours to change
+call move
+  refused code=E_IMAP_STATE text=the mailbox is open to read only
+call select
+  > "g3 SELECT \"INBOX\"\r\n"
+server
+  done command=select status=OK code=READ-WRITE text=in
+call select
+  > "g4 SELECT \"Gone\"\r\n"
+server
+  done command=select status=NO text=no such mailbox
+call move
+  refused code=E_IMAP_STATE text=no mailbox is open
+call select
+  > "g5 SELECT \"INBOX\"\r\n"
+server
+  done command=select status=OK text=in
+call move
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call move
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call move
+  refused code=E_IMAP_ARGUMENT text=a move names 1 to 1000 UIDs
+call move
+  refused code=E_IMAP_ARGUMENT text=a UID runs from 1 to 4294967295
+call move
+  refused code=E_IMAP_ARGUMENT text=a UID runs from 1 to 4294967295
+call move
+  refused code=E_IMAP_ARGUMENT text=a move names 1 to 1000 UIDs
+call create
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call create
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call move
+  > "g6 UID MOVE 1 \"MyMatters\"\r\n"
+server
+  done command=move status=OK text=moved
+state ready
+== transcripts/imap-move-refused.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|MOVE
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID MOVE 11 \"MyMatters\"\r\n"
+server
+  done command=move status=NO code=TRYCREATE text=Mailbox doesn't exist
+call move
+  > "g3 UID MOVE 11 \"MyMatters\"\r\n"
+server
+  done command=move status=NO code=OVERQUOTA text=full
+call noop
+  > "g4 NOOP\r\n"
+server
+  done command=noop status=OK
+state ready
+== transcripts/imap-move-removal-refused.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11 \"MyMatters\"\r\n"
+server
+  > "g3 UID STORE 11 +FLAGS.SILENT (\\Deleted)\r\n"
+server
+  > "g4 UID EXPUNGE 11\r\n"
+server
+  done command=move status=NO names=copy|mark text=not now
+call noop
+  > "g5 NOOP\r\n"
+server
+  done command=noop status=OK
+state ready
+== transcripts/imap-move-wrong-tag.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|UIDPLUS
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call move
+  > "g2 UID COPY 11 \"MyMatters\"\r\n"
+server
+  > "g3 UID STORE 11 +FLAGS.SILENT (\\Deleted)\r\n"
+  error code=E_IMAP_PROTOCOL text=an answer to a command that was not sent
+state failed
+== transcripts/imap-move.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|MOVE|UIDPLUS|LITERAL+
+call select
+  > "g1 SELECT \"INBOX\"\r\n"
+server
+  exists number=3
+  uidvalidity number=7
+  done command=select status=OK code=READ-WRITE text=Select completed.
+call create
+  > "g2 CREATE \"MyMatters\"\r\n"
+server
+  done command=create status=OK text=Create completed.
+call create
+  > "g3 CREATE \"MyMatters\"\r\n"
+server
+  done command=create status=NO code=ALREADYEXISTS text=Mailbox already exists
+call move
+  > "g4 UID MOVE 11,12 \"MyMatters\"\r\n"
+call noop
+  refused code=E_IMAP_STATE text=the move command has not been answered yet
+server
+  note status=OK code=COPYUID text=Moved UIDs.
+  expunge number=2
+  expunge number=1
+  done command=move status=OK text=Move completed.
+call move
+  > "g5 UID MOVE 11 \"MyMatters\"\r\n"
+server
+  done command=move status=OK text=No messages found.
+call move
+  > "g6 UID MOVE 13 \"R&AOk-sum&AOk-\"\r\n"
+server
+  done command=move status=OK text=done
+call move
+  > "g7 UID MOVE 13 {8+}\r\nRésumé\r\n"
+server
+  done command=move status=BAD text=name
+state ready
 == transcripts/imap-not-imap.json
 server
   error code=E_IMAP_PROTOCOL text=the server did not greet as an IMAP server does
@@ -869,4 +1188,4 @@ server
   > "..a\r\n..\r\nMAIL FROM:<e@x>\r\n..\r\nb\r\n.\r\n"
   sending
   state unanswered
-splits that agree: 3700
+splits that agree: 4660

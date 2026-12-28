@@ -89,7 +89,7 @@ fn servers_answers_read_the_same_however_they_are_cut() {
         })
         .collect();
     names.sort();
-    assert!(names.len() >= 43, "{} transcripts", names.len());
+    assert!(names.len() >= 55, "{} transcripts", names.len());
     let mut args = vec!["run", "play.gu"];
     for name in &names {
         scratch.copy(name);
