@@ -7,7 +7,7 @@
 //! compiles a project. See `docs/templates.md` for the user-facing description.
 
 use guion_model::{Diagnostic, Span};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -100,7 +100,7 @@ pub fn prepass(entry: &Path, project_root: &Path) -> Result<(), TemplateError> {
         return Ok(());
     }
     let mut found = Found::default();
-    walk(directory, 0, &mut found);
+    walk(directory, &mut found);
     remove_stale(&found)?;
     if found.templates.is_empty() {
         return Ok(());
@@ -265,33 +265,43 @@ struct Found {
     sources: Vec<PathBuf>,
 }
 
-fn walk(directory: &Path, depth: usize, found: &mut Found) {
-    if depth > WALK_DEPTH {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    let mut entries = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .collect::<Vec<_>>();
-    entries.sort();
-    for path in entries {
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+/// Every folder below `directory`, each real folder once, whatever links lead to it: a project whose
+/// folders link to each other would otherwise be walked round and round. Nearest first, so a file is
+/// named by its shortest path.
+fn walk(directory: &Path, found: &mut Found) {
+    let mut seen = BTreeSet::new();
+    let mut waiting = VecDeque::from([(directory.to_path_buf(), 0)]);
+    while let Some((directory, depth)) = waiting.pop_front() {
+        let Ok(real) = fs::canonicalize(&directory) else {
             continue;
         };
-        if path.is_dir() {
-            if name.starts_with('.') || name == "target" || name == "node_modules" {
+        if depth > WALK_DEPTH || !seen.insert(real) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        let mut entries = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
+            };
+            if path.is_dir() {
+                if name.starts_with('.') || name == "target" || name == "node_modules" {
+                    continue;
+                }
+                waiting.push_back((path, depth + 1));
+            } else if name.ends_with(GENERATED_SUFFIX) {
+                found.generated.push(path);
+            } else if name.ends_with(GUT_SUFFIX) {
+                found.templates.push(path);
+            } else if name.ends_with(".gu") {
+                found.sources.push(path);
             }
-            walk(&path, depth + 1, found);
-        } else if name.ends_with(GENERATED_SUFFIX) {
-            found.generated.push(path);
-        } else if name.ends_with(GUT_SUFFIX) {
-            found.templates.push(path);
-        } else if name.ends_with(".gu") {
-            found.sources.push(path);
         }
     }
 }
