@@ -2145,7 +2145,10 @@ fn folders_that_link_to_each_other_are_walked_once() {
     app.file("src/main.gu", "fn main() -> Int:\n    return 0\n");
     app.file("shared/card.gut", "{% import %}\n");
     for name in ["a", "b", "c", "d"] {
-        app.file(&format!("src/{name}/part.gu"), "fn part() -> Int:\n    return 0\n");
+        app.file(
+            &format!("src/{name}/part.gu"),
+            "fn part() -> Int:\n    return 0\n",
+        );
         std::os::unix::fs::symlink("..", app.dir.join(format!("src/{name}/src"))).unwrap();
     }
     std::os::unix::fs::symlink("../shared", app.dir.join("src/shared")).unwrap();
