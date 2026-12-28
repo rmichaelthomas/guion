@@ -16,10 +16,15 @@ import "std:encoding"
 # empty) and look at `events`.
 #
 # What it speaks. RFC 3501, and when the server offers them RFC 2971 (ID), RFC 6154 (special-use),
-# RFC 2177 (IDLE), RFC 4315 (UIDPLUS), RFC 7888 (LITERAL+ and LITERAL-), RFC 4959 (SASL-IR) and
-# Gmail's X-GM-EXT-1 labels. One command is in flight at a time. Reading uses EXAMINE and BODY.PEEK,
-# so nothing on the server changes by being read; there is no function here that deletes, moves or
-# flags a message.
+# RFC 2177 (IDLE), RFC 4315 (UIDPLUS), RFC 6851 (MOVE), RFC 7888 (LITERAL+ and LITERAL-), RFC 4959
+# (SASL-IR) and Gmail's X-GM-EXT-1 labels. One command is in flight at a time. Reading uses EXAMINE
+# and BODY.PEEK, so nothing on the server changes by being read.
+#
+# What changes a mailbox. imap_append adds a message, imap_create makes a mailbox, and
+# imap_move_uids moves the messages it is given to another mailbox. A move is UID MOVE; on a server
+# without it, a copy, then a deletion of the messages that were copied and of no others. There is no
+# function here that only deletes or flags a message, and a plain EXPUNGE, which removes whatever
+# any program has marked, is never sent.
 #
 # Passwords. imap_login and imap_authenticate_plain send nothing until the caller has said the
 # connection is under TLS. After STARTTLS is accepted, whatever arrived before imap_secured is
@@ -41,7 +46,9 @@ import "std:encoding"
 #   idling      the server has accepted IDLE
 #   note        status OK, NO or BAD: an untagged remark; code and text
 #   done        command, status OK, NO or BAD, code (a response code such as AUTHENTICATIONFAILED)
-#               and text. For append, code APPENDUID leaves number = UIDVALIDITY and uid = the UID
+#               and text. For append, code APPENDUID leaves number = UIDVALIDITY and uid = the UID.
+#               For a move that failed after its copy, names: the parts that were done, of copy and
+#               mark
 #   secure      STARTTLS was accepted: start TLS, then call imap_secured
 #   bye         the server is closing; text
 #   refused     the call was not made (nothing was sent, nothing changed): code and text
@@ -94,6 +101,11 @@ pub record Imap:
     idling: Bool
     done_wanted: Bool
     least_uid: Int
+    # The mailbox that is open: "", "read" (nothing in it can be changed) or "write".
+    opened: Text
+    # What a move still has to send, and the parts of it that are done.
+    after: List[Text]
+    moved: List[Text]
     # The line or literal being read, in pieces whose sizes at least halve, and its length.
     parts: List[Bytes]
     held: Int
@@ -124,7 +136,7 @@ fn im_said(kind: Text, code: Text, text: Text) -> ImapEvent:
     return event
 
 pub fn imap_new(limits: ImapLimits) -> Imap:
-    return Imap(limits, "greeting", false, false, [], 0, "", "", [], false, false, 0, [], 0, -1, [], 0, 0)
+    return Imap(limits, "greeting", false, false, [], 0, "", "", [], false, false, 0, "", [], [], [], 0, -1, [], 0, 0)
 
 # The caller's word that the connection is under TLS: at once for a TLS port, or when the handshake
 # after a `secure` event is complete. What came in the clear is forgotten.
@@ -304,7 +316,11 @@ pub fn imap_list(imap: Imap) -> ImapStep:
 fn im_open(imap: Imap, command: Text, word: Text, mailbox: Text) -> ImapStep:
     if im_breaks(mailbox) or mailbox == "":
         return im_refuse(imap, "E_IMAP_ARGUMENT", "a mailbox name is one line")
-    return im_signed_in(imap, command, im_string(imap, im_out(word + " "), mailbox))
+    var step = im_signed_in(imap, command, im_string(imap, im_out(word + " "), mailbox))
+    if step.imap.command == command and imap.command == "":
+        # Asking for another mailbox closes the one that is open, whatever the answer.
+        set step.imap.opened = ""
+    return step
 
 # Opens a mailbox to read only: nothing in it changes by being looked at.
 pub fn imap_examine(imap: Imap, mailbox: Text) -> ImapStep:
@@ -312,6 +328,50 @@ pub fn imap_examine(imap: Imap, mailbox: Text) -> ImapStep:
 
 pub fn imap_select(imap: Imap, mailbox: Text) -> ImapStep:
     return im_open(imap, "select", "SELECT", mailbox)
+
+# Makes a mailbox. The name is as a server writes it, with the delimiter that imap_list gives. One
+# that is there already is `done` with status NO, and the code ALREADYEXISTS from most servers.
+pub fn imap_create(imap: Imap, mailbox: Text) -> ImapStep:
+    if im_breaks(mailbox) or mailbox == "":
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a mailbox name is one line")
+    return im_signed_in(imap, "create", im_string(imap, im_out("CREATE "), mailbox))
+
+# Moves messages of the mailbox that imap_select opened to another one. UIDs that are gone are
+# passed over by the server. One `done` with command move ends it, whichever way the server offers:
+#
+#   MOVE      UID MOVE
+#   UIDPLUS   UID COPY, then UID STORE of \Deleted, then UID EXPUNGE, each for these UIDs alone and
+#             each sent only when the one before it was answered OK
+#
+# With neither, nothing is sent. A connection that ends before `done` leaves every message in at
+# least one of the two mailboxes.
+pub fn imap_move_uids(imap: Imap, uids: List[Int], mailbox: Text) -> ImapStep:
+    if im_breaks(mailbox) or mailbox == "":
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a mailbox name is one line")
+    if len(uids) == 0 or len(uids) > 1000:
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a move names 1 to 1000 UIDs")
+    var shown: List[Text] = []
+    for uid in uids:
+        if uid < 1 or uid > 4294967295:
+            return im_refuse(imap, "E_IMAP_ARGUMENT", "a UID runs from 1 to 4294967295")
+        set shown = list_push(shown, int_to_text(uid))
+    let blocked = im_blocked(imap)
+    if blocked != "":
+        return im_refuse(imap, "E_IMAP_STATE", blocked)
+    if imap.opened == "":
+        return im_refuse(imap, "E_IMAP_STATE", "no mailbox is open")
+    if imap.opened != "write":
+        return im_refuse(imap, "E_IMAP_STATE", "the mailbox is open to read only")
+    let named = text_join(shown, ",")
+    if imap_can(imap, "MOVE"):
+        return im_signed_in(imap, "move", im_string(imap, im_out("UID MOVE " + named + " "), mailbox))
+    if not imap_can(imap, "UIDPLUS"):
+        return im_refuse(imap, "E_IMAP_STATE", "the server cannot move a message safely")
+    var step = im_signed_in(imap, "move", im_string(imap, im_out("UID COPY " + named + " "), mailbox))
+    if step.imap.command == "move":
+        set step.imap.after = ["UID STORE " + named + " +FLAGS.SILENT (\\Deleted)", "UID EXPUNGE " + named]
+        set step.imap.moved = []
+    return step
 
 fn im_range(first: Int, last: Int) -> Text:
     if last == 0:
@@ -447,6 +507,7 @@ fn im_fail(imap: Imap, code: Text, text: Text, send: Bytes, events: List[ImapEve
     set next.state = "failed"
     set next.command = ""
     set next.waiting = []
+    set next.after = []
     set next.parts = []
     set next.pieces = []
     set next.held = 0
@@ -766,6 +827,16 @@ fn im_tagged(imap: Imap, rest: Text) -> ImapStep:
     set next.idling = false
     set next.done_wanted = false
     set next.least_uid = 0
+    set next.after = []
+    set next.moved = []
+    if imap.command == "move" and status == "OK" and len(imap.after) > 0:
+        # A move in parts: the next one, now that this one is done.
+        var step = im_start(next, "move", im_out(imap.after[0]))
+        set step.imap.after = list_slice(imap.after, 1, len(imap.after))
+        set step.imap.moved = list_push(imap.moved, ["copy", "mark"][len(imap.moved)])
+        return step
+    if imap.command == "move" and status != "OK":
+        set event.names = imap.moved
     var events: List[ImapEvent] = []
     if said.code == "CAPABILITY":
         set next.capabilities = im_capabilities(said.argument)
@@ -790,6 +861,10 @@ fn im_tagged(imap: Imap, rest: Text) -> ImapStep:
             set events = list_push(events, im_event("secure"))
         if imap.command == "logout":
             set next.state = "closed"
+        if imap.command == "examine" or imap.command == "select" and said.code == "READ-ONLY":
+            set next.opened = "read"
+        else if imap.command == "select":
+            set next.opened = "write"
     return ImapStep(next, im_none(), events)
 
 fn im_untagged(imap: Imap, pieces: List[ImapPiece], rest: Text) -> ImapStep:

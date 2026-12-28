@@ -156,7 +156,11 @@ fn call_imap(imap: Imap, step: Json) -> ImapStep:
     if name == "since":
         let day = numbers(step, 2)
         return imap_search_since(imap, day[0], day[1], day[2])
+    if name == "move":
+        return imap_move_uids(imap, numbers(step, 3), json_as_text(json_index(step, 2)))
     let given = words(step, 2)
+    if name == "create":
+        return imap_create(imap, given[0])
     if name == "login":
         return imap_login(imap, given[0], given[1])
     if name == "plain":

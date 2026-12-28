@@ -1493,6 +1493,8 @@ std:imap — pub fn imap_authenticate_plain(imap: Imap, user: Text, password: Te
 std:imap — pub fn imap_list(imap: Imap) -> ImapStep
 std:imap — pub fn imap_examine(imap: Imap, mailbox: Text) -> ImapStep
 std:imap — pub fn imap_select(imap: Imap, mailbox: Text) -> ImapStep
+std:imap — pub fn imap_create(imap: Imap, mailbox: Text) -> ImapStep
+std:imap — pub fn imap_move_uids(imap: Imap, uids: List[Int], mailbox: Text) -> ImapStep
 std:imap — pub fn imap_search_uids(imap: Imap, first: Int, last: Int) -> ImapStep
 std:imap — pub fn imap_search_since(imap: Imap, year: Int, month: Int, day: Int) -> ImapStep
 std:imap — pub fn imap_search_address(imap: Imap, address: Text) -> ImapStep
@@ -3124,4 +3126,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:90797a7e21157546fac3ddee796985a87befd6432069b486d2f685c1aa38e942. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:aa68eff6b4c4328ce90af32027a2c4e86d0a07c38abf164f24ae0dfdb67ff6e3. Validated by `cargo xtask agent-reference --check`. -->
