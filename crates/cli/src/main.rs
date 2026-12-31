@@ -1757,7 +1757,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             .map_err(|error| format!("cannot locate the Guion runtime executable: {error}"))?;
         fs::copy(&executable, stage.join("guion"))
             .map_err(|error| format!("cannot copy the Guion runtime: {error}"))?;
-        let rust_notices = copy_rust_notices(executable.parent().unwrap(), &stage)?;
+        let rust_notices = distribution_rust_notices(&executable, &stage)?;
         let (runtime_sha256, runtime_size_bytes) = sha256_path(&stage.join("guion"))?;
         #[cfg(feature = "python-interop")]
         let python_bundle = dependencies::bundle_python(&root, &stage)?;
@@ -2301,6 +2301,27 @@ struct RustNoticeBundle {
     inventory_sha256: String,
     files_sha256: String,
     files_size_bytes: u64,
+}
+
+/// Copies the Rust dependency notices that came with this `guion` into a package. A prepared
+/// distribution keeps them beside the binary; an installed release or wheel, under `share/guion`.
+fn distribution_rust_notices(
+    executable: &Path,
+    package_root: &Path,
+) -> Result<Option<RustNoticeBundle>, String> {
+    let executable = executable
+        .canonicalize()
+        .unwrap_or_else(|_| executable.to_path_buf());
+    let Some(directory) = executable.parent() else {
+        return Ok(None);
+    };
+    match copy_rust_notices(directory, package_root)? {
+        Some(notices) => Ok(Some(notices)),
+        None => match directory.parent() {
+            Some(prefix) => copy_rust_notices(&prefix.join("share/guion"), package_root),
+            None => Ok(None),
+        },
+    }
 }
 
 fn copy_rust_notices(
@@ -6619,10 +6640,30 @@ fn render_runtime(path: &str, artifact: &Artifact, error: &guion_model::RuntimeE
 #[cfg(test)]
 mod tests {
     use super::{
-        add_runtime_profile, copy_rust_notices, function_deprecations, publish_package_stage,
+        add_runtime_profile, copy_rust_notices, distribution_rust_notices, function_deprecations,
+        publish_package_stage,
     };
     use guion_json::json;
     use std::fs;
+
+    #[test]
+    fn an_installed_release_gives_packages_its_rust_notices() {
+        let base = std::env::temp_dir().join(format!("guion-notices-{}", std::process::id()));
+        let licenses = base.join("share/guion/licenses");
+        fs::create_dir_all(licenses.join("rust/a-1.0.0")).unwrap();
+        fs::write(licenses.join("RUST-DEPENDENCIES.md"), "a 1.0.0\n").unwrap();
+        fs::write(licenses.join("rust/a-1.0.0/LICENSE"), "text\n").unwrap();
+        fs::create_dir_all(base.join("bin")).unwrap();
+        fs::write(base.join("bin/guion"), "").unwrap();
+        let app = base.join("app");
+        fs::create_dir_all(&app).unwrap();
+
+        let bundle = distribution_rust_notices(&base.join("bin/guion"), &app).unwrap();
+
+        assert!(bundle.is_some());
+        assert!(app.join("licenses/rust/a-1.0.0/LICENSE").is_file());
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn deprecation_markers_attach_to_the_public_function_below_them() {
