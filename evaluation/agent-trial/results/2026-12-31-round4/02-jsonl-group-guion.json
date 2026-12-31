@@ -1,0 +1,37 @@
+{
+ "task": "02-jsonl-group",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:jsonl",
+  "std:json",
+  "std:text"
+ ],
+ "wall_seconds": 18.9,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "02-jsonl-group-guion.agent.jsonl",
+ "turns": 6,
+ "tokens": {
+  "input": 12,
+  "output": 2576,
+  "cache_read": 88070,
+  "cache_creation": 16301
+ },
+ "cost_usd": 0.09979500000000001,
+ "duration_ms": 18478,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 0,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [],
+ "guion_version": "guion 0.18.0 (artifact format 119, timezone data 2026c)"
+}

@@ -1,0 +1,127 @@
+import "std:crypto"
+import "std:encoding"
+import "std:text"
+
+let HEADER = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+
+record Token:
+    signed: Text
+    claims: Json
+    signature: Bytes
+
+# The bytes of a file without its trailing newlines (LF or CRLF).
+fn read_trimmed(path: Text) -> Result[Bytes, FileError]:
+    let data = read_bytes(path)?
+    let values = bytes_to_ints(data)
+    var end = len(values)
+    while end > 0 and (values[end - 1] == 10 or values[end - 1] == 13):
+        set end -= 1
+    return Ok(bytes_slice(data, 0, end))
+
+fn encode_text(text: Text) -> Text:
+    return base64url_encode_unpadded(bytes_from_text(text))
+
+fn sign(claims: Json, secret: Bytes) -> Text:
+    let signed = encode_text(HEADER) + "." + encode_text(json_stringify(claims))
+    let signature = crypto_hmac_sha256(secret, bytes_from_text(signed))
+    return signed + "." + base64url_encode_unpadded(signature)
+
+fn is_object(value: Json) -> Bool:
+    return text_slice(json_stringify(value), 0, 1) == "{"
+
+# A header or payload part: base64url of a UTF-8 JSON object.
+fn decode_object(part: Text) -> Option[Json]:
+    match base64url_decode_unpadded(part):
+        Err(_):
+            return None
+        Ok(data):
+            match text_from_bytes(data):
+                None:
+                    return None
+                Some(text):
+                    match json_parse(text):
+                        Err(_):
+                            return None
+                        Ok(value):
+                            if is_object(value):
+                                return Some(value)
+                            return None
+
+# None means the token is badly formed.
+fn parse_token(token: Text) -> Option[Token]:
+    let parts = text_split(token, ".")
+    if len(parts) != 3:
+        return None
+    match (decode_object(parts[0]), decode_object(parts[1]), base64url_decode_unpadded(parts[2])):
+        (Some(header), Some(claims), Ok(signature)):
+            match json_try_get_text(header, "alg"):
+                Ok(algorithm):
+                    if algorithm == "HS256":
+                        return Some(Token(parts[0] + "." + parts[1], claims, signature))
+                    return None
+                Err(_):
+                    return None
+        _:
+            return None
+
+fn verify(token: Text, secret: Bytes, now: Int) -> Text:
+    match parse_token(token):
+        None:
+            return "invalid: format"
+        Some(parsed):
+            if not crypto_verify_hmac_sha256(secret, bytes_from_text(parsed.signed), parsed.signature):
+                return "invalid: signature"
+            match json_try_get_int(parsed.claims, "exp"):
+                Ok(expiry):
+                    if expiry <= now:
+                        return "invalid: expired"
+                Err(_):
+                    pass
+            return "valid " + json_stringify(parsed.claims)
+
+fn fail(message: Text) -> Int:
+    eprint(message)
+    return 2
+
+fn run_sign(claims_path: Text, secret_path: Text) -> Int:
+    match (read_text(claims_path), read_trimmed(secret_path)):
+        (Ok(source), Ok(secret)):
+            match json_parse(source):
+                Ok(claims):
+                    if not is_object(claims):
+                        return fail("the claims must be a JSON object")
+                    print(sign(claims, secret))
+                    return 0
+                Err(problem):
+                    return fail(f"cannot parse the claims: {problem.message}")
+        _:
+            return fail("cannot read the input files")
+
+fn run_verify(token_path: Text, secret_path: Text, now_text: Text) -> Int:
+    match (read_trimmed(token_path), read_trimmed(secret_path), text_parse_int(now_text)):
+        (Ok(data), Ok(secret), Ok(now)):
+            match text_from_bytes(data):
+                Some(token):
+                    print(verify(token, secret, now))
+                None:
+                    print("invalid: format")
+            return 0
+        _:
+            return fail("cannot read the input files or NOW is not an integer")
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) == 3 and arguments[0] == "sign":
+        return run_sign(arguments[1], arguments[2])
+    if len(arguments) == 4 and arguments[0] == "verify":
+        return run_verify(arguments[1], arguments[2], arguments[3])
+    return fail("usage: PROGRAM sign claims.json secret.txt | verify token.txt secret.txt NOW")
+
+fn test_round_trip() -> Unit:
+    let secret = bytes_from_text("s")
+    let token = sign(unwrap(json_parse("{\"exp\":10,\"a\":\"é\"}")), secret)
+    assert(verify(token, secret, 9) == "valid {\"a\":\"é\",\"exp\":10}")
+    assert(verify(token, secret, 10) == "invalid: expired")
+    assert(verify(token, bytes_from_text("t"), 10) == "invalid: signature")
+    assert(verify(token + "=", secret, 9) == "invalid: format")
+    assert(verify("a.b", secret, 9) == "invalid: format")

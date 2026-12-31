@@ -1,0 +1,4 @@
+[project]
+name = "trial-work-c-8wdl47"
+version = "0.1.0"
+entry = "src/main.gu"

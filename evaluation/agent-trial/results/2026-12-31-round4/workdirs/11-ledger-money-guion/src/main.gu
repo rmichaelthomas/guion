@@ -1,0 +1,162 @@
+import "std:csv"
+import "std:text"
+
+# std:decimal rounds to 34 digits, so amounts are held as exact scaled Ints.
+# The value is units / 10^places.
+record Exact:
+    units: Int
+    places: Int
+
+fn power_of_ten(n: Int) -> Int:
+    var result = 1
+    for i in range(0, n):
+        set result = result * 10
+    return result
+
+fn is_digits(text: Text) -> Bool:
+    for ch in text_chars(text):
+        if not (ch in "0123456789"):
+            return false
+    return true
+
+# Accepts [+-] digits [. digits] [(e|E) [+-] digits].
+fn parse_exact(raw: Text) -> Option[Exact]:
+    var body = text_lower(text_trim(raw))
+    var exponent = 0
+    let parts = text_split(body, "e")
+    if len(parts) > 2:
+        return None
+    if len(parts) == 2:
+        set body = parts[0]
+        match text_parse_int(parts[1]):
+            Ok(value):
+                set exponent = value
+            Err(_):
+                return None
+    var sign = 1
+    if text_starts_with(body, "-") or text_starts_with(body, "+"):
+        if text_starts_with(body, "-"):
+            set sign = -1
+        set body = text_slice(body, 1, len(body))
+    let halves = text_split(body, ".")
+    if len(halves) > 2:
+        return None
+    var fraction = ""
+    if len(halves) == 2:
+        set fraction = halves[1]
+    let digits = halves[0] + fraction
+    if digits == "" or not is_digits(digits):
+        return None
+    match text_parse_int(digits):
+        Err(_):
+            return None
+        Ok(value):
+            let places = len(fraction) - exponent
+            if places < 0:
+                return Some(Exact(sign * value * power_of_ten(0 - places), 0))
+            return Some(Exact(sign * value, places))
+
+# The value in whole cents, ties going to the even cent.
+fn to_cents(value: Exact) -> Int:
+    if value.places <= 2:
+        return value.units * power_of_ten(2 - value.places)
+    let divisor = power_of_ten(value.places - 2)
+    var magnitude = value.units
+    if magnitude < 0:
+        set magnitude = 0 - magnitude
+    var cents = magnitude // divisor
+    let twice = (magnitude % divisor) * 2
+    if twice > divisor or (twice == divisor and cents % 2 == 1):
+        set cents += 1
+    if value.units < 0:
+        return 0 - cents
+    return cents
+
+fn money(cents: Int) -> Text:
+    var magnitude = cents
+    var sign = ""
+    if cents < 0:
+        set magnitude = 0 - cents
+        set sign = "-"
+    var fraction = int_to_text(magnitude % 100)
+    if len(fraction) < 2:
+        set fraction = "0" + fraction
+    return f"{sign}{magnitude // 100}.{fraction}"
+
+fn run(path: Text) -> Result[Unit, FileError]:
+    let reader = csv_open_reader(path)?
+    var header: List[Text] = []
+    var account_at = -1
+    var amount_at = -1
+    var rate_at = -1
+    var totals: Map[Text, Int] = {}
+    while true:
+        match csv_next_row(reader)?:
+            None:
+                break
+            Some(row):
+                let fields = row.fields
+                if len(fields) == 0 or (len(fields) == 1 and text_trim(fields[0]) == ""):
+                    continue
+                if len(header) == 0:
+                    for name in fields:
+                        set header = list_push(header, text_trim(text_replace(name, "\u{feff}", "")))
+                    match list_index_of(header, "account"):
+                        Some(i):
+                            set account_at = i
+                        None:
+                            pass
+                    match list_index_of(header, "amount"):
+                        Some(i):
+                            set amount_at = i
+                        None:
+                            pass
+                    match list_index_of(header, "rate"):
+                        Some(i):
+                            set rate_at = i
+                        None:
+                            pass
+                    if account_at < 0 or amount_at < 0 or rate_at < 0:
+                        eprint("missing column in header")
+                        assert(false, "missing column in header")
+                    continue
+                assert(len(fields) == len(header), f"wrong field count on line {row.start_line}")
+                match parse_exact(fields[amount_at]):
+                    None:
+                        assert(false, f"bad amount on line {row.start_line}")
+                    Some(amount):
+                        match parse_exact(fields[rate_at]):
+                            None:
+                                assert(false, f"bad rate on line {row.start_line}")
+                            Some(rate):
+                                let cents = to_cents(Exact(amount.units * rate.units, amount.places + rate.places))
+                                let account = fields[account_at]
+                                if account in totals:
+                                    set totals[account] += cents
+                                else:
+                                    set totals[account] = cents
+    var grand = 0
+    for account, cents in totals:
+        print(f"{account} {money(cents)}")
+        set grand += cents
+    print(f"TOTAL {money(grand)}")
+    return Ok(())
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        eprint("usage: PROGRAM ledger.csv")
+        return 2
+    match run(arguments[0]):
+        Ok(_):
+            return 0
+        Err(problem):
+            eprint(problem.message)
+            return 1
+
+fn test_rounding() -> Unit:
+    assert(to_cents(Exact(125, 3)) == 12)
+    assert(to_cents(Exact(135, 3)) == 14)
+    assert(to_cents(Exact(-125, 3)) == -12)
+    assert(money(-5) == "-0.05")
+    assert(money(to_cents(Exact(-1, 3))) == "0.00")

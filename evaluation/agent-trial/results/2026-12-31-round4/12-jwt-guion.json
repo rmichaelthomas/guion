@@ -1,0 +1,40 @@
+{
+ "task": "12-jwt",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:crypto",
+  "std:encoding",
+  "std:json",
+  "std:text"
+ ],
+ "wall_seconds": 36.1,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "12-jwt-guion.agent.jsonl",
+ "turns": 7,
+ "tokens": {
+  "input": 14,
+  "output": 5157,
+  "cache_read": 128423,
+  "cache_creation": 25139
+ },
+ "cost_usd": 0.1649963,
+ "duration_ms": 35674,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 0,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 7,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:4:335: error[E_STRING_ESCAPE]: Unicode escapes must use braces with hexadecimal digits, such as `\\u{00e9}`; for a backslash and a `u` in the text itself, write `\\\\u`"
+ ],
+ "guion_version": "guion 0.18.0 (artifact format 119, timezone data 2026c)"
+}

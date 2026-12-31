@@ -1,0 +1,82 @@
+import "std:csv"
+import "std:text"
+
+record Total:
+    region: Text
+    orders: Int
+    cents: Int
+
+fn compare_totals(a: Total, b: Total) -> Int:
+    if a.cents != b.cents:
+        if a.cents > b.cents:
+            return -1
+        return 1
+    if a.region < b.region:
+        return -1
+    if a.region > b.region:
+        return 1
+    return 0
+
+fn column(header: List[Text], name: Text) -> Result[Int, FileError]:
+    for index, field in enumerate(header):
+        # A UTF-8 byte order mark may precede the first name.
+        if text_replace(field, "\u{feff}", "") == name:
+            return Ok(index)
+    eprint(f"missing column: {name}")
+    return text_parse_int("missing column")
+
+fn report(path: Text) -> Result[Text, FileError]:
+    let reader = csv_open_reader(path)?
+    var header: List[Text] = []
+    var region_at = 0
+    var status_at = 0
+    var quantity_at = 0
+    var price_at = 0
+    var orders: Map[Text, Int] = {}
+    var cents: Map[Text, Int] = {}
+    while true:
+        match csv_next_row(reader)?:
+            None:
+                break
+            Some(row):
+                let fields = row.fields
+                if len(fields) == 0 or (len(fields) == 1 and fields[0] == ""):
+                    continue
+                if len(header) == 0:
+                    set header = fields
+                    set region_at = column(header, "region")?
+                    set status_at = column(header, "status")?
+                    set quantity_at = column(header, "quantity")?
+                    set price_at = column(header, "unit_price_cents")?
+                    continue
+                if fields[status_at] == "cancelled":
+                    continue
+                let region = fields[region_at]
+                let amount = text_parse_int(fields[quantity_at])? * text_parse_int(fields[price_at])?
+                if region in orders:
+                    set orders[region] += 1
+                    set cents[region] += amount
+                else:
+                    set orders[region] = 1
+                    set cents[region] = amount
+    var totals: List[Total] = []
+    for region, count in orders:
+        set totals = list_push(totals, Total(region, count, cents[region]))
+    var rows: List[List[Text]] = [["region", "orders", "total_cents"]]
+    for total in sort_by(totals, compare_totals):
+        set rows = list_push(rows, [total.region, to_text(total.orders), to_text(total.cents)])
+    return csv_encode(rows)
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        eprint("usage: PROGRAM orders.csv")
+        return 2
+    match report(arguments[0]):
+        Ok(output):
+            # print supplies the newline that csv_encode leaves off the last row.
+            print(output)
+            return 0
+        Err(problem):
+            eprint(problem.message)
+            return 1

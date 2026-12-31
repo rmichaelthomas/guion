@@ -1,0 +1,31 @@
+{
+ "task": "03-xlsx-summary",
+ "language": "python",
+ "model": "sonnet",
+ "reference": null,
+ "stub": false,
+ "needs": [
+  "std:workbook"
+ ],
+ "wall_seconds": 13.1,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "03-xlsx-summary-python.agent.jsonl",
+ "turns": 4,
+ "tokens": {
+  "input": 8,
+  "output": 1752,
+  "cache_read": 35458,
+  "cache_creation": 5137
+ },
+ "cost_usd": 0.0416298,
+ "duration_ms": 12516,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.18.0 (artifact format 119, timezone data 2026c)"
+}

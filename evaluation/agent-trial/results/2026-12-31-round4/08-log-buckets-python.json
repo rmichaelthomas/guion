@@ -1,0 +1,32 @@
+{
+ "task": "08-log-buckets",
+ "language": "python",
+ "model": "sonnet",
+ "reference": null,
+ "stub": false,
+ "needs": [
+  "std:fs",
+  "std:regex"
+ ],
+ "wall_seconds": 11.6,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "08-log-buckets-python.agent.jsonl",
+ "turns": 4,
+ "tokens": {
+  "input": 8,
+  "output": 1607,
+  "cache_read": 33962,
+  "cache_creation": 3591
+ },
+ "cost_usd": 0.03384619999999999,
+ "duration_ms": 11023,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.18.0 (artifact format 119, timezone data 2026c)"
+}
