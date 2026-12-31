@@ -1,4 +1,5 @@
-//! `guion run PATH -- ARGS` keeps the separator to itself, and `guion new` takes an empty folder.
+//! `guion run PATH -- ARGS` keeps the separator to itself, and `guion new` takes a folder that
+//! is there already.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -56,7 +57,7 @@ fn the_separator_after_the_path_is_not_an_argument() {
 }
 
 #[test]
-fn new_takes_an_empty_folder_and_refuses_a_full_one() {
+fn new_takes_an_empty_folder_and_a_library_refuses_a_full_one() {
     let scratch = Scratch::new("new-empty");
     std::fs::create_dir(scratch.0.join("made")).unwrap();
     std::fs::create_dir(scratch.0.join("shared")).unwrap();
@@ -77,7 +78,6 @@ fn new_takes_an_empty_folder_and_refuses_a_full_one() {
     std::fs::write(scratch.0.join("full/notes.txt"), "keep").unwrap();
     std::fs::write(scratch.0.join("file"), "keep").unwrap();
     for (args, say) in [
-        (vec!["new", "full"], "folder is not empty"),
         (vec!["new", "--lib", "full"], "folder is not empty"),
         (vec!["new", "file"], "is not a folder"),
     ] {
@@ -90,6 +90,55 @@ fn new_takes_an_empty_folder_and_refuses_a_full_one() {
         );
     }
     assert!(!scratch.0.join("full/guion.toml").exists());
+}
+
+#[test]
+fn new_sets_up_a_project_in_a_folder_that_has_files() {
+    let scratch = Scratch::new("new-in-place");
+    std::fs::write(scratch.0.join("brief.md"), "keep").unwrap();
+    std::fs::write(scratch.0.join("README.md"), "mine").unwrap();
+    let output = guion(&scratch, &["new", "."]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("wrote guion.toml and src/main.gu"));
+    assert_eq!(read(&scratch, "brief.md"), "keep");
+    assert_eq!(read(&scratch, "README.md"), "mine");
+    assert!(read(&scratch, "guion.toml").contains("entry = \"src/main.gu\""));
+    let output = guion(&scratch, &["test"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+
+    // A second time there is a manifest, and nothing is written.
+    let manifest = read(&scratch, "guion.toml");
+    std::fs::remove_file(scratch.0.join("src/main.gu")).unwrap();
+    let output = guion(&scratch, &["new", "."]);
+    assert!(!output.status.success());
+    assert!(
+        text(&output.stderr).contains("already has a guion.toml"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert_eq!(read(&scratch, "guion.toml"), manifest);
+    assert!(!scratch.0.join("src/main.gu").exists());
+
+    // A source file that is there is kept, and a folder may be named.
+    std::fs::create_dir_all(scratch.0.join("has-code/src")).unwrap();
+    std::fs::write(scratch.0.join("has-code/src/main.gu"), "# mine\n").unwrap();
+    let output = guion(&scratch, &["new", "has-code"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("kept the src/main.gu"));
+    assert_eq!(read(&scratch, "has-code/src/main.gu"), "# mine\n");
+    assert!(read(&scratch, "has-code/guion.toml").contains("name = \"has-code\""));
+
+    // `src` as a file leaves the folder as it was.
+    std::fs::create_dir(scratch.0.join("odd")).unwrap();
+    std::fs::write(scratch.0.join("odd/src"), "keep").unwrap();
+    let output = guion(&scratch, &["new", "odd"]);
+    assert!(!output.status.success());
+    assert!(!scratch.0.join("odd/guion.toml").exists());
+    assert_eq!(read(&scratch, "odd/src"), "keep");
+}
+
+fn read(scratch: &Scratch, path: &str) -> String {
+    std::fs::read_to_string(scratch.0.join(path)).unwrap()
 }
 
 #[test]

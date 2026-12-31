@@ -58,7 +58,8 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|terms|doctor|install|publish|yank|token|lsp|mcp|repl|cache> [path]";
 
 const HELP: &str = "\
-new        create a project (guion new <dir>, or --lib for a library)
+new        create a project (guion new <dir>, or --lib for a library); `guion new .` in a
+           folder with files adds guion.toml and src/main.gu and changes nothing there
 check      compile a source file or project and report problems without running it
 fmt        format source (--check reports unformatted files)
 lint       report unused imports and locals and unreachable statements
@@ -334,32 +335,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             return Err("usage: guion new <directory> | guion new --lib <directory>".into());
         };
         let root = std::path::Path::new(name);
-        refuse_unless_new_or_empty(root)?;
-        fs::create_dir_all(root.join("src")).map_err(|e| format!("cannot create project: {e}"))?;
-        // `guion new .` has no name in the path as written.
-        let named = match root.file_name() {
-            Some(_) => root.to_path_buf(),
-            None => root
-                .canonicalize()
-                .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?,
-        };
-        let project_name = project_name(&named);
-        let source = "fn main() -> Int:\n    print(\"Hello, Guion!\")\n    return 0\n\nfn test_starter() -> Unit:\n    assert(1 + 1 == 2)\n";
-        fs::write(root.join("src/main.gu"), source)
-            .map_err(|e| format!("cannot write starter source: {e}"))?;
-        fs::write(
-            root.join("guion.toml"),
-            format!("[project]\nname = \"{project_name}\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n"),
-        )
-        .map_err(|e| format!("cannot write project manifest: {e}"))?;
-        fs::write(
-            root.join("README.md"),
-            format!(
-                "# {project_name}\n\nA small Guion project. Start with `guion check`, `guion test`, and `guion run src/main.gu`. Generate API documentation with `guion doc src/main.gu`; the language reference is included with your Guion installation.\n"
-            ),
-        )
-        .map_err(|e| format!("cannot write project guide: {e}"))?;
-        println!("created {}", root.display());
+        println!("{}", create_project(root)?);
         return Ok(ExitCode::SUCCESS);
     }
     if command == "install" {
@@ -5834,7 +5810,85 @@ fn resolve_target(input: &str) -> Result<(std::path::PathBuf, std::path::PathBuf
     Ok((source, root))
 }
 
-/// `guion new` writes into a folder it makes or into an empty one, never over anything.
+/// `guion new DIRECTORY`: a starter project in a folder it makes or in an empty one. A folder that
+/// already has files is set up in place: only `guion.toml` and `src/main.gu` are written, each only
+/// where there is none, and nothing there is changed.
+fn create_project(root: &Path) -> Result<String, String> {
+    if root.exists() && !root.is_dir() {
+        return Err(format!(
+            "project path already exists and is not a folder: {}",
+            root.display()
+        ));
+    }
+    let in_place = root.is_dir()
+        && fs::read_dir(root)
+            .map_err(|error| format!("cannot read {}: {error}", root.display()))?
+            .next()
+            .is_some();
+    let manifest = root.join("guion.toml");
+    // A link that leads nowhere is still something that is there.
+    if fs::symlink_metadata(&manifest).is_ok() {
+        return Err(format!(
+            "{} already has a guion.toml, so it is a project already; nothing was changed",
+            root.display()
+        ));
+    }
+    let sources = root.join("src");
+    if fs::symlink_metadata(&sources).is_ok() && !sources.is_dir() {
+        return Err(format!(
+            "{} is not a folder; nothing was changed",
+            sources.display()
+        ));
+    }
+    fs::create_dir_all(&sources).map_err(|e| format!("cannot create project: {e}"))?;
+    // `guion new .` has no name in the path as written.
+    let named = match root.file_name() {
+        Some(_) => root.to_path_buf(),
+        None => root
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?,
+    };
+    let project_name = project_name(&named);
+    let entry = sources.join("main.gu");
+    let kept_entry = fs::symlink_metadata(&entry).is_ok();
+    if !kept_entry {
+        let source = "fn main() -> Int:\n    print(\"Hello, Guion!\")\n    return 0\n\nfn test_starter() -> Unit:\n    assert(1 + 1 == 2)\n";
+        write_new_file(&entry, source).map_err(|e| format!("cannot write starter source: {e}"))?;
+    }
+    write_new_file(
+        &manifest,
+        &format!("[project]\nname = \"{project_name}\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n"),
+    )
+    .map_err(|e| format!("cannot write project manifest: {e}"))?;
+    if in_place {
+        let wrote = if kept_entry {
+            "wrote guion.toml and kept the src/main.gu that was there"
+        } else {
+            "wrote guion.toml and src/main.gu"
+        };
+        return Ok(format!("set up a project in {}: {wrote}", root.display()));
+    }
+    write_new_file(
+        &root.join("README.md"),
+        &format!(
+            "# {project_name}\n\nA small Guion project. Start with `guion check`, `guion test`, and `guion run src/main.gu`. Generate API documentation with `guion doc src/main.gu`; the language reference is included with your Guion installation.\n"
+        ),
+    )
+    .map_err(|e| format!("cannot write project guide: {e}"))?;
+    Ok(format!("created {}", root.display()))
+}
+
+/// Writes a file only where nothing is, a link included.
+fn write_new_file(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(text.as_bytes())
+}
+
+/// `guion new --lib` writes into a folder it makes or into an empty one, never over anything.
 pub(crate) fn refuse_unless_new_or_empty(root: &Path) -> Result<(), String> {
     if !root.exists() {
         return Ok(());
@@ -5849,7 +5903,7 @@ pub(crate) fn refuse_unless_new_or_empty(root: &Path) -> Result<(), String> {
         fs::read_dir(root).map_err(|error| format!("cannot read {}: {error}", root.display()))?;
     if entries.next().is_some() {
         return Err(format!(
-            "folder is not empty: {}; `guion new` needs a new folder or an empty one",
+            "folder is not empty: {}; `guion new --lib` needs a new folder or an empty one",
             root.display()
         ));
     }

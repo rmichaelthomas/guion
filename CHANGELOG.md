@@ -5,6 +5,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 ## Unreleased
 
 - The npm package is named `guion-lang` (`npm install --global guion-lang`); the command it installs is `guion`. npm refuses the name `guion` as too similar to another package. 0.18.0 is on npm under this name.
+- `guion new .`, or `guion new` with a folder that has files and no `guion.toml`, sets up a project in place: it writes `guion.toml` and `src/main.gu` only where there is none and overwrites nothing. The core reference shows the smallest `guion.toml`.
 
 ## 0.18.0 — 2026-12-31
 

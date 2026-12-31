@@ -15,11 +15,21 @@ Guion is typed and compiled, with one command, `guion`. It looks a little like P
 
 ```sh
 guion new DIR                 # guion.toml, README.md, src/main.gu with one test
+guion new .                   # the folder you are in, files and all: adds what is missing, overwrites nothing
 guion check                   # compile only; --json gives a stable code, line and column
 guion test                    # run the test_* functions
 guion run . [ARGS...]         # run main; args() gives ARGS
 guion fmt src/main.gu         # format
 guion lint src/main.gu        # unused imports and locals, unreachable statements
+```
+
+`guion.toml` can be written by hand; this is all it needs:
+
+```toml
+[project]
+name = "my-tool"
+version = "0.1.0"
+entry = "src/main.gu"
 ```
 
 A test is a zero-argument `Unit` function named `test_*` that uses `assert(condition)` or `assert(condition, "message")`.
