@@ -1,22 +1,31 @@
 # Start here: programming Guion
 
-This guide is for an agent that has the Guion repository and needs to build a small program without relying on this conversation. Guion is pre-release; the [current status](../status.md) describes what is and is not verified.
+This guide is for an agent that needs to build a small program in Guion without relying on this conversation. Guion is pre-release; the [current status](../status.md) describes what is and is not verified.
 
 For a compact, single-file syntax, signature, effect, error-code, and recipe reference, see the [Guion agent reference](guion-reference.md).
 
-## Build the Guion command
+## Get the `guion` command
 
-From the repository root, Rust and Cargo build the CLI. Python is not required to compile or run a core Guion program.
+On macOS, and on Linux with glibc (release archives are built and verified for Debian 12):
 
 ```sh
-cargo run --locked -p guion-cli -- --version
-cargo run --locked -p guion-cli -- new /tmp/hello-guion
-cargo run --locked -p guion-cli -- check /tmp/hello-guion/src/main.gu
-cargo run --locked -p guion-cli -- test /tmp/hello-guion/src/main.gu
-cargo run --locked -p guion-cli -- run /tmp/hello-guion
+curl -fsSL https://raw.githubusercontent.com/rmichaelthomas/guion/main/distribution/get-guion.sh | sh
 ```
 
-The starter prints `Hello, Guion!`. Cargo builds the Guion tool; normal Guion source runs use the in-process Rust compiler. Guion has compiled itself, and that compiler is kept as a historical proof that nothing builds or checks. Do not use Python to compile Guion source.
+The script downloads the latest release for the machine, checks its SHA-256 and installs it under `~/.local`, so `~/.local/bin` must be on `PATH`. On Windows, download the `.zip` from the [releases page](https://github.com/rmichaelthomas/guion/releases). No Rust is needed, and Python is not required to compile or run a core Guion program. To build from this repository instead, see [Build from source](#build-from-source).
+
+## First program
+
+```sh
+guion --version
+guion new hello-guion
+cd hello-guion
+guion check
+guion test
+guion run .
+```
+
+The starter prints `Hello, Guion!`. Normal Guion source runs use the compiler inside the `guion` binary. Guion has compiled itself, and that compiler is kept as a historical proof that nothing builds or checks. Do not use Python to compile Guion source.
 
 ## Mental model
 
@@ -48,18 +57,22 @@ For text files, import `std:fs` and use `fs_read_text(path)` when you want files
 
 ## Everyday commands
 
-From the repository root, use the full project path with the source checkout:
+From inside the project directory:
 
 ```sh
-cargo run --locked -p guion-cli -- fmt /tmp/hello-guion/src/main.gu
-cargo run --locked -p guion-cli -- lint /tmp/hello-guion/src/main.gu
-cargo run --locked -p guion-cli -- test /tmp/hello-guion/src/main.gu
-cargo run --locked -p guion-cli -- build /tmp/hello-guion/src/main.gu
-cargo run --locked -p guion-cli -- package /tmp/hello-guion --output /tmp/hello-package
-cargo run --locked -p guion-cli -- verify-package /tmp/hello-package
+guion fmt src/main.gu
+guion lint src/main.gu
+guion test
+guion doc std:json
+guion doc src/main.gu
+guion build src/main.gu
+guion package . --output ../hello-package
+guion verify-package ../hello-package
 ```
 
-When using an installed `guion` command from inside the project directory, use the relative path `src/main.gu` and `.` for the project. For a structured command result, add `--json` where supported. For example, use `guion check --json src/main.gu`, `guion run --json src/main.gu`, and `guion doc --json src/main.gu`. Check and run diagnostics return a stable code and source location in JSON. The current report kinds and versions are in [`index.json`](index.json); their envelope schema and source-backed integration tests are linked there.
+`check`, `test` and `run` accept a source file or a project directory. For a structured command result, add `--json` where supported. For example, use `guion check --json src/main.gu`, `guion run --json src/main.gu`, and `guion doc --json src/main.gu`. Check and run diagnostics return a stable code and source location in JSON. The current report kinds and versions are in [`index.json`](index.json); their envelope schema and source-backed integration tests are linked there.
+
+An agent host can also reach `check`, `fmt`, `doc`, `inspect` and the reference through [`guion mcp`](mcp.md).
 
 `guion run` reuses a project-local compiled source cache when its source graph, lock state, standard library, compiler identity, target, and runtime grants match. The cache is stored under `.guion/cache/` and is ignored by Git. Use `guion run --no-cache TARGET` to force source compilation, or `guion cache clean [PROJECT]` to remove Guion-managed cache entries. Deleting `.guion/cache/` is safe; Guion recreates entries as needed.
 
@@ -82,3 +95,14 @@ For offline app packaging, provide an installed matching interpreter with `GUION
 ## Runnable agent recipes
 
 [`recipes.md`](recipes.md) links to five runnable programs: file/data processing, HTTP with a host grant, SQLite plus TOML, bounded concurrent work, and four deliberate failure paths. Their paths and expected outputs also appear in [`index.json`](index.json).
+
+## Build from source
+
+This is for an agent working on the repository, or one that needs a change newer than the latest release. From the repository root, with Rust and Cargo:
+
+```sh
+cargo build --release --locked -p guion-cli
+./target/release/guion --version
+```
+
+Use `./target/release/guion` wherever this guide says `guion`, or run it through Cargo: `cargo run --locked -p guion-cli -- check path/to/main.gu`.
