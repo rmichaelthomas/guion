@@ -449,3 +449,105 @@ pub fn crypto_md5(data: Bytes) -> Bytes:
         set out = list_push(out, part // 65536 % 256)
         set out = list_push(out, part // 16777216)
     return bytes_from_ints(out)
+
+# ---- SHA-384 and the longer HMACs (std:jwt's HS384 and HS512) ----------------------------------
+#
+# crypto_sha384 is SHA-384 (FIPS 180-4), written here in Guion: it digests a value held in memory and
+# returns 48 bytes. crypto_hmac_sha384 and crypto_hmac_sha512 are HMAC (RFC 2104) over SHA-384 and
+# SHA-512 and return 48 and 64 bytes. crypto_bytes_equal compares two values in a time that depends on
+# their lengths and not on where they first differ, which is how a received MAC is checked.
+
+fn sha384_constants() -> List[Int]:
+    return [4794697086780616226, 8158064640168781261, 13096744586834688815, 16840607885511220156, 4131703408338449720, 6480981068601479193, 10538285296894168987, 12329834152419229976, 15566598209576043074, 1334009975649890238, 2608012711638119052, 6128411473006802146, 8268148722764581231, 9286055187155687089, 11230858885718282805, 13951009754708518548, 16472876342353939154, 17275323862435702243, 1135362057144423861, 2597628984639134821, 3308224258029322869, 5365058923640841347, 6679025012923562964, 8573033837759648693, 10970295158949994411, 12119686244451234320, 12683024718118986047, 13788192230050041572, 14330467153632333762, 15395433587784984357, 489312712824947311, 1452737877330783856, 2861767655752347644, 3322285676063803686, 5560940570517711597, 5996557281743188959, 7280758554555802590, 8532644243296465576, 9350256976987008742, 10552545826968843579, 11727347734174303076, 12113106623233404929, 14000437183269869457, 14369950271660146224, 15101387698204529176, 15463397548674623760, 17586052441742319658, 1182934255886127544, 1847814050463011016, 2177327727835720531, 2830643537854262169, 3796741975233480872, 4115178125766777443, 5681478168544905931, 6601373596472566643, 7507060721942968483, 8399075790359081724, 8693463985226723168, 9568029438360202098, 10144078919501101548, 10430055236837252648, 11840083180663258601, 13761210420658862357, 14299343276471374635, 14566680578165727644, 15097957966210449927, 16922976911328602910, 17689382322260857208, 500013540394364858, 748580250866718886, 1242879168328830382, 1977374033974150939, 2944078676154940804, 3659926193048069267, 4368137639120453308, 4836135668995329356, 5532061633213252278, 6448918945643986474, 6902733635092675308, 7801388544844847127]
+
+pub fn crypto_sha384(data: Bytes) -> Bytes:
+    let mask = 18446744073709551615
+    let round_constants = sha384_constants()
+    let message = bytes_to_ints(data)
+    let length = len(message)
+    var padded = message
+    set padded = list_push(padded, 128)
+    while len(padded) % 128 != 112:
+        set padded = list_push(padded, 0)
+    for index in range(16):
+        set padded = list_push(padded, int_and(int_shift_right(length * 8, (15 - index) * 8), 255))
+    var state = [14680500436340154072, 7105036623409894663, 10473403895298186519, 1526699215303891257, 7436329637833083697, 10282925794625328401, 15784041429090275239, 5167115440072839076]
+    var start = 0
+    while start < len(padded):
+        var words: List[Int] = []
+        for index in range(16):
+            var word = 0
+            for offset in range(8):
+                set word = int_or(int_shift_left(word, 8), padded[start + index * 8 + offset])
+            set words = list_push(words, word)
+        for index in range(16, 80):
+            let early = words[index - 15]
+            let late = words[index - 2]
+            let low = int_xor(int_xor(int_rotate_right(early, 1, 64), int_rotate_right(early, 8, 64)), int_shift_right(early, 7))
+            let high = int_xor(int_xor(int_rotate_right(late, 19, 64), int_rotate_right(late, 61, 64)), int_shift_right(late, 6))
+            set words = list_push(words, int_and(words[index - 16] + low + words[index - 7] + high, mask))
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
+        for index in range(80):
+            let upper = int_xor(int_xor(int_rotate_right(e, 14, 64), int_rotate_right(e, 18, 64)), int_rotate_right(e, 41, 64))
+            let choose = int_xor(int_and(e, f), int_and(int_xor(e, mask), g))
+            let first = h + upper + choose + round_constants[index] + words[index]
+            let lower = int_xor(int_xor(int_rotate_right(a, 28, 64), int_rotate_right(a, 34, 64)), int_rotate_right(a, 39, 64))
+            let majority = int_xor(int_xor(int_and(a, b), int_and(a, c)), int_and(b, c))
+            set h = g
+            set g = f
+            set f = e
+            set e = int_and(d + first, mask)
+            set d = c
+            set c = b
+            set b = a
+            set a = int_and(first + lower + majority, mask)
+        set state = [int_and(state[0] + a, mask), int_and(state[1] + b, mask), int_and(state[2] + c, mask), int_and(state[3] + d, mask), int_and(state[4] + e, mask), int_and(state[5] + f, mask), int_and(state[6] + g, mask), int_and(state[7] + h, mask)]
+        set start += 128
+    var digest: List[Int] = []
+    for index in range(6):
+        for offset in range(8):
+            set digest = list_push(digest, int_and(int_shift_right(state[index], (7 - offset) * 8), 255))
+    return bytes_from_ints(digest)
+
+# HMAC over a hash with 128-byte blocks. `longer` picks SHA-512 over SHA-384.
+fn hmac_wide(key: Bytes, body: Bytes, longer: Bool) -> Bytes:
+    var block = bytes_to_ints(key)
+    if len(block) > 128:
+        if longer:
+            set block = bytes_to_ints(crypto_sha512(key))
+        else:
+            set block = bytes_to_ints(crypto_sha384(key))
+    while len(block) < 128:
+        set block = list_push(block, 0)
+    var inner: List[Int] = []
+    var outer: List[Int] = []
+    for byte in block:
+        set inner = list_push(inner, int_xor(byte, 54))
+        set outer = list_push(outer, int_xor(byte, 92))
+    let message = bytes_join([bytes_from_ints(inner), body])
+    if longer:
+        return crypto_sha512(bytes_join([bytes_from_ints(outer), crypto_sha512(message)]))
+    return crypto_sha384(bytes_join([bytes_from_ints(outer), crypto_sha384(message)]))
+
+pub fn crypto_hmac_sha384(key: Bytes, body: Bytes) -> Bytes:
+    return hmac_wide(key, body, false)
+
+pub fn crypto_hmac_sha512(key: Bytes, body: Bytes) -> Bytes:
+    return hmac_wide(key, body, true)
+
+pub fn crypto_bytes_equal(left: Bytes, right: Bytes) -> Bool:
+    let first = bytes_to_ints(left)
+    let second = bytes_to_ints(right)
+    if len(first) != len(second):
+        return false
+    var difference = 0
+    for index in range(len(first)):
+        set difference = int_or(difference, int_xor(first[index], second[index]))
+    return difference == 0

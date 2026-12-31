@@ -19,6 +19,31 @@ pub fn base64url_decode(text: Text) -> Result[Bytes, StdError]:
         return Ok(unwrap(decoded))
     return Err(std_error("E_BASE64_INVALID", "text is not valid padded URL-safe base64"))
 
+# base64url without the trailing `=` (RFC 4648 section 5 and RFC 7515 section 2), as JSON Web Tokens,
+# WebAuthn and most URL-borne values write it. The decoder is strict: it accepts exactly what the
+# encoder writes, so padding, `+`, `/`, white space, a length that cannot occur and unused bits that
+# are not zero are all E_BASE64_INVALID.
+pub fn base64url_encode_unpadded(data: Bytes) -> Text:
+    let padded = native_base64url_encode(data)
+    let spare = len(data) % 3
+    if spare == 0:
+        return padded
+    return text_slice(padded, 0, len(padded) - 3 + spare)
+
+pub fn base64url_decode_unpadded(text: Text) -> Result[Bytes, StdError]:
+    let spare = len(text) % 4
+    var padded = text
+    if spare == 2:
+        set padded = text + "=="
+    if spare == 3:
+        set padded = text + "="
+    let decoded = native_base64url_decode(padded)
+    if is_some(decoded):
+        let data = unwrap(decoded)
+        if base64url_encode_unpadded(data) == text:
+            return Ok(data)
+    return Err(std_error("E_BASE64_INVALID", "text is not valid unpadded URL-safe base64"))
+
 pub fn hex_encode(data: Bytes) -> Text:
     return native_hex_encode(data)
 
