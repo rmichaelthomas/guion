@@ -8,7 +8,18 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - `std:net` starts TLS on a connection that is already open (artifact format 119): `tls_upgrade`, `tls_upgrade_unverified`, which accepts any certificate, and `tls_server_end_point`, the channel binding of RFC 5929.
 - Fixed: on macOS, reading from a connection the other end had reset gave `cannot configure socket` and lost what had arrived before the reset. It is read now.
 - `std:crypto` gains `crypto_pbkdf2_sha256(password, salt, iterations, length)` and `crypto_md5(data)`, for formats and protocols that ask for them.
-- A call that ends in `?` can stand on a line by itself: `save(record)?` gives the error back and drops the value. It was `E_STMT_EXPR`.
+- A call that ends in `?` can stand on a line by itself when its `Ok` value is `Unit`: `save(record)?`. It was `E_STMT_EXPR`; with any other `Ok` value it still is, and the message shows the `let` form.
+- A function returning `Unit` may use a bare `return`.
+- A `match` on an enum may end with a `_` arm for the variants not named. A `_` arm after every variant is the lint warning `W_REDUNDANT_CATCH_ALL`.
+- New module `std:jwt`: signs compact JWS tokens with HS256, HS384, HS512 and EdDSA, and verifies those and RS256 and ES256, against a list of algorithms and a time that the caller gives. It does not sign with RS256 or ES256.
+- `std:encoding` gains `base64url_encode_unpadded` and `base64url_decode_unpadded`; `std:crypto` gains `crypto_sha384`, `crypto_hmac_sha384`, `crypto_hmac_sha512` and `crypto_bytes_equal`.
+- `std:decimal` gains `decimal_to_text_places(value, places, mode)`, which writes a fixed number of decimal places.
+- `std:parquet` builds a column from values: `parquet_int_column`, `_float_`, `_bool_`, `_text_`, `_timestamp_`, `_bytes_`, `_list_`, `_map_` and `_struct_column`.
+- `std:tar` writes an archive from entries in memory: `tar_input`, `tar_pack`, `tar_pack_compressed`, `tar_write_entries` and `tar_write_entries_compressed`.
+- `guion run PROGRAM -- ARGS` no longer hands the `--` that directly follows the program to the program. A packaged `./run` launcher passes its arguments through unchanged.
+- `guion new` and `guion new --lib` accept a folder that exists and is empty, `.` included.
+- `guion doc std:NAME` lists the module's built-in functions, not only the ones written in Guion.
+- Fixed: the `std:toml` getters `toml_has`, `toml_get_text`, `toml_get_text_list`, `toml_keys`, `toml_get_integer` and `toml_get_bool` follow array positions in a path, as the other getters do, and a path that leads nowhere says why. `toml_put` writes into an inline table.
 
 - `guion check`, `build`, `run` and `test` look for page templates in each folder once. In a project whose folders link to each other they went round the links up to a depth limit, and every command took many seconds.
 - `std:imap` moves messages: `imap_move_uids(imap, uids, mailbox)` moves up to 1,000 messages from the mailbox that `imap_select` opened, by `UID MOVE`, or on a server with only UIDPLUS by a copy and then the deletion of the messages copied and of no others. A server with neither is refused before anything is sent, and a plain `EXPUNGE` is never sent. `imap_create(imap, mailbox)` makes a mailbox. The record `Imap` has the new fields `opened`, `after` and `moved`; programs build it with `imap_new`, which is unchanged.

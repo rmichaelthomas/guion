@@ -69,6 +69,11 @@ Nothing is removed or renamed, and no word is newly reserved. Programs written f
 - **Artifact format 106.** Format 106 adds data labels to record fields (`label NAME` and `field: Type labelled NAME`); each field of a record entry now carries a label count and names. Formats 14 to 105 are read with no labels. A program that labels a field is written as format 106 and needs this runtime; an older runtime refuses it with `E_ARTIFACT_VERSION`. Labels change nothing when a program runs, and a program without labels is the same bytes as before apart from the format number in its header and an empty label count on each record field.
 - **Artifact format 105.** The runtime read formats 14 through 105 and wrote 105. A program that uses `std:xml` (any function), `std:mime` (any function) or the new functions of `std:encoding` (`encoding_decode`, `encoding_decode_strict`, `encoding_name`, `quoted_printable_decode`, `quoted_printable_encode`) is written as format 105 and needs this runtime; an older runtime refuses such an artifact with `E_ARTIFACT_VERSION`. A program that uses none of them is the same bytes as before apart from the format number in its header.
 
+## Behaviour changes not yet released
+
+- `guion run PROGRAM -- a b` gives the program `a` and `b`. Before, it also got the `--`. Only the `--` directly after the program is taken; a later one is passed on. A program that is meant to see a leading `--` is run as `guion run PROGRAM -- -- a`.
+- `toml_has`, `toml_get_text`, `toml_get_text_list`, `toml_keys`, `toml_get_integer` and `toml_get_bool` take a decimal path segment as a position in an array. Before, `["server", "0", "name"]` was absent to `toml_has` and an error to the rest. The error code for a missing path stays `E_TOML_TYPE`; the message changed.
+
 ## Moving from 0.12.0 to 0.13.0
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.12.0 compile and run unchanged.
