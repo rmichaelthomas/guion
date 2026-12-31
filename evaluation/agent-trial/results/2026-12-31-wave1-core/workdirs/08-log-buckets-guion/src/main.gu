@@ -1,0 +1,102 @@
+import "std:encoding"
+import "std:regex"
+import "std:text"
+
+let LINE = "([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\\.[0-9]+)?Z (INFO|WARN|ERROR) \\[[a-z]+\\] .+ took=([0-9]+)ms"
+
+record Entry:
+    bucket: Text
+    level: Text
+    ms: Int
+
+record Bucket:
+    info: Int
+    warn: Int
+    error: Int
+    max_ms: Int
+
+fn number(text: Text) -> Int:
+    return unwrap(text_parse_int(text))
+
+fn days_in_month(year: Int, month: Int) -> Int:
+    if month == 2:
+        if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+fn parse_line(re: Regex, line: Text) -> Option[Entry]:
+    match unwrap(regex_compiled_fullmatch(re, line)):
+        None:
+            return None
+        Some(found):
+            var g: List[Text] = []
+            for group in found.groups:
+                match group:
+                    Some(part):
+                        set g = list_push(g, part.text)
+                    None:
+                        set g = list_push(g, "")
+            let month = number(g[1])
+            let day = number(g[2])
+            if month < 1 or month > 12 or day < 1 or day > days_in_month(number(g[0]), month):
+                return None
+            let minute = number(g[4])
+            if number(g[3]) > 23 or minute > 59 or number(g[5]) > 60:
+                return None
+            let start = text_pad_left(int_to_text(minute - minute % 15), 2)
+            let padded = text_replace(start, " ", "0")
+            let bucket = f"{g[0]}-{g[1]}-{g[2]}T{g[3]}:{padded}Z"
+            return Some(Entry(bucket, g[6], number(g[7])))
+
+fn report(content: Text) -> List[Text]:
+    let re = unwrap(regex_compile(LINE, 0))
+    var lines = text_split(content, "\n")
+    # A final newline ends the last line; it does not start an empty one.
+    if len(lines) > 0 and lines[len(lines) - 1] == "":
+        set lines = list_slice(lines, 0, len(lines) - 1)
+    var buckets: Map[Text, Bucket] = {}
+    var skipped = 0
+    for raw in lines:
+        var line = raw
+        if text_ends_with(line, "\r"):
+            set line = text_slice(line, 0, len(line) - 1)
+        match parse_line(re, line):
+            None:
+                set skipped += 1
+            Some(entry):
+                if not (entry.bucket in buckets):
+                    set buckets[entry.bucket] = Bucket(0, 0, 0, 0)
+                if entry.level == "INFO":
+                    set buckets[entry.bucket].info += 1
+                else if entry.level == "WARN":
+                    set buckets[entry.bucket].warn += 1
+                else:
+                    set buckets[entry.bucket].error += 1
+                if entry.ms > buckets[entry.bucket].max_ms:
+                    set buckets[entry.bucket].max_ms = entry.ms
+    var out: List[Text] = []
+    for label in map_keys(buckets):
+        let b = buckets[label]
+        set out = list_push(out, f"{label} info={b.info} warn={b.warn} error={b.error} max_ms={b.max_ms}")
+    return list_push(out, f"skipped={skipped}")
+
+fn main() -> Int:
+    let argv = args()
+    if len(argv) != 1:
+        eprint("usage: PROGRAM server.log")
+        return 2
+    match read_bytes(argv[0]):
+        Err(problem):
+            eprint(f"cannot read {argv[0]}: {problem}")
+            return 1
+        Ok(data):
+            for line in report(encoding_utf8_decode_lossy(data)):
+                print(line)
+            return 0
+
+fn test_report() -> Unit:
+    let out = report("2026-03-05T09:44:59Z WARN [auth] x took=5ms\r\n\n2026-03-05T09:00:00Z DEBUG [auth] x took=5ms\n")
+    assert(out == ["2026-03-05T09:30Z info=0 warn=1 error=0 max_ms=5", "skipped=2"])

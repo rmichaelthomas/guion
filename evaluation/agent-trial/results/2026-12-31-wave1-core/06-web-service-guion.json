@@ -1,0 +1,38 @@
+{
+ "task": "06-web-service",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:http_server",
+  "std:json"
+ ],
+ "wall_seconds": 121.7,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "06-web-service-guion.agent.jsonl",
+ "turns": 14,
+ "tokens": {
+  "input": 26,
+  "output": 7413,
+  "cache_read": 301488,
+  "cache_creation": 28946
+ },
+ "cost_usd": 0.2201148,
+ "duration_ms": 121284,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 2,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:10:31: error[E_TYPE_FIELD]: field access requires a record value"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

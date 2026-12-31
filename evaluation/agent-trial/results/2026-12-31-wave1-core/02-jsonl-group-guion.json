@@ -1,0 +1,43 @@
+{
+ "task": "02-jsonl-group",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:jsonl",
+  "std:json",
+  "std:text"
+ ],
+ "wall_seconds": 34.6,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "02-jsonl-group-guion.agent.jsonl",
+ "turns": 11,
+ "tokens": {
+  "input": 20,
+  "output": 4305,
+  "cache_read": 185849,
+  "cache_creation": 19084
+ },
+ "cost_usd": 0.13801090000000002,
+ "duration_ms": 34133,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 0,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:9:31: error[E_TYPE_FIELD]: field access requires a record value",
+  "src/main.gu:82:20: error[E_TYPE_FIELD]: field access requires a record value",
+  "src/main.gu:82:20: error[E_TYPE_FIELD]: field access requires a record value",
+  "src/main.gu:82:20: error[E_TYPE_FIELD]: field access requires a record value",
+  "src/main.gu:82:20: error[E_TYPE_FIELD]: field access requires a record value"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

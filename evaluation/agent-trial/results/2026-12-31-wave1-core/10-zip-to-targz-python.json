@@ -1,0 +1,35 @@
+{
+ "task": "10-zip-to-targz",
+ "language": "python",
+ "model": "sonnet",
+ "reference": null,
+ "stub": false,
+ "needs": [
+  "std:zip",
+  "std:tar",
+  "std:fs",
+  "std:path",
+  "std:text"
+ ],
+ "wall_seconds": 15.3,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "10-zip-to-targz-python.agent.jsonl",
+ "turns": 4,
+ "tokens": {
+  "input": 8,
+  "output": 1882,
+  "cache_read": 34719,
+  "cache_creation": 4654
+ },
+ "cost_usd": 0.0409239,
+ "duration_ms": 14520,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}
