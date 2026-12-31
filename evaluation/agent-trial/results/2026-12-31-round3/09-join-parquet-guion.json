@@ -1,0 +1,43 @@
+{
+ "task": "09-join-parquet",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:csv",
+  "std:jsonl",
+  "std:parquet"
+ ],
+ "wall_seconds": 45.5,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "09-join-parquet-guion.agent.jsonl",
+ "turns": 12,
+ "tokens": {
+  "input": 22,
+  "output": 5422,
+  "cache_read": 286153,
+  "cache_creation": 29838
+ },
+ "cost_usd": 0.2022313,
+ "duration_ms": 44804,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 3,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:73:20: error[E_TYPE_ARGUMENT]: len expects a List, Map, Bytes, or Text",
+  "src/main.gu:73:20: error[E_TYPE_ARGUMENT]: len expects a List, Map, Bytes, or Text",
+  "src/main.gu:73:20: error[E_TYPE_ARGUMENT]: len expects a List, Map, Bytes, or Text",
+  "src/main.gu:20:20: runtime error[R_OPTION_UNWRAP]: cannot unwrap None",
+  "src/main.gu:20:20: runtime error[R_OPTION_UNWRAP]: cannot unwrap None"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

@@ -1,0 +1,102 @@
+import "std:bytes"
+import "std:regex"
+import "std:text"
+import "std:time"
+
+# Groups: date, hour, minute, level, took.
+let LINE_PATTERN = "([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):[0-5][0-9]Z (INFO|WARN|ERROR) \\[[a-z]+\\] (?:.* )?took=([0-9]+)ms"
+
+record Entry:
+    bucket: Text
+    level: Text
+    ms: Int
+
+record Bucket:
+    info: Int
+    warn: Int
+    error: Int
+    max_ms: Int
+
+fn group_text(found: RegexMatch, index: Int) -> Text:
+    return unwrap(found.groups[index]).text
+
+fn parse_line(pattern: Regex, line: Text) -> Option[Entry]:
+    match unwrap(regex_compiled_fullmatch(pattern, line)):
+        None:
+            return None
+        Some(found):
+            # groups holds the capture groups only, so the date is groups[0].
+            let date = group_text(found, 0)
+            if not is_ok(parse_date(date)):
+                return None
+            let minute = unwrap(text_parse_int(group_text(found, 2)))
+            let start = text_pad_left(int_to_text(minute - minute % 15), 2)
+            let label = f"{date}T{group_text(found, 1)}:{text_replace(start, " ", "0")}Z"
+            return Some(Entry(label, group_text(found, 3), unwrap(text_parse_int(group_text(found, 4)))))
+
+fn add_entry(bucket: Bucket, entry: Entry) -> Bucket:
+    var next = bucket
+    if entry.level == "INFO":
+        set next.info += 1
+    else if entry.level == "WARN":
+        set next.warn += 1
+    else:
+        set next.error += 1
+    if entry.ms > next.max_ms:
+        set next.max_ms = entry.ms
+    return next
+
+fn report(content: Bytes) -> List[Text]:
+    let pattern = unwrap(regex_compile(LINE_PATTERN, 0))
+    var lines = bytes_split(content, bytes_from_text("\n"))
+    # A final newline ends the last line; it does not start another one.
+    if len(lines) > 0 and len(lines[len(lines) - 1]) == 0:
+        set lines = lines[:len(lines) - 1]
+    var buckets: Map[Text, Bucket] = {}
+    var skipped = 0
+    for raw in lines:
+        var entry: Option[Entry] = None
+        # A line that is not valid UTF-8 is skipped like any other bad line.
+        match text_from_bytes(raw):
+            Some(line):
+                var body = line
+                if text_ends_with(body, "\r"):
+                    set body = text_slice(body, 0, len(body) - 1)
+                set entry = parse_line(pattern, body)
+            None:
+                pass
+        match entry:
+            None:
+                set skipped += 1
+            Some(e):
+                var bucket = Bucket(0, 0, 0, 0)
+                if e.bucket in buckets:
+                    set bucket = buckets[e.bucket]
+                set buckets[e.bucket] = add_entry(bucket, e)
+    var out: List[Text] = []
+    for label, b in buckets:
+        set out = list_push(out, f"{label} info={b.info} warn={b.warn} error={b.error} max_ms={b.max_ms}")
+    set out = list_push(out, f"skipped={skipped}")
+    return out
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        eprint("usage: PROGRAM server.log")
+        return 2
+    match read_bytes(arguments[0]):
+        Err(problem):
+            eprint(f"cannot read the log: {problem.message}")
+            return 1
+        Ok(content):
+            for line in report(content):
+                print(line)
+            return 0
+
+fn test_buckets_and_skips() -> Unit:
+    let log = "2026-03-05T09:44:59Z WARN [auth] a took=5ms\n\n2026-03-05T09:45:00Z INFO [auth] b took=7ms\r\n2026-02-30T09:00:00Z INFO [auth] c took=1ms\n2026-03-05T09:00:00Z DEBUG [auth] d took=1ms\n2026-03-05T09:05:00Z ERROR [auth] e took=9ms\n"
+    let expected = ["2026-03-05T09:00Z info=0 warn=0 error=1 max_ms=9", "2026-03-05T09:30Z info=0 warn=1 error=0 max_ms=5", "2026-03-05T09:45Z info=1 warn=0 error=0 max_ms=7", "skipped=3"]
+    assert(report(bytes_from_text(log)) == expected)
+
+fn test_empty_log() -> Unit:
+    assert(report(bytes_from_text("")) == ["skipped=0"])

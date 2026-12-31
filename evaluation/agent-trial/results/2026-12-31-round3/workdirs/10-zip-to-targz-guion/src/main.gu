@@ -1,0 +1,45 @@
+import "std:tar"
+import "std:text"
+import "std:types"
+import "std:zip"
+
+fn upper_path(name: Text) -> Text:
+    return text_slice(name, 0, len(name) - len(".txt")) + ".upper.txt"
+
+fn repack(input: Text, output: Text) -> Result[Int, StdError]:
+    # Keyed by the new path: map keys come in ascending order, as the manifest needs.
+    var converted: Map[Text, Bytes] = {}
+    for entry in zip_list(input)?:
+        if entry.kind != "file" or not text_ends_with(entry.name, ".txt"):
+            continue
+        let data = zip_read_entry(input, entry.name, entry.size)?
+        match text_from_bytes(data):
+            Some(content):
+                set converted[upper_path(entry.name)] = bytes_from_text(text_upper(content))
+            None:
+                return Err(StdError("invalid_utf8", f"{entry.name} is not valid UTF-8", entry.name, 0, 0))
+    var manifest = ""
+    var files: List[TarInput] = []
+    for path, data in converted:
+        set manifest += f"{path} {len(data)}\n"
+        set files = list_push(files, tar_input(path, data, mode=420))
+    set files = list_push(files, tar_input("MANIFEST.txt", bytes_from_text(manifest), mode=420))
+    tar_write_entries_compressed(output, files, "gzip", 6)?
+    return Ok(len(converted))
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 2:
+        eprint("usage: PROGRAM input.zip output.tar.gz")
+        return 2
+    match repack(arguments[0], arguments[1]):
+        Ok(count):
+            print(f"files={count}")
+            return 0
+        Err(problem):
+            eprint(f"{problem.code}: {problem.message}")
+            return 1
+
+fn test_upper_path() -> Unit:
+    assert(upper_path("docs/b.txt") == "docs/b.upper.txt")
+    assert(upper_path(".txt") == ".upper.txt")

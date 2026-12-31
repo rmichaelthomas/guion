@@ -1,0 +1,127 @@
+import "std:csv"
+import "std:parquet"
+import "std:text"
+
+record Customer:
+    name: Text
+    country: Text
+
+record Order:
+    order_id: Int
+    customer_id: Int
+    amount_cents: Int
+
+fn column_index(header: List[Text], name: Text) -> Int:
+    match list_index_of(header, name):
+        Some(found):
+            return found
+        None:
+            eprint(f"customers file has no column {name}")
+            return unwrap(list_index_of(header, name))
+
+fn read_customers(path: Text) -> Result[Map[Int, Customer], FileError]:
+    let reader = csv_open_reader(path)?
+    var customers: Map[Int, Customer] = {}
+    var header: List[Text] = []
+    var id_at = 0
+    var name_at = 0
+    var country_at = 0
+    while true:
+        match csv_next_row(reader)?:
+            None:
+                break
+            Some(row):
+                if len(row.fields) == 0 or (len(row.fields) == 1 and row.fields[0] == ""):
+                    continue
+                if len(header) == 0:
+                    let bom = unwrap(text_from_bytes(bytes_from_ints([239, 187, 191])))
+                    set header = row.fields
+                    set header[0] = text_replace(header[0], bom, "")
+                    set id_at = column_index(header, "customer_id")
+                    set name_at = column_index(header, "name")
+                    set country_at = column_index(header, "country")
+                else:
+                    let id = text_parse_int(text_trim(row.fields[id_at]))?
+                    set customers[id] = Customer(row.fields[name_at], row.fields[country_at])
+    return Ok(customers)
+
+fn parse_order(line: Text) -> Result[Order, JsonError]:
+    let value = json_parse(line)?
+    let order_id = json_try_get_int(value, "order_id")?
+    let customer_id = json_try_get_int(value, "customer_id")?
+    let amount = json_try_get_int(value, "amount_cents")?
+    return Ok(Order(order_id, customer_id, amount))
+
+fn write_joined(path: Text, orders: List[Order], customers: Map[Int, Customer]) -> Result[Int, StdError]:
+    var ids: List[Int] = []
+    var names: List[Text] = []
+    var countries: List[Text] = []
+    var amounts: List[Int] = []
+    for order in sort_by(orders, fn(o: Order) -> Int: o.order_id):
+        var customer = Customer("unknown", "??")
+        if order.customer_id in customers:
+            set customer = customers[order.customer_id]
+        set ids = list_push(ids, order.order_id)
+        set names = list_push(names, customer.name)
+        set countries = list_push(countries, customer.country)
+        set amounts = list_push(amounts, order.amount_cents)
+    let columns = [parquet_int_column("order_id", ids), parquet_text_column("customer_name", names), parquet_text_column("country", countries), parquet_int_column("amount_cents", amounts)]
+    return parquet_write_columns(path, columns, "snappy")
+
+fn report(path: Text) -> Result[Unit, StdError]:
+    let columns = parquet_read_columns(path, ["country", "amount_cents"])?
+    let country = columns[0]
+    let codes = array_to_list(country.codes)
+    let amounts = array_to_list(columns[1].ints)
+    let rows = len(amounts)
+    var totals: Map[Text, Int] = {}
+    for i in range(0, rows):
+        let key = country.dictionary[codes[i]]
+        if key in totals:
+            set totals[key] += amounts[i]
+        else:
+            set totals[key] = amounts[i]
+    print(f"rows={rows}")
+    for key, total in totals:
+        print(f"{key} {total}")
+    return Ok(())
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 3:
+        eprint("usage: PROGRAM customers.csv orders.jsonl OUTPUT.parquet")
+        return 2
+    var customers: Map[Int, Customer] = {}
+    match read_customers(arguments[0]):
+        Ok(found):
+            set customers = found
+        Err(problem):
+            eprint(f"cannot read the customers: {problem.message}")
+            return 1
+    var orders: List[Order] = []
+    match read_text(arguments[1]):
+        Ok(content):
+            for line in text_split(content, "\n"):
+                if text_trim(line) == "":
+                    continue
+                match parse_order(line):
+                    Ok(order):
+                        set orders = list_push(orders, order)
+                    Err(problem):
+                        eprint(f"bad order line: {problem.message}")
+                        return 1
+        Err(problem):
+            eprint(f"cannot read the orders: {problem.message}")
+            return 1
+    match write_joined(arguments[2], orders, customers):
+        Ok(_):
+            pass
+        Err(problem):
+            eprint(f"cannot write the output: {problem.message}")
+            return 1
+    match report(arguments[2]):
+        Ok(_):
+            return 0
+        Err(problem):
+            eprint(f"cannot read the output back: {problem.message}")
+            return 1
