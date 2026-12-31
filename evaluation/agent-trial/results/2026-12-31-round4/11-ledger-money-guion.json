@@ -1,0 +1,37 @@
+{
+ "task": "11-ledger-money",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:csv",
+  "std:decimal",
+  "std:text"
+ ],
+ "wall_seconds": 25.4,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "11-ledger-money-guion.agent.jsonl",
+ "turns": 7,
+ "tokens": {
+  "input": 14,
+  "output": 3766,
+  "cache_read": 106888,
+  "cache_creation": 17160
+ },
+ "cost_usd": 0.1170168,
+ "duration_ms": 24862,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 0,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [],
+ "guion_version": "guion 0.18.0 (artifact format 119, timezone data 2026c)"
+}

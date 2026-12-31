@@ -1,0 +1,55 @@
+import "std:pdf"
+import "std:text"
+
+# The code points with the Unicode White_Space property.
+fn is_space(code: Int) -> Bool:
+    if code == 32 or (code >= 9 and code <= 13):
+        return true
+    if code < 133:
+        return false
+    if code >= 8192 and code <= 8202:
+        return true
+    return list_contains([133, 160, 5760, 8232, 8233, 8239, 8287, 12288], code)
+
+fn words_of(text: Text) -> List[Text]:
+    var words: List[Text] = []
+    var current: List[Text] = []
+    for ch in text_chars(text):
+        if is_space(pdf_scalars(ch)[0]):
+            if len(current) > 0:
+                set words = list_push(words, text_join(current, ""))
+                set current = []
+        else:
+            set current = list_push(current, ch)
+    if len(current) > 0:
+        set words = list_push(words, text_join(current, ""))
+    return words
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        eprint("usage: PROGRAM doc.pdf")
+        return 2
+    match read_bytes(arguments[0]):
+        Err(problem):
+            eprint(f"cannot read {arguments[0]}: {problem.message}")
+            return 1
+        Ok(data):
+            match pdf_page_texts(data):
+                Err(problem):
+                    eprint(f"cannot read the PDF: {problem.message}")
+                    return 1
+                Ok(pages):
+                    print(f"pages: {len(pages)}")
+                    var total = 0
+                    for index, text in enumerate(pages):
+                        let words = words_of(text)
+                        set total += len(words)
+                        let line = text_join(words, " ")
+                        print(f"page {index + 1}: {line}")
+                    print(f"words: {total}")
+                    return 0
+
+fn test_words_of() -> Unit:
+    assert(words_of("  a\n\t b  ") == ["a", "b"])
+    assert(len(words_of(" \n ")) == 0)

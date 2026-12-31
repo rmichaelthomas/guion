@@ -1,0 +1,138 @@
+import "std:csv"
+import "std:jsonl"
+import "std:parquet"
+import "std:text"
+
+record Customer:
+    name: Text
+    country: Text
+
+record Order:
+    order_id: Int
+    customer_id: Int
+    amount_cents: Int
+
+fn fail(message: Text) -> Int:
+    eprint(message)
+    return 1
+
+fn column_at(header: List[Text], name: Text) -> Option[Int]:
+    for i, field in enumerate(header):
+        # a UTF-8 byte order mark may precede the first name
+        if text_trim(text_replace(field, "\u{feff}", "")) == name:
+            return Some(i)
+    return None
+
+# Ok(None) means the header lacks a required column.
+fn read_customers(path: Text) -> Result[Option[Map[Int, Customer]], FileError]:
+    let reader = csv_open_reader(path)?
+    var customers: Map[Int, Customer] = {}
+    var header: List[Text] = []
+    var id_at = 0
+    var name_at = 0
+    var country_at = 0
+    while true:
+        match csv_next_row(reader)?:
+            None:
+                break
+            Some(row):
+                if len(row.fields) == 0 or (len(row.fields) == 1 and row.fields[0] == ""):
+                    continue
+                if len(header) == 0:
+                    set header = row.fields
+                    match (column_at(header, "customer_id"), column_at(header, "name"), column_at(header, "country")):
+                        (Some(i), Some(n), Some(c)):
+                            set id_at = i
+                            set name_at = n
+                            set country_at = c
+                        _:
+                            return Ok(None)
+                else:
+                    let id = text_parse_int(text_trim(row.fields[id_at]))?
+                    set customers[id] = Customer(row.fields[name_at], row.fields[country_at])
+    return Ok(Some(customers))
+
+fn parse_order(value: Json) -> Result[Order, JsonError]:
+    let order_id = json_try_get_int(value, "order_id")?
+    let customer_id = json_try_get_int(value, "customer_id")?
+    let amount = json_try_get_int(value, "amount_cents")?
+    return Ok(Order(order_id, customer_id, amount))
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 3:
+        eprint("usage: PROGRAM customers.csv orders.jsonl OUTPUT.parquet")
+        return 2
+
+    var customers: Map[Int, Customer] = {}
+    match read_customers(arguments[0]):
+        Ok(Some(found)):
+            set customers = found
+        Ok(None):
+            return fail("customers: the header needs customer_id, name and country")
+        Err(problem):
+            return fail(f"cannot read customers: {problem.message}")
+
+    var orders: List[Order] = []
+    match jsonl_open(arguments[1]):
+        Err(problem):
+            return fail(f"cannot read orders: {problem.message}")
+        Ok(reader):
+            while true:
+                match jsonl_next(reader):
+                    Err(problem):
+                        return fail(f"cannot read orders: {problem.message}")
+                    Ok(None):
+                        break
+                    Ok(Some(line)):
+                        if text_trim(line.raw) == "":
+                            continue
+                        match line.value:
+                            None:
+                                return fail(f"orders line {line.number}: not valid JSON")
+                            Some(value):
+                                match parse_order(value):
+                                    Ok(order):
+                                        set orders = list_push(orders, order)
+                                    Err(problem):
+                                        return fail(f"orders line {line.number}: {problem.message}")
+
+    set orders = sort_by(orders, fn(o: Order) -> Int: o.order_id)
+
+    var ids: List[Int] = []
+    var names: List[Text] = []
+    var countries: List[Text] = []
+    var amounts: List[Int] = []
+    for order in orders:
+        var customer = Customer("unknown", "??")
+        if order.customer_id in customers:
+            set customer = customers[order.customer_id]
+        set ids = list_push(ids, order.order_id)
+        set names = list_push(names, customer.name)
+        set countries = list_push(countries, customer.country)
+        set amounts = list_push(amounts, order.amount_cents)
+
+    let columns = [parquet_int_column("order_id", ids), parquet_text_column("customer_name", names), parquet_text_column("country", countries), parquet_int_column("amount_cents", amounts)]
+    match parquet_write_columns(arguments[2], columns, "snappy"):
+        Err(problem):
+            return fail(f"cannot write Parquet: {problem.message}")
+        Ok(_):
+            pass
+
+    match parquet_read_columns(arguments[2], ["country", "amount_cents"]):
+        Err(problem):
+            return fail(f"cannot read Parquet back: {problem.message}")
+        Ok(back):
+            let country = back[0]
+            let amount = back[1]
+            let rows = array_size(amount.ints)
+            var totals: Map[Text, Int] = {}
+            for i in range(0, rows):
+                let key = country.dictionary[array_get_at(country.codes, [i])]
+                if not (key in totals):
+                    set totals[key] = 0
+                set totals[key] += array_get_at(amount.ints, [i])
+            print(f"rows={rows}")
+            for key, total in totals:
+                print(f"{key} {total}")
+            return 0

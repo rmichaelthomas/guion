@@ -1,0 +1,69 @@
+import "std:bytes"
+import "std:text"
+
+record Event:
+    user: Text
+    action: Text
+    ms: Int
+
+record Summary:
+    events: Int
+    total_ms: Int
+    actions: Set[Text]
+
+fn parse_event(line: Text) -> Result[Event, JsonError]:
+    let value = json_parse(line)?
+    let user = json_try_get_text(value, "user")?
+    let action = json_try_get_text(value, "action")?
+    let ms = json_try_get_int(value, "ms")?
+    return Ok(Event(user, action, ms))
+
+fn is_blank(line: Text) -> Bool:
+    return text_replace(line, " ", "") == ""
+
+fn report(content: Bytes) -> List[Text]:
+    var users: Map[Text, Summary] = {}
+    var bad = 0
+    for raw in bytes_split(content, bytes_from_text("\n")):
+        match text_from_bytes(raw):
+            None:
+                set bad += 1
+            Some(decoded):
+                # A CR before the newline belongs to the line ending.
+                var line = decoded
+                if text_ends_with(line, "\r"):
+                    set line = text_slice(line, 0, len(line) - 1)
+                if is_blank(line):
+                    continue
+                match parse_event(line):
+                    Err(_):
+                        set bad += 1
+                    Ok(event):
+                        if not (event.user in users):
+                            set users[event.user] = Summary(0, 0, set_new())
+                        set users[event.user].events += 1
+                        set users[event.user].total_ms += event.ms
+                        set users[event.user].actions = set_add(users[event.user].actions, event.action)
+    var lines: List[Text] = []
+    for name, summary in users:
+        let actions = text_join(sort(set_to_list(summary.actions)), "|")
+        set lines = list_push(lines, f"{name} events={summary.events} total_ms={summary.total_ms} actions={actions}")
+    return list_push(lines, f"bad_lines={bad}")
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        eprint("usage: PROGRAM events.jsonl")
+        return 2
+    match read_bytes(arguments[0]):
+        Err(problem):
+            eprint(f"cannot read the input: {problem.message}")
+            return 1
+        Ok(content):
+            for line in report(content):
+                print(line)
+            return 0
+
+fn test_report() -> Unit:
+    let input = "{\"user\":\"b\",\"action\":\"y\",\"ms\":2}\r\n  \n[1]\n{\"user\":\"b\",\"action\":\"x\",\"ms\":3}\n"
+    assert(report(bytes_from_text(input)) == ["b events=2 total_ms=5 actions=x|y", "bad_lines=1"])
