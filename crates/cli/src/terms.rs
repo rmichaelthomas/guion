@@ -629,8 +629,16 @@ pub(crate) fn load_program(path: &str) -> Result<Program, String> {
         crate::compile_project(&source_path, &project_root)
             .map_err(|error| crate::render_diagnostic(path, &error))?
     };
+    // The root is resolved and an absolute path may not be: on Windows the two are then spelled
+    // differently (`\\?\C:\...`), elsewhere they differ where the path goes through a link.
+    let resolved = source_path
+        .is_absolute()
+        .then(|| source_path.canonicalize().ok())
+        .flatten();
     let name = source_path
         .strip_prefix(&project_root)
+        .ok()
+        .or_else(|| resolved.as_deref()?.strip_prefix(&project_root).ok())
         .unwrap_or(&source_path)
         .to_string_lossy()
         .replace('\\', "/");

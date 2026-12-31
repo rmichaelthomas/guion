@@ -9,6 +9,10 @@ use std::{
     thread,
 };
 
+/// What a package calls its launcher and its runtime on this system.
+const LAUNCHER: &str = if cfg!(windows) { "run.cmd" } else { "run" };
+const RUNTIME: &str = if cfg!(windows) { "guion.exe" } else { "guion" };
+
 #[test]
 fn misplaced_option_and_result_constructors_are_reported_at_the_source_line() {
     let dir = std::env::temp_dir().join(format!(
@@ -744,9 +748,11 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
     let diagnostic: guion_json::Value = guion_json::from_slice(&existing_output.stdout).unwrap();
     assert_eq!(diagnostic["diagnostic"]["code"], "E_PACKAGE_OUTPUT_EXISTS");
 
-    #[cfg(unix)]
     {
+        #[cfg(unix)]
         use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
 
         let dangling = base.join("dangling package link");
         symlink(base.join("not created"), &dangling).unwrap();
@@ -771,7 +777,12 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         assert_eq!(fs::read_link(&dangling).unwrap(), base.join("not created"));
     }
 
-    let unicode_package = base.join("deliveries Ω / Guion café");
+    // Windows drops a space at the end of a folder's name.
+    let unicode_package = base.join(if cfg!(windows) {
+        "deliveries Ω/ Guion café"
+    } else {
+        "deliveries Ω / Guion café"
+    });
     let unicode_build = Command::new(env!("CARGO_BIN_EXE_guion"))
         .args([
             "package",
@@ -804,7 +815,7 @@ fn package_json_reports_package_identity_verification_and_argument_failures() {
         guion_json::from_slice::<guion_json::Value>(&unicode_verified.stdout).unwrap()["status"],
         "verified"
     );
-    let unicode_launch = Command::new(unicode_package.join("run"))
+    let unicode_launch = Command::new(unicode_package.join(LAUNCHER))
         .current_dir(&base)
         .output()
         .unwrap();
@@ -903,7 +914,7 @@ fn package_builds_a_relocatable_app_with_declared_resources() {
         "Hello from the package!\n"
     );
     assert!(package.join("app.gub").is_file());
-    assert!(package.join("guion").is_file());
+    assert!(package.join(RUNTIME).is_file());
     let package_report: guion_json::Value =
         guion_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
@@ -917,7 +928,7 @@ fn package_builds_a_relocatable_app_with_declared_resources() {
     );
     assert_eq!(
         package_report["runtime_sha256"],
-        digest(&fs::read(package.join("guion")).unwrap())
+        digest(&fs::read(package.join(RUNTIME)).unwrap())
     );
     assert_eq!(
         package_report["resources"][0]["path"],
@@ -938,7 +949,7 @@ fn package_builds_a_relocatable_app_with_declared_resources() {
     );
 
     fs::remove_dir_all(&project).unwrap();
-    let launched = Command::new(package.join("run"))
+    let launched = Command::new(package.join(LAUNCHER))
         .current_dir(&base)
         .output()
         .unwrap();
@@ -952,7 +963,7 @@ fn package_builds_a_relocatable_app_with_declared_resources() {
         "Hello from the package!\n\n"
     );
     fs::write(package.join("assets/unused.txt"), "corrupted\n").unwrap();
-    let fast_launch = Command::new(package.join("run"))
+    let fast_launch = Command::new(package.join(LAUNCHER))
         .current_dir(&base)
         .output()
         .unwrap();
@@ -965,7 +976,7 @@ fn package_builds_a_relocatable_app_with_declared_resources() {
         String::from_utf8_lossy(&fast_launch.stdout),
         "Hello from the package!\n\n"
     );
-    let rejected = Command::new(package.join("run"))
+    let rejected = Command::new(package.join(LAUNCHER))
         .env("GUION_VERIFY_PACKAGE", "1")
         .current_dir(&base)
         .output()
@@ -1012,7 +1023,7 @@ fn packaged_cli_can_read_inputs_from_its_invocation_directory() {
         String::from_utf8_lossy(&packaged.stderr)
     );
 
-    let launched = Command::new(package.join("run"))
+    let launched = Command::new(package.join(LAUNCHER))
         .current_dir(&base)
         .args(["input.txt", "output.txt"])
         .output()
@@ -1207,7 +1218,7 @@ fn package_bundles_python_runtime_and_dependencies_for_offline_relocated_run() {
 
     fs::create_dir_all(relocated.parent().unwrap()).unwrap();
     fs::rename(&package, &relocated).unwrap();
-    let launched = Command::new(relocated.join("run"))
+    let launched = Command::new(relocated.join(LAUNCHER))
         .args(["import-feed", "examples/sample-feed.xml"])
         .current_dir(&base)
         .env_remove("UV_PYTHON_INSTALL_DIR")
@@ -1232,7 +1243,7 @@ fn package_bundles_python_runtime_and_dependencies_for_offline_relocated_run() {
         2
     );
     assert!(!relocated.join("inbox.json").exists());
-    let repeated = Command::new(relocated.join("run"))
+    let repeated = Command::new(relocated.join(LAUNCHER))
         .arg("summary")
         .current_dir(&base)
         .env_remove("GUION_UV")
@@ -1432,7 +1443,7 @@ fn package_runs_compiled_python_wheels_after_relocation_without_python_setup() {
     fs::create_dir_all(relocated.parent().unwrap()).unwrap();
     fs::rename(&package, &relocated).unwrap();
     for _ in 0..2 {
-        let launched = Command::new(relocated.join("run"))
+        let launched = Command::new(relocated.join(LAUNCHER))
             .current_dir(&base)
             .env_remove("GUION_UV")
             .env_remove("GUION_PYTHON")
@@ -1588,7 +1599,7 @@ fn package_launcher_uses_and_cleans_a_temporary_uv_cache_when_bundle_is_read_onl
     fs::set_permissions(package.join(".uv-cache"), fs::Permissions::from_mode(0o555)).unwrap();
     fs::set_permissions(&package, fs::Permissions::from_mode(0o555)).unwrap();
 
-    let mut launcher = Command::new(package.join("run"));
+    let mut launcher = Command::new(package.join(LAUNCHER));
     launcher.env("TMPDIR", &tmp);
     if unsafe { libc::geteuid() } == 0 {
         // Root can still write through mode 0555, so execute the read-only

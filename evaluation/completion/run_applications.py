@@ -34,6 +34,13 @@ APP_IDS = {
 }
 
 
+def host_command(command: list[str]) -> list[str]:
+    """The launch command on this system: a Windows package starts with `run.cmd`."""
+    if os.name != "nt":
+        return command
+    return [os.path.normpath(command[0]) + ".cmd", *command[1:]]
+
+
 def run_concurrent_webhook_check(launch: list[str], timeout: float, parent: Path) -> dict:
     """Race independent processes against one SQLite event id and verify one winner."""
     root = parent / "concurrent-webhook"
@@ -48,6 +55,7 @@ def run_concurrent_webhook_check(launch: list[str], timeout: float, parent: Path
         env=environment,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=timeout,
     )
     if initialized.returncode != 0:
@@ -90,6 +98,7 @@ def run_concurrent_webhook_check(launch: list[str], timeout: float, parent: Path
                 env=environment,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=timeout,
             )
             result_path = root / f"result-{round_index}-{worker_index}.json"
@@ -139,6 +148,7 @@ def run_concurrent_webhook_check(launch: list[str], timeout: float, parent: Path
         env=environment,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=timeout,
     )
     try:
@@ -172,10 +182,12 @@ def run_application(
         artifact_root, delivery = case_runner._prepare_delivery(
             app_root, artifact_root=relocated_root
         )
-        launch = [
-            item.replace("${candidate}", str(artifact_root))
-            for item in delivery_spec["launch_command"]
-        ]
+        launch = host_command(
+            [
+                item.replace("${candidate}", str(artifact_root))
+                for item in delivery_spec["launch_command"]
+            ]
+        )
         candidate = {
             "command": launch,
             "env": {"GUION_FILE_ROOT": "${workspace}"},

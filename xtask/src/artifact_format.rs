@@ -22,8 +22,8 @@ pub fn audit_repository(root: &Path) -> Result<(), String> {
         let relative = path
             .strip_prefix(root)
             .unwrap_or(&path)
-            .display()
-            .to_string();
+            .to_string_lossy()
+            .replace('\\', "/");
         for line in assertions {
             violations.push(format!(
                 "{relative}:{line}: artifact format assertion uses a numeric literal; compare against guion_model::Artifact::CURRENT_VERSION"

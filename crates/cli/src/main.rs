@@ -19,8 +19,10 @@ mod mcp;
 mod native_dependencies;
 mod native_packages;
 mod package_capabilities;
+mod package_host;
 mod package_name;
 mod package_version;
+mod pe;
 mod pool_alloc;
 mod prompt;
 mod registry;
@@ -33,6 +35,8 @@ mod web;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: pool_alloc::PoolAllocator = pool_alloc::PoolAllocator;
+use package_host::{slash_path, LAUNCHER_FILE, RUNTIME_FILE};
+
 use guion_model::{Artifact, BuildMetadata, Op, ResourceLimits, Value};
 use guion_runtime::{EffectKind, EffectOutcome, HostPolicy, Runtime};
 
@@ -350,7 +354,11 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             .and_then(|index| args.get(index + 1))
             .map(Path::new)
             .map(Path::to_path_buf)
-            .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local")))
+            .or_else(|| {
+                env::var_os("HOME")
+                    .or_else(|| cfg!(windows).then(|| env::var_os("USERPROFILE")).flatten())
+                    .map(|home| Path::new(&home).join(".local"))
+            })
             .ok_or("cannot determine install prefix; pass --prefix DIRECTORY")?;
         let executable = install_application(Path::new(package), &prefix)?;
         println!("installed application at {}", executable.display());
@@ -849,7 +857,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         let mut status = ExitCode::SUCCESS;
         for module in modules {
             let mut each = args.clone();
-            each[path_index] = module.to_string_lossy().into_owned();
+            each[path_index] = slash_path(&module);
             match execute(each) {
                 Ok(code) if code == ExitCode::SUCCESS => {}
                 Ok(_) => status = ExitCode::from(1),
@@ -1712,8 +1720,8 @@ fn execute_cache_command(args: &[String]) -> Result<ExitCode, String> {
 fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
     use std::path::Path;
 
-    if cfg!(not(unix)) {
-        return Err("current-host packaging currently requires a Unix host".into());
+    if cfg!(not(any(unix, windows))) {
+        return Err("guion package runs on macOS, Linux and Windows".into());
     }
     match fs::symlink_metadata(output) {
         Ok(_) => {
@@ -1742,6 +1750,11 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
     let has_python_project = manifest.get("python").is_some();
     if has_python_project && !cfg!(feature = "python-interop") {
         return Err("this project requires optional Python interoperability; rebuild with --features python-interop".into());
+    }
+    if has_python_project && cfg!(windows) {
+        return Err(
+            "a project with a [python] table can be packaged on macOS and Linux only".into(),
+        );
     }
     let resources = package_resources(&manifest, &root)?;
     let (entry, _) = resolve_target(root.to_str().ok_or("project path is not valid Unicode")?)?;
@@ -1782,10 +1795,10 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             .map_err(|error| format!("cannot copy project manifest: {error}"))?;
         let executable = env::current_exe()
             .map_err(|error| format!("cannot locate the Guion runtime executable: {error}"))?;
-        fs::copy(&executable, stage.join("guion"))
+        fs::copy(&executable, stage.join(RUNTIME_FILE))
             .map_err(|error| format!("cannot copy the Guion runtime: {error}"))?;
         let rust_notices = distribution_rust_notices(&executable, &stage)?;
-        let (runtime_sha256, runtime_size_bytes) = sha256_path(&stage.join("guion"))?;
+        let (runtime_sha256, runtime_size_bytes) = sha256_path(&stage.join(RUNTIME_FILE))?;
         #[cfg(feature = "python-interop")]
         let python_bundle = dependencies::bundle_python(&root, &stage)?;
         #[cfg(feature = "python-interop")]
@@ -1822,14 +1835,18 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             })?;
             let (digest, size_bytes) = sha256_path(&destination)?;
             resource_records.push(guion_json::json!({
-                "path": relative.to_string_lossy(),
+                "path": slash_path(relative),
                 "sha256": digest,
                 "size_bytes": size_bytes,
             }));
         }
         let native_report_sha256 = native_dependencies::write_report(&stage)?;
-        let launcher = "#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nif [ \"${GUION_VERIFY_PACKAGE:-0}\" = \"1\" ]; then\n  \"$HERE/guion\" verify-package \"$HERE\" >/dev/null\nfi\nif [ -x \"$HERE/toolchains/uv\" ]; then\n  export GUION_UV=\"$HERE/toolchains/uv\"\n  export UV_PYTHON_INSTALL_DIR=\"$HERE/python\"\n  if [ -w \"$HERE/.uv-cache\" ]; then\n    export UV_CACHE_DIR=\"$HERE/.uv-cache\"\n  else\n    UV_CACHE_DIR=$(mktemp -d \"${TMPDIR:-/tmp}/guion-uv-cache.XXXXXX\")\n    export UV_CACHE_DIR\n    trap 'rm -rf \"$UV_CACHE_DIR\"' EXIT\n  fi\n  export UV_OFFLINE=1\nfi\n\"$HERE/guion\" run --file-root \"${GUION_FILE_ROOT:-$PWD}\" \"$HERE/app.gub\" -- \"$@\"\n";
-        fs::write(stage.join("run"), launcher)
+        let launcher = if cfg!(windows) {
+            package_host::WINDOWS_LAUNCHER
+        } else {
+            "#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nif [ \"${GUION_VERIFY_PACKAGE:-0}\" = \"1\" ]; then\n  \"$HERE/guion\" verify-package \"$HERE\" >/dev/null\nfi\nif [ -x \"$HERE/toolchains/uv\" ]; then\n  export GUION_UV=\"$HERE/toolchains/uv\"\n  export UV_PYTHON_INSTALL_DIR=\"$HERE/python\"\n  if [ -w \"$HERE/.uv-cache\" ]; then\n    export UV_CACHE_DIR=\"$HERE/.uv-cache\"\n  else\n    UV_CACHE_DIR=$(mktemp -d \"${TMPDIR:-/tmp}/guion-uv-cache.XXXXXX\")\n    export UV_CACHE_DIR\n    trap 'rm -rf \"$UV_CACHE_DIR\"' EXIT\n  fi\n  export UV_OFFLINE=1\nfi\n\"$HERE/guion\" run --file-root \"${GUION_FILE_ROOT:-$PWD}\" \"$HERE/app.gub\" -- \"$@\"\n"
+        };
+        fs::write(stage.join(LAUNCHER_FILE), launcher)
             .map_err(|error| format!("cannot write package launcher: {error}"))?;
         #[cfg(unix)]
         {
@@ -1843,7 +1860,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
         }
         fs::write(
             stage.join("PACKAGE.txt"),
-            "Guion application package\n\nRun with: ./run [arguments]\nCheck it with: ./guion verify-package .\nSet GUION_VERIFY_PACKAGE=1 to make the launcher verify the package before running. Full verification hashes the bundled runtime, resources, Python environment, and native images, so it can add noticeable startup time for large bundles. Verification hashes detect accidental corruption; they do not authenticate the publisher. The package contains a source-free Guion artifact, the matching host runtime, its project policy, and the resources listed in guion.toml [package].resources. NATIVE-DEPENDENCIES.json records macOS Mach-O dependencies and wheel images; linux-dependencies.json records Linux ELF dependencies, runtime resolutions, and required glibc versions. Both reports include architectures, hashes, and available distribution provenance. Python-assisted projects also include pinned managed CPython, uv, locked bridge project, offline dependency cache, Python distribution metadata, and CPython/uv/Tcl/Tk license notices. Prepared Guion distributions also contribute target-specific Rust dependency inventory and license files. The inventory does not assess legal compatibility. On macOS, `guion run --json` reports newly resident native images loaded by Python calls; transient loads between snapshots may not appear. The package is verified for macOS ARM64 or Debian 12-compatible GNU/Linux ARM64 with glibc. Run it on its named target; other operating systems, architectures, Linux distributions, and libc implementations are unverified.\n",
+            if cfg!(windows) { "Guion application package\n\nRun with: run.cmd [arguments]\nCheck it with: guion.exe verify-package .\nSet GUION_VERIFY_PACKAGE=1 to make the launcher verify the package before running. Verification hashes the bundled runtime, the resources and the native images, so it adds some startup time. The hashes detect accidental corruption; they do not authenticate the publisher. The launcher gives the program the files below the current folder, or below the folder named by GUION_FILE_ROOT. The package contains a source-free Guion artifact, the matching runtime, its project policy, and the resources listed in guion.toml [package].resources. NATIVE-DEPENDENCIES.json records the DLLs each executable imports, their processor and their hashes. If it lists anything under required_runtimes, the computer that runs the package needs the Microsoft Visual C++ Redistributable, which is not part of Windows. The package runs on the target named in PACKAGE.json.\n" } else { "Guion application package\n\nRun with: ./run [arguments]\nCheck it with: ./guion verify-package .\nSet GUION_VERIFY_PACKAGE=1 to make the launcher verify the package before running. Full verification hashes the bundled runtime, resources, Python environment, and native images, so it can add noticeable startup time for large bundles. Verification hashes detect accidental corruption; they do not authenticate the publisher. The package contains a source-free Guion artifact, the matching host runtime, its project policy, and the resources listed in guion.toml [package].resources. NATIVE-DEPENDENCIES.json records macOS Mach-O dependencies and wheel images; linux-dependencies.json records Linux ELF dependencies, runtime resolutions, and required glibc versions. Both reports include architectures, hashes, and available distribution provenance. Python-assisted projects also include pinned managed CPython, uv, locked bridge project, offline dependency cache, Python distribution metadata, and CPython/uv/Tcl/Tk license notices. Prepared Guion distributions also contribute target-specific Rust dependency inventory and license files. The inventory does not assess legal compatibility. On macOS, `guion run --json` reports newly resident native images loaded by Python calls; transient loads between snapshots may not appear. The package is verified for macOS ARM64 or Debian 12-compatible GNU/Linux ARM64 with glibc. Run it on its named target; other operating systems, architectures, Linux distributions, and libc implementations are unverified.\n" },
         )
         .map_err(|error| format!("cannot write package instructions: {error}"))?;
         let package_metadata = guion_json::json!({
@@ -1932,9 +1949,9 @@ fn install_application(package: &Path, prefix: &Path) -> Result<std::path::PathB
         .map_err(|error| format!("cannot create application install directory: {error}"))?;
     fs::create_dir_all(&bin)
         .map_err(|error| format!("cannot create command install directory: {error}"))?;
-    let executable = bin.join(id);
-    if let Ok(existing) = fs::read_to_string(&executable) {
-        if !existing.contains("# managed by guion") {
+    let executable = bin.join(package_host::command_file(id));
+    if let Ok(existing) = fs::read(&executable) {
+        if !String::from_utf8_lossy(&existing).contains(package_host::MANAGED_MARK) {
             return Err(format!(
                 "refusing to replace existing command {}",
                 executable.display()
@@ -1957,15 +1974,18 @@ fn install_application(package: &Path, prefix: &Path) -> Result<std::path::PathB
             unique_nonce()
         ));
         copy_package_contents(&package, &stage)?;
-        if let Err(error) = fs::rename(&stage, &destination) {
+        let moved = if cfg!(windows) {
+            publish_package_stage(&stage, &destination)
+        } else {
+            fs::rename(&stage, &destination)
+        };
+        if let Err(error) = moved {
             let _ = fs::remove_dir_all(&stage);
             return Err(format!("cannot publish installed application: {error}"));
         }
     }
     let temporary_launcher = bin.join(format!(".{id}.guion-{}.tmp", std::process::id()));
-    let launcher = format!(
-        "#!/bin/sh\n# managed by guion\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$HERE/../share/guion/apps/{id}/{version}/run\" \"$@\"\n"
-    );
+    let launcher = package_host::command_text(id, version);
     fs::write(&temporary_launcher, launcher)
         .map_err(|error| format!("cannot write app launcher: {error}"))?;
     #[cfg(unix)]
@@ -2316,14 +2336,19 @@ fn publish_package_stage(stage: &std::path::Path, output: &std::path::Path) -> s
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn publish_package_stage(stage: &std::path::Path, output: &std::path::Path) -> std::io::Result<()> {
+    package_host::move_new_directory(stage, output)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn publish_package_stage(
     _stage: &std::path::Path,
     _output: &std::path::Path,
 ) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "atomic no-replace package publication is currently supported only on macOS",
+        "atomic no-replace package publication is supported on macOS, Linux and Windows",
     ))
 }
 
@@ -2445,7 +2470,7 @@ fn sha256_path(path: &std::path::Path) -> Result<(String, u64), String> {
 fn sha256_tree(root: &Path) -> Result<(String, u64), String> {
     fn visit(root: &Path, path: &Path, digest: &mut Sha256, size: &mut u64) -> Result<(), String> {
         let relative = path.strip_prefix(root).unwrap_or(path);
-        digest.update(relative.to_string_lossy().as_bytes());
+        digest.update(slash_path(relative).as_bytes());
         digest.update([0]);
         let metadata = fs::symlink_metadata(path)
             .map_err(|error| format!("cannot inspect package entry {}: {error}", path.display()))?;
@@ -2534,7 +2559,7 @@ fn verify_package(directory: &Path) -> Result<(), String> {
     )?;
     verify_package_file(
         &root,
-        "guion",
+        RUNTIME_FILE,
         metadata["runtime_sha256"].as_str(),
         metadata["runtime_size_bytes"].as_u64(),
         "Guion runtime",
@@ -2919,11 +2944,13 @@ fn package_resources(
         "app.gub",
         "guion.toml",
         "guion.lock",
+        RUNTIME_FILE,
         "guion",
         "app.vrb",
         "veritas.toml",
         "veritas.lock",
         "veritas",
+        LAUNCHER_FILE,
         "run",
         "PACKAGE.txt",
         "PACKAGE.json",
@@ -2951,10 +2978,10 @@ fn package_resources(
                 "package resource `{raw}` must be a relative path without `.` or `..` components"
             ));
         }
-        if reserved.iter().any(|name| {
-            let reserved = Path::new(name);
-            relative.starts_with(reserved) || reserved.starts_with(relative)
-        }) {
+        if reserved
+            .iter()
+            .any(|name| package_host::paths_meet(relative, Path::new(name)))
+        {
             return Err(format!(
                 "package resource `{raw}` uses a path reserved by the package runtime"
             ));

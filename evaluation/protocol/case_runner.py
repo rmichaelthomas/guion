@@ -137,6 +137,7 @@ def _run_candidate_process(
             cwd=cwd,
             env=env,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             timeout=timeout_seconds,
             check=False,
@@ -147,6 +148,7 @@ def _run_candidate_process(
         cwd=cwd,
         env=env,
         text=True,
+        encoding="utf-8",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
@@ -478,7 +480,7 @@ def run_case(
                 path.parent.mkdir(parents=True, exist_ok=True)
                 for token, replacement in {**{"${workspace}": str(workspace), "${candidate}": str(candidate_copy)}, **http_substitutions}.items():
                     content = content.replace(token, replacement)
-                path.write_text(content, encoding="utf-8")
+                path.write_text(content, encoding="utf-8", newline="")
             for relative, encoded in binary_files.items():
                 path = _safe_path(workspace, relative)
                 if not isinstance(encoded, str):
@@ -498,7 +500,7 @@ def run_case(
                     raise ValueError(f"symlink target escapes the case workspace: {target}")
                 if link_path.exists() or link_path.is_symlink():
                     raise ValueError(f"symlink path already exists: {relative}")
-                link_path.symlink_to(target)
+                link_path.symlink_to(Path(target), target_is_directory=target_path.is_dir())
         except (OSError, ValueError, TypeError) as exc:
             return {"case_id": case_id, "passed": False, "failures": [str(exc)]}
         if candidate_uid is not None:
@@ -579,7 +581,7 @@ def run_case(
                     path.parent.mkdir(parents=True, exist_ok=True)
                     for token, replacement in substitutions.items():
                         content = content.replace(token, replacement)
-                    path.write_text(content, encoding="utf-8")
+                    path.write_text(content, encoding="utf-8", newline="")
                 for relative, encoded in binary_mutations.items():
                     path = _safe_path(workspace, relative)
                     if not isinstance(encoded, str):

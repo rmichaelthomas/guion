@@ -9,6 +9,23 @@ fn main() {
     let repository = manifest_dir.join("../..");
     let compiler_build_id = compiler_build_id(&repository);
     println!("cargo:rustc-env=GUION_COMPILER_BUILD_ID={compiler_build_id}");
+    reserve_main_stack();
+}
+
+/// Windows gives a program's main thread 1 MiB of stack unless the executable asks for more;
+/// macOS and Linux give 8. The parser and the type checker call themselves once per level of the
+/// source they read, and the largest standard-library modules need more than 1 MiB. This only
+/// sets address space aside: a page is used when the stack first reaches it.
+fn reserve_main_stack() {
+    const BYTES: u32 = 64 * 1024 * 1024;
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/STACK:{BYTES}");
+    } else {
+        println!("cargo:rustc-link-arg=-Wl,--stack,{BYTES}");
+    }
 }
 
 fn compiler_build_id(repository: &Path) -> String {
