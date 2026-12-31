@@ -64,3 +64,4 @@ __pycache__/
 *.whl
 node_modules/
 /distribution/npm/*.tgz
+/distribution/linux-static/out/
