@@ -1,6 +1,6 @@
 name: Publish packages
 
-# Publishes an existing GitHub release as the `guion` package on PyPI, the `guion` packages on npm
+# Publishes an existing GitHub release as the `guion` package on PyPI, the `guion-lang` package and its platform packages on npm
 # and the ghcr.io/rmichaelthomas/guion container image. Everything is built from that release's
 # archives, so no compiler runs here. Only a person starts it.
 #
@@ -141,9 +141,9 @@ jobs:
             test "$(node -p "require('./$folder/package.json').version")" = "$VERSION"
           done
           mkdir "$RUNNER_TEMP/try"
-          cp "tarballs/guion-$VERSION.tgz" "tarballs/guion-linux-x64-$VERSION.tgz" "$RUNNER_TEMP/try/"
+          cp "tarballs/guion-lang-$VERSION.tgz" "tarballs/guion-linux-x64-$VERSION.tgz" "$RUNNER_TEMP/try/"
           cd "$RUNNER_TEMP/try"
-          npm install --no-audit --no-fund "./guion-linux-x64-$VERSION.tgz" "./guion-$VERSION.tgz"
+          npm install --no-audit --no-fund "./guion-linux-x64-$VERSION.tgz" "./guion-lang-$VERSION.tgz"
           npx guion --version | tee version.txt
           test "$(cut -d' ' -f1,2 version.txt)" = "guion $VERSION"
 
@@ -158,7 +158,7 @@ jobs:
             # shellcheck disable=SC2016
             printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$NPM_CONFIG_USERCONFIG"
           fi
-          for name in guion-darwin-arm64 guion-darwin-x64 guion-linux-arm64 guion-linux-x64 guion-win32-x64 guion; do
+          for name in guion-darwin-arm64 guion-darwin-x64 guion-linux-arm64 guion-linux-x64 guion-win32-x64 guion-lang; do
             if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
               echo "$name@$VERSION is already published"
               continue
