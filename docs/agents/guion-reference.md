@@ -2138,8 +2138,10 @@ E_PST_MISSING
 E_PUBLISHER_INVALID
 E_PYTHON_ARGUMENT_ORDER
 E_PYTHON_BOOL
+E_PYTHON_CASE
 E_PYTHON_CLASS
 E_PYTHON_COMPREHENSION
+E_PYTHON_CONDITIONAL
 E_PYTHON_DEF
 E_PYTHON_ELIF
 E_PYTHON_FSTRING
@@ -2714,4 +2716,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:8897ca1bed8db4b10e0c8d66a66e7993cd4edeee9390925ed24fa4db1fd5e36f. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:5cb11725edad5171f70a736fb2057809b9920d64606fa2ad3bf664d82de0fc37. Validated by `cargo xtask agent-reference --check`. -->
