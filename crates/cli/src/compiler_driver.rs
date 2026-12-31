@@ -158,7 +158,9 @@ pub fn standard_library_root() -> Option<PathBuf> {
     if let Some(path) = env::var_os("GUION_STDLIB_ROOT") {
         return Some(PathBuf::from(path));
     }
-    if let Ok(executable) = env::current_exe() {
+    // A link to the binary (as `uv tool install` and `pipx` make) finds the library beside the
+    // file it points at.
+    if let Ok(executable) = env::current_exe().map(|path| path.canonicalize().unwrap_or(path)) {
         if let Some(directory) = executable.parent() {
             for candidate in [
                 directory.join("stdlib"),

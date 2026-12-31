@@ -47,6 +47,7 @@ const RELEASE_DOCS: &[&str] = &[
     "agents/start-here.md",
     "agents/recipes.md",
     "agents/guion-reference.md",
+    "agents/mcp.md",
     "concurrency.md",
     "registry-protocol.md",
     "terms.md",
