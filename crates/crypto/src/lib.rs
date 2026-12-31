@@ -35,8 +35,8 @@ pub use kdf::{
 };
 pub use seal::{open as seal_open, seal, SEAL_VERSION};
 pub use signature::{
-    ecdsa_p256_verify, rsa_verify, x509_dns_names, x509_rsa_public_key, x509_validity,
-    x509_verify_issued_by, RsaScheme,
+    ecdsa_p256_verify, rsa_verify, tls_server_end_point, x509_dns_names, x509_rsa_public_key,
+    x509_validity, x509_verify_issued_by, RsaScheme,
 };
 pub use tlock::{tlock_chain_hash, tlock_decrypt, tlock_encrypt, tlock_round};
 pub use tsa::{tsa_certificates, tsa_request, tsa_response_token, tsa_verify, TsaToken};

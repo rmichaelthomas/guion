@@ -5557,6 +5557,28 @@
       "operation": "TlsAcceptVerified"
     },
     {
+      "name": "native_tls_upgrade",
+      "parameters": [
+        "Int",
+        "Text",
+        "Int",
+        "Text",
+        "Text",
+        "Text",
+        "Bool"
+      ],
+      "result": "Result[Int, List[Text]]",
+      "operation": "TlsUpgrade"
+    },
+    {
+      "name": "native_tls_server_end_point",
+      "parameters": [
+        "Int"
+      ],
+      "result": "Result[Bytes, List[Text]]",
+      "operation": "TlsServerEndPoint"
+    },
+    {
       "name": "native_xml_parse",
       "parameters": [
         "Bytes",

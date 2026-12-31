@@ -56,7 +56,7 @@ ZstdCompressFile ZstdDecompressFile
 [NetFunction]
 Close LocalPort PeerAddress Recv Send TcpAccept TcpConnect TcpListen UdpBind UdpRecvFrom UdpSendTo
 [TlsFunction]
-Accept AcceptVerified Connect ConnectIdentity
+Accept AcceptVerified Connect ConnectIdentity ServerEndPoint Upgrade
 [ProcessFunction]
 CloseInput CoreCount Line Pid Run SignalPoll Start StopRequested Wait Write
 [FramesFunction]

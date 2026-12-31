@@ -197,6 +197,17 @@ fn timeout_of(policy: &HostPolicy, value: i64) -> Result<Duration, Failure> {
     Ok(policy.cap(Duration::from_millis(value as u64)))
 }
 
+/// What came of setting a timeout. macOS refuses that with EINVAL on a connection the other end has
+/// reset. Nothing waits on one, so the read or write that follows goes on: it gives what had
+/// arrived before the reset, or the reason the connection is gone.
+fn still_open(set: std::io::Result<()>) -> Result<(), Failure> {
+    const EINVAL: i32 = 22;
+    match set {
+        Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(EINVAL) => Ok(()),
+        other => other.map_err(|error| Failure::io(&error, "cannot configure socket")),
+    }
+}
+
 fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, Failure> {
     (host, port)
         .to_socket_addrs()
@@ -556,18 +567,17 @@ fn send(
     })?;
     match &mut *locked(&slot) {
         Socket::Stream(stream) => {
-            stream
-                .set_write_timeout(Some(policy.max_socket_timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(stream.set_write_timeout(Some(policy.max_socket_timeout)))?;
             stream
                 .write_all(data)
                 .map_err(|error| Failure::io(&error, "send failed"))?;
         }
         Socket::Tls(stream) => {
-            stream
-                .tcp()
-                .set_write_timeout(Some(policy.max_socket_timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(
+                stream
+                    .tcp()
+                    .set_write_timeout(Some(policy.max_socket_timeout)),
+            )?;
             stream
                 .write_all(data)
                 .map_err(|error| Failure::io(&error, "send failed"))?;
@@ -611,16 +621,11 @@ fn recv(
     })?;
     let count = match &mut *locked(&slot) {
         Socket::Stream(stream) => {
-            stream
-                .set_read_timeout(Some(timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(stream.set_read_timeout(Some(timeout)))?;
             stream.read(&mut buffer)
         }
         Socket::Tls(stream) => {
-            stream
-                .tcp()
-                .set_read_timeout(Some(timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(stream.tcp().set_read_timeout(Some(timeout)))?;
             stream.read(&mut buffer)
         }
         _ => {
@@ -762,9 +767,8 @@ fn complete_handshake<D>(
     tcp: &mut TcpStream,
     timeout: Duration,
 ) -> Result<(), Failure> {
-    tcp.set_read_timeout(Some(timeout))
-        .and_then(|()| tcp.set_write_timeout(Some(timeout)))
-        .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+    still_open(tcp.set_read_timeout(Some(timeout)))?;
+    still_open(tcp.set_write_timeout(Some(timeout)))?;
     let started = Instant::now();
     while connection.is_handshaking() {
         if started.elapsed() >= timeout {
@@ -777,8 +781,59 @@ fn complete_handshake<D>(
     Ok(())
 }
 
-/// `tls_connect(host, port, timeout_ms, extra_ca_pem)` and
-/// `tls_accept(listener, timeout_ms, certificate_chain_pem, private_key_pem)`.
+/// Takes any certificate. The handshake's own signature is still checked, so the server holds the
+/// key of the certificate it shows; whose certificate it is stays unknown.
+#[derive(Debug)]
+struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            certificate,
+            signature,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            certificate,
+            signature,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// `tls_connect(host, port, timeout_ms, extra_ca_pem)`,
+/// `tls_accept(listener, timeout_ms, certificate_chain_pem, private_key_pem)`, their forms with
+/// client certificates, `tls_upgrade` and `tls_server_end_point`.
 pub(crate) fn run_tls(
     policy: &HostPolicy,
     table: &mut SocketTable,
@@ -839,6 +894,50 @@ pub(crate) fn run_tls(
                 client_ca.as_ref().map(|client_ca| client_ca.as_ref()),
             )
         }
+        TlsFunction::Upgrade => {
+            let (
+                Value::Int(handle),
+                Value::Text(server_name),
+                Value::Int(timeout),
+                Value::Text(ca),
+                Value::Text(chain),
+                Value::Text(key),
+                Value::Bool(verified),
+            ) = (
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+                next()?,
+            )
+            else {
+                return Err(type_error(span));
+            };
+            let identity: Option<(&str, &str)> =
+                if chain.as_ref().is_empty() && key.as_ref().is_empty() {
+                    None
+                } else {
+                    Some((chain.as_ref(), key.as_ref()))
+                };
+            tls_upgrade(
+                policy,
+                table,
+                handle.to_i64().unwrap_or(-1),
+                server_name.as_ref(),
+                timeout.to_i64().unwrap_or(-1),
+                ca.as_ref(),
+                identity,
+                verified,
+            )
+        }
+        TlsFunction::ServerEndPoint => {
+            let Value::Int(handle) = next()? else {
+                return Err(type_error(span));
+            };
+            tls_server_end_point(table, handle.to_i64().unwrap_or(-1))
+        }
     };
     Ok(match outcome {
         Ok(value) => Value::ResultOk(Box::new(value)),
@@ -870,6 +969,32 @@ fn tls_connect(
             false,
         ));
     }
+    let mut connection = client_connection(host, extra_ca, identity, true)?;
+    let mut last = Failure::new("E_NET_RESOLVE", format!("`{host}` has no addresses"));
+    for address in resolve(host, port)? {
+        match TcpStream::connect_timeout(&address, timeout_value) {
+            Ok(mut tcp) => {
+                let _ = tcp.set_nodelay(true);
+                complete_handshake(&mut connection, &mut tcp, timeout_value)?;
+                let stream = StreamOwned::new(connection, tcp);
+                return Ok(int(
+                    table.insert(Socket::Tls(TlsStream::Client(Box::new(stream))))?
+                ));
+            }
+            Err(error) => last = Failure::io(&error, &format!("cannot connect to {host}:{port}")),
+        }
+    }
+    Err(last)
+}
+
+/// The client side of a handshake with the server called `host`. With `verified` false any
+/// certificate is taken.
+fn client_connection(
+    host: &str,
+    extra_ca: &str,
+    identity: Option<(&str, &str)>,
+    verified: bool,
+) -> Result<ClientConnection, Failure> {
     let server_name = ServerName::try_from(host.to_owned()).map_err(|_| {
         Failure::new(
             "E_TLS_ARGUMENT",
@@ -886,8 +1011,14 @@ fn tls_connect(
     }
     let builder = ClientConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
-        .map_err(|error| Failure::new("E_TLS_HANDSHAKE", error.to_string()))?
-        .with_root_certificates(roots);
+        .map_err(|error| Failure::new("E_TLS_HANDSHAKE", error.to_string()))?;
+    let builder = if verified {
+        builder.with_root_certificates(roots)
+    } else {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate(crypto_provider())))
+    };
     let config = match identity {
         None => builder.with_no_client_auth(),
         Some((chain, key)) => builder
@@ -899,23 +1030,66 @@ fn tls_connect(
                 )
             })?,
     };
-    let mut connection = ClientConnection::new(Arc::new(config), server_name)
-        .map_err(|error| Failure::new("E_TLS_HANDSHAKE", error.to_string()))?;
-    let mut last = Failure::new("E_NET_RESOLVE", format!("`{host}` has no addresses"));
-    for address in resolve(host, port)? {
-        match TcpStream::connect_timeout(&address, timeout_value) {
-            Ok(mut tcp) => {
-                let _ = tcp.set_nodelay(true);
-                complete_handshake(&mut connection, &mut tcp, timeout_value)?;
-                let stream = StreamOwned::new(connection, tcp);
-                return Ok(int(
-                    table.insert(Socket::Tls(TlsStream::Client(Box::new(stream))))?
-                ));
-            }
-            Err(error) => last = Failure::io(&error, &format!("cannot connect to {host}:{port}")),
-        }
+    ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|error| Failure::new("E_TLS_HANDSHAKE", error.to_string()))
+}
+
+/// A client handshake on a TCP connection that is open. The handle stays the same and is a TLS
+/// connection afterwards. A handshake that fails closes it: what the peer sent of the handshake is
+/// gone, so nothing can follow in the clear.
+#[allow(clippy::too_many_arguments)]
+fn tls_upgrade(
+    policy: &HostPolicy,
+    table: &mut SocketTable,
+    handle: i64,
+    server_name: &str,
+    timeout: i64,
+    extra_ca: &str,
+    identity: Option<(&str, &str)>,
+    verified: bool,
+) -> Result<Value, Failure> {
+    let timeout_value = timeout_of(policy, timeout)?;
+    let slot = table
+        .get(handle)
+        .ok_or_else(|| Failure::new("E_NET_HANDLE", "handle is not a connected TCP socket"))?;
+    let mut connection = client_connection(server_name, extra_ca, identity, verified)?;
+    let mut socket = locked(&slot);
+    let Socket::Stream(stream) = &*socket else {
+        return Err(Failure::new(
+            "E_NET_HANDLE",
+            "handle is not a connected TCP socket",
+        ));
+    };
+    let mut tcp = stream
+        .try_clone()
+        .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+    if let Err(failure) = complete_handshake(&mut connection, &mut tcp, timeout_value) {
+        let _ = tcp.shutdown(std::net::Shutdown::Both);
+        drop(socket);
+        table.remove(handle);
+        return Err(failure);
     }
-    Err(last)
+    *socket = Socket::Tls(TlsStream::Client(Box::new(StreamOwned::new(
+        connection, tcp,
+    ))));
+    Ok(int(handle))
+}
+
+fn tls_server_end_point(table: &SocketTable, handle: i64) -> Result<Value, Failure> {
+    let missing = || Failure::new("E_NET_HANDLE", "handle is not a TLS connection to a server");
+    let slot = table.get(handle).ok_or_else(missing)?;
+    let socket = locked(&slot);
+    let Socket::Tls(TlsStream::Client(stream)) = &*socket else {
+        return Err(missing());
+    };
+    let certificate = stream
+        .conn
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .ok_or_else(missing)?;
+    guion_crypto::tls_server_end_point(certificate)
+        .map(|digest| Value::Bytes(Shared::new(digest)))
+        .map_err(|error| Failure::new("E_TLS_CERTIFICATE", error.message))
 }
 
 fn tls_accept(

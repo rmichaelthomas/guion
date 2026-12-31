@@ -169,3 +169,31 @@ pub fn tls_accept_verified(listener: TcpListener, timeout_ms: Int, certificate_c
             return Ok(TcpConn(handle))
         Err(failure):
             return Err(std_error(failure[0], failure[1]))
+
+# TLS on a TCP connection that is already open, for a protocol that says in the clear that TLS comes next (STARTTLS,
+# PostgreSQL). `server_name` is who the certificate must be for. `extra_ca_pem` adds certificate authorities to the
+# built-in ones, and a client certificate goes in the last two ("" for none). The connection that comes back is the
+# one given, under TLS. A handshake that fails closes it. Needs no grant beyond holding the connection.
+pub fn tls_upgrade(conn: TcpConn, server_name: Text, timeout_ms: Int, extra_ca_pem: Text, certificate_chain_pem: Text = "", private_key_pem: Text = "") -> Result[TcpConn, StdError]:
+    return net_upgrade(conn, server_name, timeout_ms, extra_ca_pem, certificate_chain_pem, private_key_pem, true)
+
+# As tls_upgrade, but any certificate is taken: nobody can listen in, and nobody has said who the server is. Whoever
+# can stand between the two ends can be the server. For protocols whose own rules allow this.
+pub fn tls_upgrade_unverified(conn: TcpConn, server_name: Text, timeout_ms: Int, certificate_chain_pem: Text = "", private_key_pem: Text = "") -> Result[TcpConn, StdError]:
+    return net_upgrade(conn, server_name, timeout_ms, "", certificate_chain_pem, private_key_pem, false)
+
+fn net_upgrade(conn: TcpConn, server_name: Text, timeout_ms: Int, extra_ca_pem: Text, certificate_chain_pem: Text, private_key_pem: Text, verified: Bool) -> Result[TcpConn, StdError]:
+    match native_tls_upgrade(conn.handle, server_name, timeout_ms, extra_ca_pem, certificate_chain_pem, private_key_pem, verified):
+        Ok(handle):
+            return Ok(TcpConn(handle))
+        Err(failure):
+            return Err(std_error(failure[0], failure[1]))
+
+# What ties a sign-in to this TLS connection (`tls-server-end-point`, RFC 5929): the hash of the certificate the server
+# showed. Only on the client's side.
+pub fn tls_server_end_point(conn: TcpConn) -> Result[Bytes, StdError]:
+    match native_tls_server_end_point(conn.handle):
+        Ok(digest):
+            return Ok(digest)
+        Err(failure):
+            return Err(std_error(failure[0], failure[1]))

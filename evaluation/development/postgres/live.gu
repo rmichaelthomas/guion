@@ -1,0 +1,513 @@
+import "std:postgres"
+import "std:encoding"
+
+# What std:postgres does against a real server, printed for comparison with expected/live.txt.
+# server.sh starts the server. Arguments: PORT, and the folder with ca.pem, client.pem and client.key.
+
+fn said(problem: PostgresError) -> Text:
+    if problem.code == "E_POSTGRES_SERVER":
+        return problem.code + " " + problem.sqlstate
+    return problem.code + ": " + problem.message
+
+fn options(port: Int, user: Text) -> PostgresOptions:
+    var given = postgres_options("127.0.0.1", "guion", user, "pässword 1")
+    set given.port = port
+    return given
+
+fn sign_in(name: Text, given: PostgresOptions) -> Unit:
+    match postgres_connect(given):
+        Ok(db):
+            match postgres_query(db, "select current_user::text as who, (select ssl from pg_stat_ssl where pid = pg_backend_pid()) as tls"):
+                Ok(found):
+                    print(f"{name}: {unwrap(postgres_text(found.rows[0], tag(0)))} tls {unwrap(postgres_bool(found.rows[0], tag(1)))} {db.encrypted}")
+                Err(problem):
+                    print(name + ": " + said(problem))
+            let closed = postgres_close(db)
+            print(is_ok(closed))
+        Err(problem):
+            print(name + ": " + said(problem))
+
+fn tag(index: Int) -> Text:
+    return ["who", "tls"][index]
+
+fn signing_in(port: Int, folder: Text) -> Unit:
+    let ca = unwrap(read_text(folder + "/ca.pem"))
+    for user in ["trusting", "clear", "hashed", "scram", "tls_only"]:
+        for tls in ["disable", "prefer", "require"]:
+            var given = options(port, user)
+            set given.tls = tls
+            sign_in(user + " " + tls, given)
+    for user in ["hashed", "scram", "clear"]:
+        var given = options(port, user)
+        set given.password = "wrong"
+        sign_in(user + " with a wrong password", given)
+        set given.password = ""
+        sign_in(user + " with none", given)
+    var given = options(port, "scram")
+    set given.tls = "verify-full"
+    sign_in("an authority nobody knows", given)
+    set given.ca_pem = ca
+    sign_in("a known authority", given)
+    set given.host = "localhost"
+    sign_in("by name", given)
+    set given.channel_binding = "require"
+    sign_in("bound to the channel", given)
+    set given.channel_binding = "disable"
+    sign_in("not bound", given)
+    set given.channel_binding = "require"
+    set given.user = "hashed"
+    sign_in("MD5 where binding is required", given)
+    set given.user = "trusting"
+    sign_in("trust where binding is required", given)
+    set given.user = "scram"
+    set given.tls = "disable"
+    sign_in("binding without TLS", given)
+    set given = options(port, "certified")
+    sign_in("no certificate", given)
+    set given.certificate_pem = unwrap(read_text(folder + "/client.pem"))
+    set given.key_pem = unwrap(read_text(folder + "/client.key"))
+    sign_in("a certificate", given)
+    set given = options(port, "nobody")
+    sign_in("an unknown user", given)
+    match postgres_options_from_url(f"postgresql://scram:p%C3%A4ssword%201@localhost:{port}/guion?sslmode=require&application_name=a%20test&search_path=pg_catalog"):
+        Ok(read):
+            let db = unwrap(postgres_connect(read))
+            print(first(db, "select current_setting('application_name') || ' ' || current_setting('search_path') as x"))
+            print(map_has(db.parameters, "server_version"))
+            let closed = postgres_close(db)
+        Err(problem):
+            print(said(problem))
+
+fn first(db: Postgres, sql: Text) -> Text:
+    match postgres_query(db, sql):
+        Ok(found):
+            let row = found.rows[0]
+            match postgres_text(row, row.columns[0].name):
+                Ok(Some(text)):
+                    return text
+                Ok(None):
+                    return "NULL"
+                Err(problem):
+                    return said(problem)
+        Err(problem):
+            return said(problem)
+
+fn show[T](label: Text, value: Result[Option[T], PostgresError]) -> Unit:
+    match value:
+        Ok(Some(found)):
+            print(f"{label} {found}")
+        Ok(None):
+            print(label + " NULL")
+        Err(problem):
+            print(label + " " + said(problem))
+
+fn values(db: Postgres) -> Result[Unit, PostgresError]:
+    let many = postgres_query(db, "select true as yes, false as no, 32767::int2 as i2, '-2147483648'::int4 as i4, 9223372036854775807::int8 as i8, 4294967295::oid as o, 0.1::float4 as f4, 1e-300::float8 as f8, 'NaN'::float8 as nan, 12345678901234567890.1234567890::numeric as n, 1234567890123456789012345678901234567::numeric as wide, 1000000000000000000000000000000000000000::numeric as round, 'Infinity'::numeric as inf, 'héllo'::varchar as v, 'ab'::char(4) as c, '\\x00ff10'::bytea as b, ''::bytea as empty, '2026-02-28'::date as d, '0044-03-15 BC'::date as bc, 'infinity'::date as never, '2026-02-28 23:59:59.000001'::timestamp as ts, '1969-12-31 23:59:59.5+00'::timestamptz as tz, '7d444840-9dc0-11d1-b245-5ffdce74fad2'::uuid as u, '{\"a\": [1, 2.50]}'::json as j, '{\"b\": null}'::jsonb as jb, 'x'::name as nm, 1 as twice, 2 as twice, interval '1 day 02:03:04' as iv, 'a' as \"odd \"\"name\"")?
+    let row = many.rows[0]
+    for name in ["yes", "no", "i2"]:
+        show(name, postgres_bool(row, name))
+    for name in ["i2", "i4", "i8", "o", "n", "twice", "missing"]:
+        show(name, postgres_int(row, name))
+    for name in ["f4", "f8", "nan"]:
+        show(name, postgres_float(row, name))
+    for name in ["n", "i8", "wide", "round", "inf"]:
+        show(name, postgres_decimal(row, name))
+    for name in ["v", "c", "n", "d", "iv", "nm", "odd \"name"]:
+        show(name, postgres_text(row, name))
+    for name in ["b", "empty"]:
+        show(name, postgres_bytes(row, name))
+    print(hex_encode(unwrap(unwrap(postgres_bytes(row, "b")))))
+    for name in ["d", "bc", "never", "ts"]:
+        show(name, postgres_date(row, name))
+    show("ts", postgres_timestamp(row, "ts"))
+    show("tz", postgres_timestamp(row, "tz"))
+    show("tz", postgres_instant(row, "tz"))
+    show("u", postgres_uuid(row, "u"))
+    show("j", postgres_json(row, "j"))
+    show("jb", postgres_json(row, "jb"))
+    for zone in ["Asia/Kolkata", "America/New_York", "UTC"]:
+        postgres_run(db, "set timezone = '" + zone + "'")?
+        let moment = postgres_query(db, "select '1883-01-01 00:00:00.25+00'::timestamptz as old, '2026-07-01 12:00:00+00'::timestamptz as new")?.rows[0]
+        show(zone, postgres_instant(moment, "old"))
+        show(zone, postgres_instant(moment, "new"))
+    postgres_run(db, "set bytea_output = 'escape'")?
+    show("escaped", postgres_bytes(postgres_query(db, "select '\\x00ff105c61'::bytea as b")?.rows[0], "b"))
+    print(hex_encode(unwrap(unwrap(postgres_bytes(postgres_query(db, "select '\\x00ff105c61'::bytea as b")?.rows[0], "b")))))
+    postgres_run(db, "reset bytea_output; set datestyle = 'German'")?
+    show("German", postgres_date(postgres_query(db, "select '2026-02-28'::date as d")?.rows[0], "d"))
+    postgres_run(db, "set datestyle = 'ISO'")?
+    let lists = postgres_query(db, "select '{t,NULL,f}'::bool[] as b, '{1,2,NULL}'::int4[] as i, '{}'::int8[] as none, null::int4[] as gone, '{0.5,-1}'::float8[] as f, '{1.10}'::numeric[] as n, array['a,b', 'c\"d', 'e\\f', '', 'NULL', null, '{x}', ' é '] as t, '{{1,2},{3,4}}'::int4[] as square, '[0:1]={5,6}'::int2[] as shifted, array['\\x01'::bytea] as y, '{2026-01-02}'::date[] as d, '{2026-01-02 03:04:05}'::timestamp[] as ts, '{2026-01-02 03:04:05+00}'::timestamptz[] as tz, '{7d444840-9dc0-11d1-b245-5ffdce74fad2}'::uuid[] as u, array['{\"a\":\"b\"}'::jsonb] as j, 7 as plain")?.rows[0]
+    show("b", postgres_bool_list(lists, "b"))
+    for name in ["i", "none", "gone", "square", "shifted", "plain", "t"]:
+        show(name, postgres_int_list(lists, name))
+    show("f", postgres_float_list(lists, "f"))
+    show("n", postgres_decimal_list(lists, "n"))
+    show("i", postgres_decimal_list(lists, "i"))
+    show("t", postgres_text_list(lists, "t"))
+    show("d", postgres_text_list(lists, "d"))
+    show("y", postgres_bytes_list(lists, "y"))
+    show("d", postgres_date_list(lists, "d"))
+    show("ts", postgres_timestamp_list(lists, "ts"))
+    show("tz", postgres_instant_list(lists, "tz"))
+    show("u", postgres_uuid_list(lists, "u"))
+    show("j", postgres_json_list(lists, "j"))
+    show("square", postgres_array(lists, "square"))
+    show("shifted", postgres_array(lists, "shifted"))
+    show("i", postgres_int(lists, "i"))
+    return Ok(nothing())
+
+fn nothing() -> Unit:
+    let finished = 0
+
+# Every kind of value given as a parameter, kept in a table and read again; psql reads the same table afterwards.
+fn kept(db: Postgres) -> Result[Unit, PostgresError]:
+    postgres_run(db, "drop table if exists kept; create table kept (id int primary key, b bool, i int8, f float8, n numeric, t text, y bytea, d date, ts timestamp, tz timestamptz, u uuid, j jsonb, l text[], il int[])")?
+    let insert = postgres_prepare(db, "insert into kept values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)")?
+    print(len(insert.parameters))
+    let amount = unwrap(decimal_parse("-1234567890.000000000000000000001"))
+    let document = unwrap(json_parse("{\"k\": [1, \"é\", null]}"))
+    let words = postgres_list_value([sql_text("a,b"), sql_text("q\"\\"), sql_null(), sql_text("NULL"), sql_text("")])?
+    let numbers = postgres_list_value([sql_integer(1), sql_null(), sql_integer(-3)])?
+    let all = [sql_integer(1), postgres_bool_value(true), sql_integer(-9223372036854775808), sql_real(0.1), postgres_decimal_value(amount), sql_text("tab\tline\nback\\slash 'quote' $1 é 😀"), sql_blob(bytes_from_ints([0, 92, 39, 255])), postgres_date_value(Date(1999, 12, 31)), postgres_timestamp_value(LocalDateTime(2026, 1, 2, 3, 4, 5, 60)), postgres_instant_value(Instant(-1)), sql_text("7D444840-9dc0-11d1-b245-5ffdce74fad2"), postgres_json_value(document), words, numbers]
+    print(postgres_query_prepared(db, insert, all)?.command)
+    var nulls = [sql_integer(2)]
+    while len(nulls) < 14:
+        set nulls = list_push(nulls, sql_null())
+    print(postgres_query_prepared(db, insert, nulls)?.affected)
+    match postgres_query_prepared(db, insert, all):
+        Ok(_result):
+            print("a second row with one key")
+        Err(problem):
+            print(f"{problem.sqlstate} {problem.severity} {problem.table} {problem.constraint} {problem.detail}")
+    match postgres_query_prepared(db, insert, [sql_null()]):
+        Ok(_result):
+            print("too few values")
+        Err(problem):
+            print(said(problem))
+    postgres_statement_close(db, insert)?
+    match postgres_query_prepared(db, insert, nulls):
+        Ok(_result):
+            print("a closed statement ran")
+        Err(problem):
+            print(said(problem))
+    let row = postgres_query(db, "select * from kept where id = $1", [sql_integer(1)])?.rows[0]
+    print(unwrap(postgres_bool(row, "b")?))
+    print(unwrap(postgres_int(row, "i")?))
+    print(unwrap(postgres_float(row, "f")?))
+    print(unwrap(postgres_decimal(row, "n")?) == amount)
+    print(unwrap(postgres_text(row, "t")?))
+    print(bytes_to_ints(unwrap(postgres_bytes(row, "y")?)))
+    print(unwrap(postgres_date(row, "d")?))
+    print(unwrap(postgres_timestamp(row, "ts")?))
+    print(unwrap(postgres_instant(row, "tz")?))
+    print(unwrap(postgres_uuid(row, "u")?))
+    print(unwrap(postgres_json(row, "j")?))
+    print(unwrap(postgres_text_list(row, "l")?))
+    print(unwrap(postgres_int_list(row, "il")?))
+    print(postgres_execute(db, "select id from kept where id = any($1)", [postgres_list_value([sql_integer(1), sql_integer(2), sql_integer(3)])?])?)
+    return Ok(nothing())
+
+fn failures(db: Postgres) -> Result[Unit, PostgresError]:
+    for sql in ["selec 1", "select * from nowhere", "select 1/0", "select $1", "", "select 1; select 2", "copy kept to stdout", "copy kept from stdin", "select 'é' ||| 1"]:
+        match postgres_query(db, sql):
+            Ok(found):
+                print(f"[{sql}] {found.command} {len(found.rows)}")
+            Err(problem):
+                print(f"[{sql}] {said(problem)} at {problem.position}")
+    match postgres_query(db, "select $1::int", [sql_integer(1), sql_integer(2)]):
+        Ok(_found):
+            print("too many values")
+        Err(problem):
+            print(said(problem))
+    match postgres_query(db, "select $1::text", [sql_text("a\u{0}b")]):
+        Ok(_found):
+            print("a NUL")
+        Err(problem):
+            print(said(problem))
+    match postgres_run(db, "do $$ begin raise exception 'told' using detail = 'more', hint = 'try', errcode = 'ZZ001', schema = 's', table = 't', column = 'c', datatype = 'd', constraint = 'k'; end $$"):
+        Ok(_results):
+            print("no error")
+        Err(problem):
+            print(f"{problem.sqlstate} {problem.message} {problem.detail} {problem.hint} {problem.schema} {problem.table} {problem.column} {problem.data_type} {problem.constraint} | {problem.context}")
+    # Still in step after all of that.
+    print(first(db, "select 'in step' as x"))
+    return Ok(nothing())
+
+fn several(db: Postgres) -> Result[Unit, PostgresError]:
+    let results = postgres_run(db, "select 1 as a union all select 2; create temp table t (x int); insert into t values (1), (2), (3); ; do $$ begin raise notice 'hello %', 5; end $$; select x from t where x > 5")?
+    for result in results:
+        print(f"{result.command} {result.affected} {len(result.rows)} {len(result.columns)} {len(result.notices)} {result.transaction}")
+    print(results[3].notices[0].message)
+    print(len(postgres_run(db, "")?))
+    match postgres_run(db, "insert into t values (4); select 1/0; insert into t values (5)"):
+        Ok(_results):
+            print("no error")
+        Err(problem):
+            print(said(problem))
+    print(first(db, "select count(*) from t"))
+    return Ok(nothing())
+
+fn transactions(db: Postgres) -> Result[Unit, PostgresError]:
+    postgres_run(db, "drop table if exists tx; create table tx (x int)")?
+    print(postgres_begin(db)?.transaction)
+    print(postgres_execute(db, "insert into tx values ($1)", [sql_integer(1)])?)
+    print(postgres_rollback(db)?.transaction)
+    print(first(db, "select count(*) from tx"))
+    let mode = postgres_begin(db, "isolation level serializable read only")?
+    match postgres_execute(db, "insert into tx values (1)"):
+        Ok(_count):
+            print("written in a read only transaction")
+        Err(problem):
+            print(said(problem))
+    match postgres_commit(db):
+        Ok(_result):
+            print("committed")
+        Err(problem):
+            print(said(problem))
+    let done = postgres_transaction(db, fn(inner: Postgres) -> Result[Int, PostgresError]: postgres_execute(inner, "insert into tx values (1), (2)"))?
+    print(done)
+    let undone = postgres_transaction(db, two_then_fail)
+    print(said(error(undone)))
+    print(first(db, "select count(*) from tx"))
+    print(is_ok(postgres_begin(db, "read only; drop table tx")))
+    return Ok(nothing())
+
+fn two_then_fail(db: Postgres) -> Result[Int, PostgresError]:
+    postgres_execute(db, "insert into tx values (8)")?
+    return postgres_execute(db, "insert into tx values ('eight')")
+
+fn streams(db: Postgres) -> Result[Unit, PostgresError]:
+    let rows = postgres_rows_open(db, "select n, repeat('x', 100) as pad from generate_series(1, $1::int) as n", [sql_integer(25000)], 1000)?
+    print(len(rows.columns))
+    var total = 0
+    var batches = 0
+    var done = false
+    while not done:
+        let batch = postgres_rows_next(rows)?
+        for row in batch.rows:
+            set total = total + unwrap(postgres_int(row, "n")?)
+        set batches = batches + 1
+        set done = batch.done
+    print(f"{total} in {batches} batches")
+    # Two at once, with another statement between, in a transaction.
+    postgres_begin(db)?
+    let a = postgres_rows_open(db, "select generate_series(1, 5) as n", [], 2)?
+    let b = postgres_rows_open(db, "select generate_series(11, 15) as n", [], 2)?
+    print(f"{len(postgres_rows_next(a)?.rows)} {len(postgres_rows_next(b)?.rows)} {first(db, count_sql())} {unwrap(postgres_int(postgres_rows_next(a)?.rows[1], n_name())?)}")
+    postgres_rows_close(a)?
+    print(is_ok(postgres_rows_next(b)))
+    postgres_commit(db)?
+    # Outside one, another statement ends it.
+    let c = postgres_rows_open(db, "select generate_series(1, 5) as n", [], 2)?
+    print(first(db, "select 'other' as x"))
+    match postgres_rows_next(c):
+        Ok(_batch):
+            print("went on")
+        Err(problem):
+            print(said(problem))
+    for sql in ["select nothing", "copy kept to stdout", "copy kept from stdin"]:
+        match postgres_rows_open(db, sql, [], 10):
+            Ok(opened):
+                match postgres_rows_next(opened):
+                    Ok(_batch):
+                        print("rows")
+                    Err(problem):
+                        print(said(problem))
+            Err(problem):
+                print(said(problem))
+    let late = postgres_rows_open(db, "select 10 / (3 - n) as q from generate_series(1, 5) as n", [], 1)?
+    print(len(postgres_rows_next(late)?.rows))
+    print(len(postgres_rows_next(late)?.rows))
+    match postgres_rows_next(late):
+        Ok(_batch):
+            print("divided by zero")
+        Err(problem):
+            print(said(problem))
+    let changed = postgres_rows_open(db, "insert into tx values (9)", [], 5)?
+    let ending = postgres_rows_next(changed)?
+    print(f"{len(ending.rows)} {ending.done} {first(db, count_sql())}")
+    return Ok(nothing())
+
+fn count_sql() -> Text:
+    return "select count(*) from tx"
+
+fn n_name() -> Text:
+    return "n"
+
+fn copies(db: Postgres) -> Result[Unit, PostgresError]:
+    postgres_run(db, "drop table if exists copied; create table copied (id int, t text, y bytea)")?
+    var parts: List[Bytes] = []
+    for n in range(20000):
+        set parts = list_push(parts, postgres_copy_row([sql_integer(n), sql_text(f"line {n}\t\\ \n\r é"), sql_blob(bytes_from_ints([n % 256, 92]))])?)
+    set parts = list_push(parts, postgres_copy_row([sql_null(), sql_text("\\N"), sql_null()])?)
+    print(postgres_copy_in(db, "copy copied from stdin", bytes_join(parts))?)
+    print(first(db, "select count(*) || ' ' || count(id) || ' ' || max(t) filter (where id is null) || ' ' || bool_and(id is null or t = E'line ' || id || E'\\t\\\\ \\n\\r é' and get_byte(y, 0) = id % 256 and length(y) = 2) from copied"))
+    let back = postgres_copy_out(db, "copy (select * from copied order by id) to stdout")?
+    print(back == bytes_join(parts))
+    postgres_copy_out_start(db, "copy (select * from copied where id = 7 or id is null order by id) to stdout")?
+    var reading = true
+    while reading:
+        match postgres_copy_out_next(db)?:
+            Some(line):
+                print(postgres_copy_fields(line)?)
+            None:
+                set reading = false
+    # A remark in the middle of a COPY.
+    postgres_run(db, "create or replace function pg_temp.loud(n int) returns int language plpgsql as $$ begin raise notice 'row %', n; return n; end $$")?
+    print(len(postgres_copy_out(db, "copy (select pg_temp.loud(n) from generate_series(1, 5) as n) to stdout")?))
+    for text in ["1\tone\t\\\\x00\n", "x\tone\t\\N\n", "1\tone\n"]:
+        match postgres_copy_in(db, "copy copied from stdin", bytes_from_text(text)):
+            Ok(count):
+                print(count)
+            Err(problem):
+                print(said(problem))
+    postgres_copy_in_start(db, "copy copied from stdin")?
+    postgres_copy_in_send(db, bytes_from_text("99\tgone\t\\N\n"))?
+    postgres_copy_in_abort(db)?
+    print(first(db, "select count(*) from copied"))
+    for sql in ["select 1", "copy copied to stdout", "insert into copied values (1)", "copy nowhere from stdin", ""]:
+        match postgres_copy_in(db, sql, bytes_from_text("")):
+            Ok(_count):
+                print("copied")
+            Err(problem):
+                print(said(problem))
+    for sql in ["select 1", "copy copied from stdin", "copy (select 1/0) to stdout"]:
+        match postgres_copy_out(db, sql):
+            Ok(_data):
+                print("copied")
+            Err(problem):
+                print(said(problem))
+    print(first(db, "select 'in step' as x"))
+    return Ok(nothing())
+
+fn channels(port: Int, db: Postgres) -> Result[Unit, PostgresError]:
+    let other = postgres_connect(options(port, "postgres"))?
+    postgres_listen(db, "news \"of the day\"")?
+    print(postgres_wait_notification(db, 50)?)
+    postgres_notify(other, "news \"of the day\"", "é 1")?
+    match postgres_wait_notification(db, 5000)?:
+        Some(told):
+            print(f"{told.channel} {told.payload} {told.process_id == other.process_id}")
+        None:
+            print("nothing came")
+    postgres_notify(other, "news \"of the day\"", "2")?
+    postgres_run(other, "select pg_sleep(0.1)")?
+    print(len(postgres_query(db, "select pg_sleep(0.1)")?.notifications))
+    postgres_unlisten(db, "news \"of the day\"")?
+    postgres_notify(other, "news \"of the day\"", "3")?
+    print(postgres_wait_notification(db, 100)?)
+    # The server ends the connection while it waits.
+    postgres_query(other, "select pg_terminate_backend($1)", [sql_integer(db.process_id)])?
+    match postgres_wait_notification(db, 5000):
+        Ok(_told):
+            print("still there")
+        Err(problem):
+            print(said(problem))
+    match postgres_query(db, "select 1"):
+        Ok(_found):
+            print("still there")
+        Err(problem):
+            print(problem.code)
+    return postgres_close(other)
+
+fn sleep_long(db: Postgres) -> Text:
+    match postgres_query(db, "select pg_sleep(20)"):
+        Ok(_found):
+            return "slept"
+        Err(problem):
+            return said(problem)
+
+fn stopping(port: Int) -> Result[Unit, PostgresError]:
+    for tls in ["disable", "require"]:
+        var given = options(port, "scram")
+        set given.tls = tls
+        let db = postgres_connect(given)?
+        let watcher = postgres_connect(options(port, "postgres"))?
+        together:
+            let task = start(sleep_long, db)
+            var asleep = false
+            while not asleep:
+                let state = postgres_query(watcher, "select wait_event = 'PgSleep' as s from pg_stat_activity where pid = $1", [sql_integer(db.process_id)])
+                set asleep = unwrap(postgres_bool(unwrap(state).rows[0], "s")) == Some(true)
+            print(is_ok(postgres_cancel(db)))
+            print(unwrap(wait(task)))
+        print(first(db, "select 'usable' as x"))
+        postgres_close(watcher)?
+        postgres_close(db)?
+    var hurried = options(port, "scram")
+    set hurried.query_timeout_ms = 200
+    let db = postgres_connect(hurried)?
+    print(sleep_long(db))
+    print(first(db, "select 'usable' as x"))
+    return postgres_close(db)
+
+fn limits(port: Int) -> Result[Unit, PostgresError]:
+    var given = options(port, "postgres")
+    set given.limits = PostgresLimits(2000, 5000)
+    var db = postgres_connect(given)?
+    print(first(db, "select repeat('x', 3000) as x"))
+    print(error(postgres_query(db, "select 1")).code)
+    set db = postgres_connect(given)?
+    match postgres_query(db, "select repeat('x', 100) as x from generate_series(1, 100)"):
+        Ok(_found):
+            print("over the limit")
+        Err(problem):
+            print(problem.code)
+    # A COPY that is not finished, and then another statement.
+    set db = postgres_connect(options(port, "postgres"))?
+    postgres_copy_in_start(db, "copy copied from stdin")?
+    print(first(db, "select 1 as x"))
+    print(error(postgres_query(db, "select 1")).code)
+    set db = postgres_connect(options(port, "postgres"))?
+    postgres_copy_out_start(db, "copy copied to stdout")?
+    print(first(db, "select 1 as x"))
+    print(error(postgres_query(db, "select 1")).code)
+    set db = postgres_connect(options(port, "postgres"))?
+    print(first(db, "set client_encoding = 'LATIN1'"))
+    return Ok(nothing())
+
+fn binary(db: Postgres) -> Result[Unit, PostgresError]:
+    let results = postgres_run(db, "begin; declare c binary cursor for select 258::int4 as n; fetch c; commit")?
+    let row = results[2].rows[0]
+    show("binary", postgres_int(row, "n"))
+    print(bytes_to_ints(unwrap(row.values[0])))
+    return Ok(nothing())
+
+fn work(port: Int) -> Result[Unit, PostgresError]:
+    let db = postgres_connect(options(port, "postgres"))?
+    print("-- values")
+    values(db)?
+    print("-- kept")
+    kept(db)?
+    print("-- failures")
+    failures(db)?
+    print("-- several")
+    several(db)?
+    print("-- transactions")
+    transactions(db)?
+    print("-- streams")
+    streams(db)?
+    print("-- copies")
+    copies(db)?
+    print("-- binary")
+    binary(db)?
+    print("-- channels")
+    channels(port, db)?
+    print("-- stopping")
+    stopping(port)?
+    print("-- limits")
+    limits(port)?
+    return Ok(nothing())
+
+fn main() -> Int:
+    let given = args()
+    let port = unwrap(text_parse_int(given[0]))
+    print("-- signing in")
+    signing_in(port, given[1])
+    match work(port):
+        Ok(_done):
+            print("-- end")
+            return 0
+        Err(problem):
+            print(problem)
+            return 1

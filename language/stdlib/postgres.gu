@@ -1,0 +1,1992 @@
+pub import "std:types"
+pub import "std:time"
+pub import "std:decimal"
+import "std:net"
+import "std:crypto"
+import "std:encoding"
+import "std:text"
+import "std:unicode"
+import "std:url"
+
+# std:postgres: a PostgreSQL client (written in Guion over std:net; no outside library).
+#
+#   let db = postgres_connect(postgres_options("127.0.0.1", "shop", "anna", password))?
+#   let found = postgres_query(db, "select id, name from customer where city = $1", [sql_text("Oslo")])?
+#   for row in found.rows:
+#       let name = postgres_text(row, "name")?
+#   postgres_close(db)
+#
+# It speaks protocol 3.0. Connecting needs the grant that tcp_connect needs: the server's host and port in
+# `[sockets].connect` of guion.toml, or `--allow-connect HOST:PORT`.
+#
+# Signing in. SCRAM-SHA-256, with channel binding (SCRAM-SHA-256-PLUS) under TLS when the server offers it, MD5, a
+# password in the clear, a client certificate, or nothing where the server trusts the address. A password in the clear
+# is sent only under TLS, or when `tls` is "disable".
+#
+# TLS. `tls` in the options is one of
+#   disable       never
+#   prefer        when the server offers it; anyone on the way can take the offer out (the default, as in other clients)
+#   require       always, but whoever answers is believed to be the server
+#   verify-full   always, and the certificate must be for `host` and from a known authority or one in `ca_pem`
+# Use verify-full over any network that is not your own.
+#
+# Values. What a statement is given are SqlValues: sql_null(), sql_integer(5), sql_real(0.5), sql_text("a"),
+# sql_blob(data) and the postgres_*_value functions below. They stand for $1, $2 and so on, and are never put into the
+# text of the statement. PostgreSQL decides their types from the statement; where it cannot, say so there: $1::int8.
+# What comes back is read by name from a row: postgres_int(row, "id") is Ok(None) for NULL, and an error when the
+# column is not an integer. postgres_text reads a column of any type as the server writes it.
+#
+# Time. `connect_timeout_ms` is the longest wait for the connection and for each answer while signing in.
+# `query_timeout_ms` is given to the server as its statement_timeout, which ends a statement with SQLSTATE 57014 and
+# leaves the connection usable; a server that then says nothing for another 5 seconds is given up on. 0 waits for ever.
+# The server's clock runs from the start of a statement to its end, so for postgres_rows_open and the COPY functions it
+# also counts the time the program takes between two calls: give more, or 0, where that is long.
+#
+# Errors. `code` is E_POSTGRES_SERVER when the server refused, with `sqlstate` ("23505" for a duplicate key) and
+# whatever else it said. The others come from this side: E_POSTGRES_ARGUMENT, E_POSTGRES_URL, E_POSTGRES_AUTH (the
+# server asks for a way of signing in that is not here, or did not prove that it knows the password), E_POSTGRES_TLS,
+# E_POSTGRES_PROTOCOL (an answer that cannot be read), E_POSTGRES_LIMIT, E_POSTGRES_CLOSED, E_POSTGRES_STATE (a
+# function that does not fit the statement), E_POSTGRES_ROLLED_BACK, E_POSTGRES_COLUMN, E_POSTGRES_TYPE,
+# E_POSTGRES_VALUE, and the E_NET_ and E_TLS_ codes of std:net. After E_POSTGRES_PROTOCOL, E_POSTGRES_LIMIT,
+# E_POSTGRES_CLOSED or an E_NET_ code the connection is closed.
+#
+# A connection does one thing at a time: use one from one task only. postgres_cancel is the exception.
+
+pub record PostgresLimits:
+    # The longest message the server may send, in bytes: one row, or one piece of a COPY.
+    max_message: Int
+    # The most bytes one call may gather: the rows of a query, a batch, or a whole COPY.
+    max_result: Int
+
+pub record PostgresOptions:
+    host: Text
+    port: Int
+    database: Text
+    user: Text
+    password: Text
+    tls: Text
+    # Certificate authorities to trust beside the built-in ones, and a client certificate with its key, as PEM.
+    ca_pem: Text
+    certificate_pem: Text
+    key_pem: Text
+    # "prefer", "require" (only a server that proves it is the one this TLS connection ends at) or "disable".
+    channel_binding: Text
+    connect_timeout_ms: Int
+    query_timeout_ms: Int
+    # Settings of the session, such as "application_name", "search_path" or "TimeZone".
+    settings: Map[Text, Text]
+    limits: PostgresLimits
+
+# What went wrong. Fields that nobody filled in are "" (0 for `position`). `position` is where in the statement,
+# counted in characters from 1.
+pub record PostgresError:
+    code: Text
+    message: Text
+    severity: Text
+    sqlstate: Text
+    detail: Text
+    hint: Text
+    position: Int
+    context: Text
+    schema: Text
+    table: Text
+    column: Text
+    data_type: Text
+    constraint: Text
+    # The rest, by the protocol's letter for it: "p" and "q" for a statement a function ran, "F", "L" and "R" for the
+    # place in the server's source.
+    other: Map[Text, Text]
+
+# An open connection. It is a handle: copies are the same connection.
+pub record Postgres:
+    # What the server said of itself while signing in: "server_version", "TimeZone" and others.
+    parameters: Map[Text, Text]
+    process_id: Int
+    encrypted: Bool
+    priv conn: TcpConn
+    priv secret: Bytes
+    priv host: Text
+    priv port: Int
+    priv tls: Text
+    priv ca_pem: Text
+    priv certificate_pem: Text
+    priv key_pem: Text
+    priv connect_ms: Int
+    priv wait_ms: Int
+    priv limits: PostgresLimits
+
+pub record PostgresColumn:
+    name: Text
+    type_oid: Int
+    # The type's size in bytes (negative for one of no fixed size) and its modifier (-1 for none).
+    type_size: Int
+    type_modifier: Int
+    # Where the column comes from: a table's OID and the column's number in it, or 0.
+    table_oid: Int
+    number: Int
+    # Whether the values are in the server's binary form, as from a binary cursor. Only `values` holds those.
+    binary: Bool
+
+pub record PostgresRow:
+    columns: List[PostgresColumn]
+    # The server's text for each value, None for NULL.
+    values: List[Option[Bytes]]
+
+pub record PostgresNotification:
+    channel: Text
+    payload: Text
+    process_id: Int
+
+pub record PostgresResult:
+    columns: List[PostgresColumn]
+    rows: List[PostgresRow]
+    # What was done, as the server says it: "SELECT 3", "INSERT 0 1", "CREATE TABLE".
+    command: Text
+    # The number of rows in that.
+    affected: Int
+    # What the server remarked meanwhile, and what other sessions sent to channels this one listens to.
+    notices: List[PostgresError]
+    notifications: List[PostgresNotification]
+    # "idle", "open" (in a transaction) or "failed" (in one that can only be rolled back).
+    transaction: Text
+
+pub record PostgresStatement:
+    sql: Text
+    # The types of $1, $2 ..., as OIDs.
+    parameters: List[Int]
+    columns: List[PostgresColumn]
+    priv name: Text
+
+# Rows that are fetched as they are wanted.
+pub record PostgresRows:
+    columns: List[PostgresColumn]
+    batch: Int
+    priv db: Postgres
+    priv portal: Text
+
+pub record PostgresBatch:
+    rows: List[PostgresRow]
+    done: Bool
+    notices: List[PostgresError]
+    notifications: List[PostgresNotification]
+
+# An array of any type: its bounds, one pair of length and first index for each dimension, and the text of every item.
+pub record PostgresArray:
+    lengths: List[Int]
+    firsts: List[Int]
+    items: List[Option[Text]]
+
+# ---- settings ------------------------------------------------------------------------------------
+
+pub fn postgres_limits_default() -> PostgresLimits:
+    return PostgresLimits(67108864, 268435456)
+
+pub fn postgres_options(host: Text, database: Text, user: Text, password: Text = "") -> PostgresOptions:
+    return PostgresOptions(host, 5432, database, user, password, "prefer", "", "", "", "prefer", 10000, 30000, {}, postgres_limits_default())
+
+fn pg_error(code: Text, message: Text) -> PostgresError:
+    return PostgresError(code, message, "", "", "", "", 0, "", "", "", "", "", "", {})
+
+fn pg_net_error(problem: StdError) -> PostgresError:
+    if problem.code == "E_NET_HANDLE":
+        return pg_error("E_POSTGRES_CLOSED", "the connection is closed")
+    return pg_error(problem.code, problem.message)
+
+# postgres://user:password@host:port/database?name=value (or postgresql://). Percent escapes are decoded. The names
+# are sslmode, channel_binding, connect_timeout (in seconds), and any setting of the session that a client may give,
+# such as application_name or search_path.
+pub fn postgres_options_from_url(url: Text) -> Result[PostgresOptions, PostgresError]:
+    match url_parse(url):
+        Err(problem):
+            return Err(pg_error("E_POSTGRES_URL", problem.message))
+        Ok(parts):
+            if parts.scheme != "postgres" and parts.scheme != "postgresql":
+                return Err(pg_error("E_POSTGRES_URL", "the address does not begin with postgres:// or postgresql://"))
+            if parts.fragment != "":
+                return Err(pg_error("E_POSTGRES_URL", "a # in a user name or password is written %23"))
+            var host = parts.host
+            if text_starts_with(host, "["):
+                set host = text_slice(host, 1, len(host) - 1)
+            set host = pg_unescape(host, "host")?
+            if text_contains(host, ","):
+                return Err(pg_error("E_POSTGRES_URL", "one server at a time: the address names several"))
+            var user = parts.userinfo
+            var password = ""
+            let colon = text_find(user, ":", 0)
+            if colon >= 0:
+                set password = pg_unescape(text_slice(user, colon + 1, len(user)), "password")?
+                set user = text_slice(user, 0, colon)
+            set user = pg_unescape(user, "user name")?
+            var database = parts.path
+            if text_starts_with(database, "/"):
+                set database = text_slice(database, 1, len(database))
+            set database = pg_unescape(database, "database name")?
+            if database == "":
+                set database = user
+            var options = postgres_options(host, database, user, password)
+            if parts.port >= 0:
+                set options.port = parts.port
+            match url_query_parse(parts.query):
+                Err(problem):
+                    return Err(pg_error("E_POSTGRES_URL", problem.message))
+                Ok(pairs):
+                    for pair in pairs:
+                        if pair.name == "sslmode":
+                            set options.tls = pair.value
+                        else if pair.name == "channel_binding":
+                            set options.channel_binding = pair.value
+                        else if pair.name == "connect_timeout":
+                            match text_parse_int(pair.value):
+                                Ok(seconds):
+                                    if seconds < 1 or seconds > 86400:
+                                        return Err(pg_error("E_POSTGRES_URL", "connect_timeout is 1 to 86400 seconds"))
+                                    set options.connect_timeout_ms = seconds * 1000
+                                Err(_problem):
+                                    return Err(pg_error("E_POSTGRES_URL", "connect_timeout is a number of seconds"))
+                        else if text_starts_with(pair.name, "ssl"):
+                            return Err(pg_error("E_POSTGRES_URL", pair.name + " is not read from an address: give certificates as PEM in the options"))
+                        else:
+                            set options.settings = map_set(options.settings, pair.name, pair.value)
+            pg_check(options)?
+            return Ok(options)
+
+fn pg_unescape(text: Text, what: Text) -> Result[Text, PostgresError]:
+    match url_decode_component(text):
+        Ok(plain):
+            return Ok(plain)
+        Err(_problem):
+            return Err(pg_error("E_POSTGRES_URL", "the " + what + " has a percent sign that is not an escape"))
+
+fn pg_done() -> Unit:
+    let finished = 0
+
+fn pg_nul(text: Text) -> Bool:
+    return text_find(text, "\u{0}", 0) >= 0
+
+fn pg_check(options: PostgresOptions) -> Result[Unit, PostgresError]:
+    if options.host == "" or options.user == "":
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a connection needs a host and a user"))
+    if text_starts_with(options.host, "/"):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a Unix socket is not offered: name a host"))
+    if not list_contains(["disable", "prefer", "require", "verify-full"], options.tls):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "TLS is disable, prefer, require or verify-full, not `" + options.tls + "`"))
+    if not list_contains(["disable", "prefer", "require"], options.channel_binding):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "channel binding is disable, prefer or require, not `" + options.channel_binding + "`"))
+    if options.connect_timeout_ms < 1 or options.query_timeout_ms < 0 or options.query_timeout_ms > 2147483647:
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "connect_timeout_ms is at least 1, and query_timeout_ms 0 to 2147483647"))
+    if options.limits.max_message < 1024 or options.limits.max_message > 1073741824 or options.limits.max_result < 1024:
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "max_message is 1024 to 1073741824, and max_result at least 1024"))
+    for text in [options.user, options.database, options.password]:
+        if pg_nul(text):
+            return Err(pg_error("E_POSTGRES_ARGUMENT", "a user, database or password holds no NUL"))
+    for name, value in options.settings:
+        if name == "" or pg_nul(name) or pg_nul(value):
+            return Err(pg_error("E_POSTGRES_ARGUMENT", "a setting has a name, and holds no NUL"))
+        if list_contains(["user", "database", "replication", "client_encoding", "datestyle"], text_lower(name)):
+            return Err(pg_error("E_POSTGRES_ARGUMENT", "the setting " + name + " is not the caller's to give"))
+    return Ok(pg_done())
+
+# ---- bytes ---------------------------------------------------------------------------------------
+
+let NOTHING: List[Int] = []
+
+fn pg_none() -> Bytes:
+    return bytes_from_ints(NOTHING)
+
+fn pg_i32(value: Int) -> Bytes:
+    let whole = value % 4294967296
+    return bytes_from_ints([whole // 16777216, whole // 65536 % 256, whole // 256 % 256, whole % 256])
+
+fn pg_i16(value: Int) -> Bytes:
+    return bytes_from_ints([value // 256 % 256, value % 256])
+
+fn pg_string(text: Text) -> Bytes:
+    return bytes_from_text(text + "\u{0}")
+
+# A message: its letter, its length and its parts.
+fn pg_message(kind: Text, parts: List[Bytes]) -> Bytes:
+    let body = bytes_join(parts)
+    return bytes_join([bytes_from_text(kind), pg_i32(len(body) + 4), body])
+
+fn pg_u16_at(data: Bytes, at: Int) -> Int:
+    return data[at] * 256 + data[at + 1]
+
+fn pg_u32_at(data: Bytes, at: Int) -> Int:
+    return data[at] * 16777216 + data[at + 1] * 65536 + data[at + 2] * 256 + data[at + 3]
+
+fn pg_i32_at(data: Bytes, at: Int) -> Int:
+    let value = pg_u32_at(data, at)
+    if value >= 2147483648:
+        return value - 4294967296
+    return value
+
+# Where the string at `at` ends, or -1.
+fn pg_string_end(data: Bytes, at: Int) -> Int:
+    return bytes_find(data, bytes_from_ints([0]), at)
+
+fn pg_text_between(data: Bytes, start: Int, stop: Int) -> Text:
+    return text_from_bytes_lossy(bytes_slice(data, start, stop))
+
+# ---- the wire ------------------------------------------------------------------------------------
+
+# One exchange with the server, from what is sent to the server's last word. Between two exchanges nothing is held:
+# `ahead` is only ever filled with the start of a message that is sure to follow, and only when `reads_on`.
+record PgTalk:
+    ahead: Bytes
+    reads_on: Bool
+    notices: List[PostgresError]
+    notifications: List[PostgresNotification]
+    parameters: Map[Text, Text]
+    problem: Option[PostgresError]
+    wait_ms: Int
+    max_message: Int
+
+record PgMessage:
+    kind: Int
+    body: Bytes
+    talk: PgTalk
+
+fn pg_talk(db: Postgres) -> PgTalk:
+    return PgTalk(pg_none(), true, [], [], {}, None, db.wait_ms, db.limits.max_message)
+
+# Nothing can follow on this connection.
+fn pg_drop[T](conn: TcpConn, problem: PostgresError) -> Result[T, PostgresError]:
+    let closed = tcp_close(conn)
+    return Err(problem)
+
+fn pg_protocol[T](conn: TcpConn, message: Text) -> Result[T, PostgresError]:
+    return pg_drop[T](conn, pg_error("E_POSTGRES_PROTOCOL", message))
+
+# Reads until `held` has `count` bytes. `wait_ms` is the longest silence, 0 for any. It is counted in waits of at most a
+# second, so that it may be longer than one receive may take.
+fn pg_read(conn: TcpConn, held: Bytes, count: Int, wait_ms: Int) -> Result[Bytes, PostgresError]:
+    var parts = [held]
+    var have = len(held)
+    var silent = 0
+    while have < count:
+        var take = count - have
+        if take > 65536:
+            set take = 65536
+        var wait = 1000
+        if wait_ms > 0 and wait_ms - silent < wait:
+            set wait = wait_ms - silent
+        match tcp_recv(conn, take, wait):
+            Ok(data):
+                if len(data) == 0:
+                    return pg_drop[Bytes](conn, pg_error("E_POSTGRES_CLOSED", "the server closed the connection"))
+                set parts = list_push(parts, data)
+                set have = have + len(data)
+                set silent = 0
+            Err(problem):
+                if problem.code != "E_NET_TIMEOUT":
+                    return pg_drop[Bytes](conn, pg_net_error(problem))
+                set silent = silent + wait
+                if wait_ms > 0 and silent >= wait_ms:
+                    return pg_drop[Bytes](conn, pg_error("E_NET_TIMEOUT", f"the server said nothing for {wait_ms} ms; the connection is closed"))
+    if len(parts) == 2 and len(held) == 0:
+        return Ok(parts[1])
+    return Ok(bytes_join(parts))
+
+fn pg_send(conn: TcpConn, data: Bytes) -> Result[Unit, PostgresError]:
+    match tcp_send(conn, data):
+        Ok(_count):
+            return Ok(pg_done())
+        Err(problem):
+            return pg_drop[Unit](conn, pg_net_error(problem))
+
+# The next message that belongs to the exchange. Notices, notifications and changed parameters may come between any
+# two and are kept in the talk.
+fn pg_next(conn: TcpConn, start: PgTalk) -> Result[PgMessage, PostgresError]:
+    var talk = start
+    # The letters of the messages are numbers here and below: 65 A, 67 C, 68 D, 69 E, 71 G, 72 H, 73 I, 75 K, 78 N, 82 R,
+    # 83 S, 84 T, 90 Z, 99 c, 100 d, 110 n, 115 s, 116 t, 118 v.
+    while true:
+        match pg_receive(conn, talk):
+            Err(problem):
+                # What the server said before it closed the connection says more than that it did.
+                match talk.problem:
+                    Some(said):
+                        return Err(said)
+                    None:
+                        return Err(problem)
+            Ok(message):
+                set talk = message.talk
+                if message.kind == 78:
+                    match pg_error_fields(message.body, "notice"):
+                        Some(notice):
+                            set talk.notices = list_push(talk.notices, notice)
+                        None:
+                            return pg_protocol[PgMessage](conn, "a notice cannot be read")
+                else if message.kind == 65:
+                    match pg_notification(message.body):
+                        Some(notification):
+                            set talk.notifications = list_push(talk.notifications, notification)
+                        None:
+                            return pg_protocol[PgMessage](conn, "a notification cannot be read")
+                else if message.kind == 83:
+                    let split = pg_string_end(message.body, 0)
+                    if split < 0 or pg_string_end(message.body, split + 1) != len(message.body) - 1:
+                        return pg_protocol[PgMessage](conn, "a parameter's status cannot be read")
+                    let name = pg_text_between(message.body, 0, split)
+                    let value = pg_text_between(message.body, split + 1, len(message.body) - 1)
+                    if name == "client_encoding" and value != "UTF8":
+                        return pg_drop[PgMessage](conn, pg_error("E_POSTGRES_STATE", "client_encoding became " + value + "; Guion's text is UTF-8, so the connection is closed"))
+                    set talk.parameters = map_set(talk.parameters, name, value)
+                else:
+                    return Ok(PgMessage(message.kind, message.body, talk))
+    return pg_protocol[PgMessage](conn, "no message")
+
+fn pg_receive(conn: TcpConn, start: PgTalk) -> Result[PgMessage, PostgresError]:
+    let head = pg_read(conn, start.ahead, 5, start.wait_ms)?
+    let kind = head[0]
+    let size = pg_u32_at(head, 1) - 4
+    if size < 0 or not pg_known(kind):
+        return pg_protocol[PgMessage](conn, "the other end does not speak PostgreSQL's protocol")
+    if size > start.max_message:
+        return pg_drop[PgMessage](conn, pg_error("E_POSTGRES_LIMIT", f"a message of {size} bytes is over max_message, {start.max_message}"))
+    var talk = start
+    # After a row or a piece of a COPY another message always follows, so its head is read along.
+    var more = 0
+    if (kind == 68 or kind == 100) and start.reads_on:
+        set more = 5
+    if size + more == 0:
+        set talk.ahead = pg_none()
+        return Ok(PgMessage(kind, talk.ahead, talk))
+    let data = pg_read(conn, pg_none(), size + more, start.wait_ms)?
+    if more == 0:
+        set talk.ahead = pg_none()
+        return Ok(PgMessage(kind, data, talk))
+    set talk.ahead = bytes_slice(data, size, size + more)
+    return Ok(PgMessage(kind, bytes_slice(data, 0, size), talk))
+
+# 1 2 3 A C D E G H I K N R S T W Z c d n s t v
+fn pg_known(kind: Int) -> Bool:
+    return list_contains([49, 50, 51, 65, 67, 68, 69, 71, 72, 73, 75, 78, 82, 83, 84, 87, 90, 99, 100, 110, 115, 116, 118], kind)
+
+fn pg_error_fields(body: Bytes, code: Text) -> Option[PostgresError]:
+    var found = pg_error(code, "")
+    var at = 0
+    while at < len(body) and body[at] != 0:
+        let stop = pg_string_end(body, at + 1)
+        if stop < 0:
+            return None
+        let value = pg_text_between(body, at + 1, stop)
+        let letter = pg_text_between(body, at, at + 1)
+        set at = stop + 1
+        if letter == "V":
+            set found.severity = value
+        else if letter == "S":
+            if found.severity == "":
+                set found.severity = value
+        else if letter == "C":
+            set found.sqlstate = value
+        else if letter == "M":
+            set found.message = value
+        else if letter == "D":
+            set found.detail = value
+        else if letter == "H":
+            set found.hint = value
+        else if letter == "P":
+            match text_parse_int(value):
+                Ok(position):
+                    set found.position = position
+                Err(_problem):
+                    return None
+        else if letter == "W":
+            set found.context = value
+        else if letter == "s":
+            set found.schema = value
+        else if letter == "t":
+            set found.table = value
+        else if letter == "c":
+            set found.column = value
+        else if letter == "d":
+            set found.data_type = value
+        else if letter == "n":
+            set found.constraint = value
+        else:
+            set found.other = map_set(found.other, letter, value)
+    if at != len(body) - 1:
+        return None
+    return Some(found)
+
+fn pg_notification(body: Bytes) -> Option[PostgresNotification]:
+    if len(body) < 6:
+        return None
+    let split = pg_string_end(body, 4)
+    if split < 0 or pg_string_end(body, split + 1) != len(body) - 1:
+        return None
+    return Some(PostgresNotification(pg_text_between(body, 4, split), pg_text_between(body, split + 1, len(body) - 1), pg_u32_at(body, 0)))
+
+# ---- connecting ----------------------------------------------------------------------------------
+
+pub fn postgres_connect(options: PostgresOptions) -> Result[Postgres, PostgresError]:
+    pg_check(options)?
+    var secure = false
+    let conn = pg_open(options.host, options.port, options.connect_timeout_ms)?
+    if options.tls != "disable":
+        set secure = pg_secure(conn, options.host, options.tls, options.ca_pem, options.certificate_pem, options.key_pem, options.connect_timeout_ms)?
+    if options.channel_binding == "require" and not secure:
+        return pg_drop[Postgres](conn, pg_error("E_POSTGRES_TLS", "channel binding needs TLS, and the connection is not under it"))
+    var parts = [pg_i32(196608), pg_string("user"), pg_string(options.user)]
+    if options.database != "":
+        set parts = list_concat(parts, [pg_string("database"), pg_string(options.database)])
+    set parts = list_concat(parts, [pg_string("client_encoding"), pg_string("UTF8"), pg_string("DateStyle"), pg_string("ISO")])
+    if options.query_timeout_ms > 0:
+        set parts = list_concat(parts, [pg_string("statement_timeout"), pg_string(int_to_text(options.query_timeout_ms))])
+    for name, value in options.settings:
+        set parts = list_concat(parts, [pg_string(name), pg_string(value)])
+    set parts = list_push(parts, bytes_from_ints([0]))
+    let hello = bytes_join(parts)
+    pg_send(conn, bytes_join([pg_i32(len(hello) + 4), hello]))?
+    return pg_sign_in(conn, options, secure)
+
+# One receive or handshake waits at most 30 seconds, unless the host allows more.
+fn pg_step_ms(wait_ms: Int) -> Int:
+    if wait_ms > 30000:
+        return 30000
+    return wait_ms
+
+fn pg_open(host: Text, port: Int, wait_ms: Int) -> Result[TcpConn, PostgresError]:
+    match tcp_connect(host, port, pg_step_ms(wait_ms)):
+        Ok(conn):
+            return Ok(conn)
+        Err(problem):
+            return Err(pg_net_error(problem))
+
+# Asks for TLS. Ok(false) when the server has none and the mode can do without.
+fn pg_secure(conn: TcpConn, host: Text, mode: Text, ca_pem: Text, certificate_pem: Text, key_pem: Text, wait_ms: Int) -> Result[Bool, PostgresError]:
+    pg_send(conn, bytes_join([pg_i32(8), pg_i32(80877103)]))?
+    # One byte and no more: whatever follows it must be the handshake's.
+    let answer = pg_read(conn, pg_none(), 1, wait_ms)?
+    if answer[0] == 78:
+        if mode == "prefer":
+            return Ok(false)
+        return pg_drop[Bool](conn, pg_error("E_POSTGRES_TLS", "the server does not offer TLS"))
+    if answer[0] != 83:
+        return pg_protocol[Bool](conn, "the other end does not speak PostgreSQL's protocol")
+    if mode == "verify-full":
+        match tls_upgrade(conn, host, pg_step_ms(wait_ms), ca_pem, certificate_pem, key_pem):
+            Ok(_secured):
+                return Ok(true)
+            Err(problem):
+                return pg_drop[Bool](conn, pg_net_error(problem))
+    match tls_upgrade_unverified(conn, host, pg_step_ms(wait_ms), certificate_pem, key_pem):
+        Ok(_secured):
+            return Ok(true)
+        Err(problem):
+            return pg_drop[Bool](conn, pg_net_error(problem))
+
+# How far a SCRAM exchange is: "" (not begun), "first" (our first message is sent), "final" (the proof is sent),
+# "proven" (the server has shown that it knows the password).
+record PgScram:
+    state: Text
+    # What came before the first message's own part, which says how the channel is bound, and the binding.
+    header: Text
+    binding: Bytes
+    first: Text
+    nonce: Text
+    server_key: Bytes
+    signed: Bytes
+
+fn pg_sign_in(conn: TcpConn, options: PostgresOptions, secure: Bool) -> Result[Postgres, PostgresError]:
+    var talk = PgTalk(pg_none(), true, [], [], {}, None, options.connect_timeout_ms, 1048576)
+    var scram = PgScram("", "", pg_none(), "", "", pg_none(), pg_none())
+    var bound = false
+    var asked = false
+    var welcome = false
+    var process_id = 0
+    var secret = pg_none()
+    while true:
+        let message = pg_next(conn, talk)?
+        set talk = message.talk
+        let body = message.body
+        if message.kind == 69:
+            match pg_error_fields(body, "E_POSTGRES_SERVER"):
+                Some(problem):
+                    return pg_drop[Postgres](conn, problem)
+                None:
+                    return pg_protocol[Postgres](conn, "an error cannot be read")
+        else if message.kind == 82 and not welcome:
+            if len(body) < 4:
+                return pg_protocol[Postgres](conn, "a request to sign in cannot be read")
+            # 0 is welcome, 3 a password in the clear, 5 MD5, 10 to 12 the three messages of SASL.
+            let way = pg_u32_at(body, 0)
+            let rest = bytes_slice(body, 4, len(body))
+            if way != 10 and way != 11 and way != 12 and options.channel_binding == "require" and not bound:
+                return pg_drop[Postgres](conn, pg_error("E_POSTGRES_AUTH", "channel binding is required, and the server signs in without it"))
+            if way == 0:
+                if scram.state != "" and scram.state != "proven":
+                    return pg_drop[Postgres](conn, pg_error("E_POSTGRES_AUTH", "the server did not prove that it knows the password"))
+                set welcome = true
+            else if way == 3 or way == 5:
+                if asked or scram.state != "":
+                    return pg_protocol[Postgres](conn, "the server asked for the password twice")
+                set asked = true
+                if options.password == "":
+                    return pg_drop[Postgres](conn, pg_error("E_POSTGRES_AUTH", "the server asks for a password"))
+                if way == 3:
+                    if not secure and options.tls != "disable":
+                        return pg_drop[Postgres](conn, pg_error("E_POSTGRES_TLS", "the server asks for the password in the clear, and the connection is not under TLS"))
+                    pg_send(conn, pg_message("p", [pg_string(options.password)]))?
+                else:
+                    if len(rest) != 4:
+                        return pg_protocol[Postgres](conn, "a request to sign in cannot be read")
+                    let inner = hex_encode(crypto_md5(bytes_from_text(options.password + options.user)))
+                    let outer = hex_encode(crypto_md5(bytes_join([bytes_from_text(inner), rest])))
+                    pg_send(conn, pg_message("p", [pg_string("md5" + outer)]))?
+            else if way == 10 and scram.state == "" and not asked:
+                if options.password == "":
+                    return pg_drop[Postgres](conn, pg_error("E_POSTGRES_AUTH", "the server asks for a password"))
+                match pg_scram_first(conn, options, secure, rest):
+                    Ok(begun):
+                        set scram = begun
+                    Err(problem):
+                        return pg_drop[Postgres](conn, problem)
+                var name = "SCRAM-SHA-256"
+                if text_starts_with(scram.header, "p="):
+                    set name = "SCRAM-SHA-256-PLUS"
+                    set bound = true
+                let first = bytes_from_text(scram.header + scram.first)
+                pg_send(conn, pg_message("p", [pg_string(name), pg_i32(len(first)), first]))?
+            else if way == 11 and scram.state == "first":
+                match pg_scram_final(options.password, scram, rest):
+                    Ok(answer):
+                        set scram = answer
+                    Err(problem):
+                        return pg_drop[Postgres](conn, problem)
+                pg_send(conn, pg_message("p", [bytes_from_text(scram.first)]))?
+            else if way == 12 and scram.state == "final":
+                match pg_scram_proof(rest):
+                    Some(proof):
+                        if not crypto_verify_hmac_sha256(scram.server_key, scram.signed, proof):
+                            return pg_drop[Postgres](conn, pg_error("E_POSTGRES_AUTH", "the server did not prove that it knows the password"))
+                    None:
+                        return pg_drop[Postgres](conn, pg_error("E_POSTGRES_AUTH", "the server did not prove that it knows the password"))
+                set scram.state = "proven"
+            else if way == 10 or way == 11 or way == 12:
+                return pg_protocol[Postgres](conn, "a message of SCRAM came out of turn")
+            else:
+                return pg_drop[Postgres](conn, pg_error("E_POSTGRES_AUTH", f"the server asks for a way of signing in that is not offered here (number {way})"))
+        else if message.kind == 75 and welcome:
+            if len(body) < 8 or len(body) > 260:
+                return pg_protocol[Postgres](conn, "the key for cancelling cannot be read")
+            set process_id = pg_u32_at(body, 0)
+            set secret = bytes_slice(body, 4, len(body))
+        else if message.kind == 90 and welcome:
+            if len(body) != 1:
+                return pg_protocol[Postgres](conn, "the server's state cannot be read")
+            var wait = 0
+            if options.query_timeout_ms > 0:
+                set wait = options.query_timeout_ms + 5000
+            return Ok(Postgres(talk.parameters, process_id, secure, conn, secret, options.host, options.port, options.tls, options.ca_pem, options.certificate_pem, options.key_pem, options.connect_timeout_ms, wait, options.limits))
+        else if message.kind != 118:
+            return pg_protocol[Postgres](conn, "a message came out of turn while signing in")
+    return pg_protocol[Postgres](conn, "no message")
+
+fn pg_scram_first(conn: TcpConn, options: PostgresOptions, secure: Bool, offered: Bytes) -> Result[PgScram, PostgresError]:
+    let ways = text_split(text_from_bytes_lossy(offered), "\u{0}")
+    var header = "n,,"
+    var binding = pg_none()
+    if secure and options.channel_binding != "disable":
+        match tls_server_end_point(conn):
+            Ok(digest):
+                if list_contains(ways, "SCRAM-SHA-256-PLUS"):
+                    set header = "p=tls-server-end-point,,"
+                    set binding = digest
+                else:
+                    # Says that we could, so that a server that did offer it learns that someone took the offer out.
+                    set header = "y,,"
+            Err(_problem):
+                # A certificate whose signature names no hash to bind with.
+                set header = "n,,"
+    if options.channel_binding == "require" and not text_starts_with(header, "p="):
+        return Err(pg_error("E_POSTGRES_AUTH", "channel binding is required, and the server does not offer it"))
+    if not text_starts_with(header, "p=") and not list_contains(ways, "SCRAM-SHA-256"):
+        return Err(pg_error("E_POSTGRES_AUTH", "the server offers no way of signing in that is known here: " + text_trim(text_join(ways, " "))))
+    match crypto_random_bytes(18):
+        Ok(random):
+            let nonce = base64_encode(random)
+            return Ok(PgScram("first", header, binding, "n=,r=" + nonce, nonce, pg_none(), pg_none()))
+        Err(problem):
+            return Err(pg_net_error(problem))
+
+# The answer to the server's first message, in `first`, with what is needed to check its last one.
+fn pg_scram_final(password: Text, scram: PgScram, data: Bytes) -> Result[PgScram, PostgresError]:
+    let unclear = pg_error("E_POSTGRES_AUTH", "the server's SCRAM challenge cannot be read")
+    match text_from_bytes(data):
+        None:
+            return Err(unclear)
+        Some(challenge):
+            let parts = text_split(challenge, ",")
+            if len(parts) < 3 or not text_starts_with(parts[0], "r=") or not text_starts_with(parts[1], "s=") or not text_starts_with(parts[2], "i="):
+                return Err(unclear)
+            let nonce = text_slice(parts[0], 2, len(parts[0]))
+            if not text_starts_with(nonce, scram.nonce) or len(nonce) == len(scram.nonce):
+                return Err(pg_error("E_POSTGRES_AUTH", "the server's SCRAM challenge is not an answer to ours"))
+            match base64_decode(text_slice(parts[1], 2, len(parts[1]))):
+                Err(_problem):
+                    return Err(unclear)
+                Ok(salt):
+                    match text_parse_int(text_slice(parts[2], 2, len(parts[2]))):
+                        Err(_problem):
+                            return Err(unclear)
+                        Ok(rounds):
+                            if rounds < 1 or rounds > 10000000 or len(salt) == 0:
+                                return Err(pg_error("E_POSTGRES_AUTH", "the server's SCRAM challenge asks for no work, or for too much"))
+                            let salted = unwrap(crypto_pbkdf2_sha256(bytes_from_text(pg_saslprep(password)), salt, rounds, 32))
+                            let client_key = crypto_hmac_sha256(salted, bytes_from_text("Client Key"))
+                            let bound = base64_encode(bytes_join([bytes_from_text(scram.header), scram.binding]))
+                            let bare = "c=" + bound + ",r=" + nonce
+                            let signed = bytes_from_text(scram.first + "," + challenge + "," + bare)
+                            let signature = crypto_hmac_sha256(crypto_sha256(client_key), signed)
+                            let proof = base64_encode(bytes_xor_key(client_key, signature))
+                            let server_key = crypto_hmac_sha256(salted, bytes_from_text("Server Key"))
+                            return Ok(PgScram("final", scram.header, scram.binding, bare + ",p=" + proof, nonce, server_key, signed))
+
+fn pg_scram_proof(data: Bytes) -> Option[Bytes]:
+    let said = text_from_bytes_lossy(data)
+    if not text_starts_with(said, "v="):
+        return None
+    match base64_decode(text_slice(text_split(said, ",")[0], 2, len(text_split(said, ",")[0]))):
+        Ok(proof):
+            return Some(proof)
+        Err(_problem):
+            return None
+
+# SASLprep (RFC 4013) as PostgreSQL applies it: a password that SASLprep refuses is used as it is.
+fn pg_saslprep(password: Text) -> Text:
+    if len(bytes_from_text(password)) == len(password):
+        # ASCII is its own normal form, and one with a control character is refused, so used as it is.
+        return password
+    var mapped: List[Text] = []
+    for ch in text_chars(password):
+        let point = pg_code_point(ch)
+        if point == 0xa0 or point == 0x1680 or point >= 0x2000 and point <= 0x200b or point == 0x202f or point == 0x205f or point == 0x3000:
+            set mapped = list_push(mapped, " ")
+        else if not pg_mapped_to_nothing(point):
+            set mapped = list_push(mapped, ch)
+    match text_normalize(text_join(mapped, ""), "NFKC"):
+        Err(_problem):
+            return password
+        Ok(prepared):
+            if prepared == "":
+                return password
+            var right = false
+            var left = false
+            var ends: List[Bool] = []
+            for ch in text_chars(prepared):
+                let point = pg_code_point(ch)
+                if pg_prohibited(point):
+                    return password
+                let direction = unwrap(unicode_property_value(point, "bidi_class"))
+                let to_left = direction == "R" or direction == "AL"
+                if to_left:
+                    set right = true
+                if direction == "L":
+                    set left = true
+                set ends = list_push(ends, to_left)
+            if right and (left or not ends[0] or not ends[len(ends) - 1]):
+                return password
+            return prepared
+
+fn pg_code_point(ch: Text) -> Int:
+    let data = bytes_from_text(ch)
+    if len(data) == 1:
+        return data[0]
+    if len(data) == 2:
+        return (data[0] - 192) * 64 + data[1] - 128
+    if len(data) == 3:
+        return (data[0] - 224) * 4096 + (data[1] - 128) * 64 + data[2] - 128
+    return (data[0] - 240) * 262144 + (data[1] - 128) * 4096 + (data[2] - 128) * 64 + data[3] - 128
+
+# RFC 3454, table B.1.
+fn pg_mapped_to_nothing(point: Int) -> Bool:
+    return list_contains([0xad, 0x34f, 0x1806, 0x180b, 0x180c, 0x180d, 0x200c, 0x200d, 0x2060, 0xfeff], point) or point >= 0xfe00 and point <= 0xfe0f
+
+# RFC 3454, tables C.1.2 to C.9 and A.1 (what Unicode 3.2 had not assigned).
+fn pg_prohibited(point: Int) -> Bool:
+    if point < 32 or point >= 0x7f and point <= 0xa0:
+        return true
+    if point < 0x80:
+        return false
+    if list_contains([0x340, 0x341, 0x6dd, 0x70f, 0x1680, 0x180e, 0x3000, 0xfeff], point):
+        return true
+    if point >= 0x2000 and point <= 0x200f or point >= 0x2028 and point <= 0x202f or point >= 0x205f and point <= 0x2063 or point >= 0x206a and point <= 0x206f:
+        return true
+    if point >= 0x2ff0 and point <= 0x2ffb or point >= 0xe000 and point <= 0xf8ff or point >= 0xfdd0 and point <= 0xfdef or point >= 0xfff9 and point <= 0xffff:
+        return true
+    if point >= 0x1d173 and point <= 0x1d17a or point >= 0xe0000:
+        return true
+    if point % 65536 >= 0xfffe:
+        return true
+    match unicode_property_value(point, "age"):
+        Ok(age):
+            return not list_contains(["1.1", "2.0", "2.1", "3.0", "3.1", "3.2"], age)
+        Err(_problem):
+            return true
+
+# Says goodbye and closes the connection. An open transaction is rolled back by the server.
+pub fn postgres_close(db: Postgres) -> Result[Unit, PostgresError]:
+    match tcp_send(db.conn, pg_message("X", [])):
+        Err(problem):
+            return pg_drop[Unit](db.conn, pg_net_error(problem))
+        Ok(_count):
+            match tcp_close(db.conn):
+                Ok(done):
+                    return Ok(done)
+                Err(problem):
+                    return Err(pg_net_error(problem))
+
+# Asks the server to stop what `db` is doing, over a connection of its own, so it can be called from another task
+# while the first one waits. The server does not say whether there was anything to stop; the statement that is stopped
+# ends with SQLSTATE 57014.
+pub fn postgres_cancel(db: Postgres) -> Result[Unit, PostgresError]:
+    let conn = pg_open(db.host, db.port, db.connect_ms)?
+    if db.encrypted:
+        var mode = db.tls
+        if mode == "prefer":
+            set mode = "require"
+        pg_secure(conn, db.host, mode, db.ca_pem, db.certificate_pem, db.key_pem, db.connect_ms)?
+    pg_send(conn, bytes_join([pg_i32(12 + len(db.secret)), pg_i32(80877102), pg_i32(db.process_id), db.secret]))?
+    # The server closes the connection once it has passed the request on.
+    let gone = tcp_recv(conn, 1, pg_step_ms(db.connect_ms))
+    let closed = tcp_close(conn)
+    return Ok(pg_done())
+
+# ---- answers -------------------------------------------------------------------------------------
+
+# What an exchange came to: a result for each statement, and what a Describe said of the parameters.
+record PgAnswer:
+    results: List[PostgresResult]
+    parameters: List[Int]
+    columns: List[PostgresColumn]
+
+fn pg_columns(body: Bytes) -> Option[List[PostgresColumn]]:
+    var columns: List[PostgresColumn] = []
+    if len(body) < 2:
+        return None
+    var at = 2
+    for _column in range(pg_u16_at(body, 0)):
+        let stop = pg_string_end(body, at)
+        if stop < 0 or stop + 19 > len(body):
+            return None
+        let name = pg_text_between(body, at, stop)
+        set at = stop + 19
+        set columns = list_push(columns, PostgresColumn(name, pg_u32_at(body, stop + 7), pg_signed_16(pg_u16_at(body, stop + 11)), pg_i32_at(body, stop + 13), pg_u32_at(body, stop + 1), pg_signed_16(pg_u16_at(body, stop + 5)), pg_u16_at(body, stop + 17) == 1))
+    if at != len(body):
+        return None
+    return Some(columns)
+
+fn pg_signed_16(value: Int) -> Int:
+    if value >= 32768:
+        return value - 65536
+    return value
+
+fn pg_row(body: Bytes, columns: List[PostgresColumn]) -> Option[PostgresRow]:
+    let size = len(body)
+    if size < 2 or pg_u16_at(body, 0) != len(columns):
+        return None
+    var values: List[Option[Bytes]] = []
+    var at = 2
+    for _column in range(len(columns)):
+        if at + 4 > size:
+            return None
+        let length = pg_u32_at(body, at)
+        set at = at + 4
+        if length == 4294967295:
+            set values = list_push(values, None)
+        else:
+            if at + length > size:
+                return None
+            set values = list_push(values, Some(bytes_slice(body, at, at + length)))
+            set at = at + length
+    if at != size:
+        return None
+    return Some(PostgresRow(columns, values))
+
+# The number at the end of a command's tag: "INSERT 0 5" is 5, "CREATE TABLE" 0.
+fn pg_affected(tag: Text) -> Int:
+    let words = text_split(tag, " ")
+    match text_parse_int(words[len(words) - 1]):
+        Ok(count):
+            return count
+        Err(_problem):
+            return 0
+
+fn pg_tag(body: Bytes) -> Option[Text]:
+    if pg_string_end(body, 0) != len(body) - 1:
+        return None
+    return Some(pg_text_between(body, 0, len(body) - 1))
+
+fn pg_status(body: Bytes) -> Text:
+    if len(body) == 1:
+        if body[0] == 73:
+            return "idle"
+        if body[0] == 84:
+            return "open"
+        if body[0] == 69:
+            return "failed"
+    return ""
+
+# Whether the server took a message for a part of a COPY that was never finished: its later answers would be taken for
+# those to other statements.
+fn pg_out_of_step(problem: PostgresError) -> Bool:
+    return problem.sqlstate == "08P01" and map_get(problem.other, "R") == Some("CopyGetData")
+
+fn pg_too_much[T](db: Postgres) -> Result[T, PostgresError]:
+    return pg_drop[T](db.conn, pg_error("E_POSTGRES_LIMIT", f"the answer is over max_result, {db.limits.max_result} bytes; the connection is closed (postgres_rows_open and postgres_copy_out_start take an answer in parts)"))
+
+# Reads answers up to the server's "ready". The caller has sent what leads there whatever fails: a Query, or
+# messages of the extended protocol (`extended`) with a Sync at the end.
+fn pg_finish(db: Postgres, start: PgTalk, extended: Bool) -> Result[PgAnswer, PostgresError]:
+    var talk = start
+    var answer = PgAnswer([], [], [])
+    var columns: List[PostgresColumn] = []
+    var rows: List[PostgresRow] = []
+    var bytes = 0
+    var copying = false
+    while true:
+        let message = pg_next(db.conn, talk)?
+        set talk = message.talk
+        let kind = message.kind
+        let body = message.body
+        if kind == 68:
+            set bytes = bytes + len(body)
+            if bytes > db.limits.max_result:
+                return pg_too_much[PgAnswer](db)
+            match pg_row(body, columns):
+                Some(row):
+                    set rows = list_push(rows, row)
+                None:
+                    return pg_protocol[PgAnswer](db.conn, "a row cannot be read")
+        else if kind == 84:
+            match pg_columns(body):
+                Some(described):
+                    set columns = described
+                    set answer.columns = described
+                None:
+                    return pg_protocol[PgAnswer](db.conn, "the columns cannot be read")
+        else if kind == 67 or kind == 73:
+            var tag = ""
+            if kind == 67:
+                match pg_tag(body):
+                    Some(said):
+                        set tag = said
+                    None:
+                        return pg_protocol[PgAnswer](db.conn, "the end of a command cannot be read")
+            set answer.results = list_push(answer.results, PostgresResult(columns, rows, tag, pg_affected(tag), talk.notices, talk.notifications, "open"))
+            set talk.notices = []
+            set talk.notifications = []
+            set columns = []
+            set rows = []
+            set copying = false
+        else if kind == 69:
+            match pg_error_fields(body, "E_POSTGRES_SERVER"):
+                Some(problem):
+                    if pg_out_of_step(problem):
+                        return pg_drop[PgAnswer](db.conn, pg_error("E_POSTGRES_STATE", "a COPY was not finished; the connection is closed"))
+                    if not is_some(talk.problem):
+                        set talk.problem = Some(problem)
+                None:
+                    return pg_protocol[PgAnswer](db.conn, "an error cannot be read")
+        else if kind == 71:
+            # The statement is a COPY that waits for data.
+            set talk.problem = Some(pg_error("E_POSTGRES_STATE", "the statement takes data: use postgres_copy_in"))
+            var refusal = pg_message("f", [pg_string("no data is sent this way")])
+            if extended:
+                # The server passed over the first Sync while it waited for data.
+                set refusal = bytes_join([refusal, pg_message("S", [])])
+            pg_send(db.conn, refusal)?
+        else if kind == 72:
+            set copying = true
+            set talk.problem = Some(pg_error("E_POSTGRES_STATE", "the statement gives data: use postgres_copy_out"))
+        else if kind == 116:
+            if len(body) < 2 or len(body) != 2 + 4 * pg_u16_at(body, 0):
+                return pg_protocol[PgAnswer](db.conn, "the parameters' types cannot be read")
+            for index in range(pg_u16_at(body, 0)):
+                set answer.parameters = list_push(answer.parameters, pg_u32_at(body, 2 + 4 * index))
+        else if kind == 90:
+            let status = pg_status(body)
+            if status == "":
+                return pg_protocol[PgAnswer](db.conn, "the server's state cannot be read")
+            match talk.problem:
+                Some(problem):
+                    return Err(problem)
+                None:
+                    # What came after the last command, such as notifications, belongs to it.
+                    if len(answer.results) == 0:
+                        set answer.results = [PostgresResult([], [], "", 0, [], [], status)]
+                    let last = len(answer.results) - 1
+                    var closing = answer.results[last]
+                    set closing.notices = list_concat(closing.notices, talk.notices)
+                    set closing.notifications = list_concat(closing.notifications, talk.notifications)
+                    set answer.results = list_set(answer.results, last, closing)
+                    var told: List[PostgresResult] = []
+                    for result in answer.results:
+                        var one = result
+                        set one.transaction = status
+                        set told = list_push(told, one)
+                    set answer.results = told
+                    return Ok(answer)
+        else if (kind == 100 or kind == 99) and copying:
+            # A COPY that nobody asked for this way: passed over.
+            set bytes = 0
+        else if kind != 49 and kind != 50 and kind != 51 and kind != 110 and kind != 115:
+            return pg_protocol[PgAnswer](db.conn, "a message came out of turn")
+    return pg_protocol[PgAnswer](db.conn, "no message")
+
+# ---- statements ----------------------------------------------------------------------------------
+
+fn pg_sql_check(sql: Text) -> Result[Unit, PostgresError]:
+    if pg_nul(sql):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a statement holds no NUL"))
+    return Ok(pg_done())
+
+# Runs the statements of `sql`, separated by semicolons, and gives one result for each. It takes no values. Unless the
+# text says otherwise the statements are one transaction: when one fails, none was done.
+pub fn postgres_run(db: Postgres, sql: Text) -> Result[List[PostgresResult], PostgresError]:
+    pg_sql_check(sql)?
+    pg_send(db.conn, pg_message("Q", [pg_string(sql)]))?
+    return Ok(pg_finish(db, pg_talk(db), false)?.results)
+
+# A value as the text PostgreSQL reads, None for NULL.
+fn pg_value_text(value: SqlValue) -> Result[Option[Text], PostgresError]:
+    if value.kind == "null":
+        return Ok(None)
+    if value.kind == "integer":
+        return Ok(Some(int_to_text(value.integer)))
+    if value.kind == "real":
+        return Ok(Some(float_to_text(value.real)))
+    if value.kind == "blob":
+        return Ok(Some("\\x" + hex_encode(value.blob)))
+    if value.kind != "text":
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a value of the kind `" + value.kind + "` is not known"))
+    if pg_nul(value.text):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "PostgreSQL's text holds no NUL; sql_blob does"))
+    return Ok(Some(value.text))
+
+fn pg_parse(name: Text, sql: Text, values: List[SqlValue]) -> Bytes:
+    var types = [pg_i16(len(values))]
+    for value in values:
+        if value.kind == "blob":
+            set types = list_push(types, pg_i32(17))
+        else:
+            set types = list_push(types, pg_i32(0))
+    return pg_message("P", list_concat([pg_string(name), pg_string(sql)], types))
+
+# Every value goes as text, and every column comes as text.
+fn pg_bind(portal: Text, name: Text, values: List[SqlValue]) -> Result[Bytes, PostgresError]:
+    if len(values) > 65535:
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a statement takes at most 65535 values"))
+    var parts = [pg_string(portal), pg_string(name), pg_i16(0), pg_i16(len(values))]
+    for value in values:
+        match pg_value_text(value)?:
+            Some(text):
+                let data = bytes_from_text(text)
+                set parts = list_push(parts, pg_i32(len(data)))
+                set parts = list_push(parts, data)
+            None:
+                set parts = list_push(parts, pg_i32(-1))
+    set parts = list_push(parts, pg_i16(0))
+    return Ok(pg_message("B", parts))
+
+fn pg_describe(kind: Text, name: Text) -> Bytes:
+    return pg_message("D", [bytes_from_text(kind), pg_string(name)])
+
+fn pg_execute(portal: Text, most: Int) -> Bytes:
+    return pg_message("E", [pg_string(portal), pg_i32(most)])
+
+# Runs one statement with its values and gives its rows.
+pub fn postgres_query(db: Postgres, sql: Text, values: List[SqlValue] = []) -> Result[PostgresResult, PostgresError]:
+    pg_sql_check(sql)?
+    let bound = pg_bind("", "", values)?
+    pg_send(db.conn, bytes_join([pg_parse("", sql, values), bound, pg_describe("P", ""), pg_execute("", 0), pg_message("S", [])]))?
+    return Ok(pg_finish(db, pg_talk(db), true)?.results[0])
+
+# Runs one statement with its values and gives the number of rows it touched.
+pub fn postgres_execute(db: Postgres, sql: Text, values: List[SqlValue] = []) -> Result[Int, PostgresError]:
+    return Ok(postgres_query(db, sql, values)?.affected)
+
+fn pg_name() -> Result[Text, PostgresError]:
+    match crypto_random_hex(8):
+        Ok(random):
+            return Ok("guion_" + random)
+        Err(problem):
+            return Err(pg_net_error(problem))
+
+# Has the server read a statement once, to run it many times. It lasts until postgres_statement_close or the end of the
+# connection.
+pub fn postgres_prepare(db: Postgres, sql: Text) -> Result[PostgresStatement, PostgresError]:
+    pg_sql_check(sql)?
+    let name = pg_name()?
+    pg_send(db.conn, bytes_join([pg_parse(name, sql, []), pg_describe("S", name), pg_message("S", [])]))?
+    let answer = pg_finish(db, pg_talk(db), true)?
+    return Ok(PostgresStatement(sql, answer.parameters, answer.columns, name))
+
+pub fn postgres_query_prepared(db: Postgres, statement: PostgresStatement, values: List[SqlValue] = []) -> Result[PostgresResult, PostgresError]:
+    if len(values) != len(statement.parameters):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", f"the statement takes {len(statement.parameters)} values, not {len(values)}"))
+    let bound = pg_bind("", statement.name, values)?
+    pg_send(db.conn, bytes_join([bound, pg_describe("P", ""), pg_execute("", 0), pg_message("S", [])]))?
+    return Ok(pg_finish(db, pg_talk(db), true)?.results[0])
+
+pub fn postgres_statement_close(db: Postgres, statement: PostgresStatement) -> Result[Unit, PostgresError]:
+    pg_send(db.conn, bytes_join([pg_message("C", [bytes_from_text("S"), pg_string(statement.name)]), pg_message("S", [])]))?
+    pg_finish(db, pg_talk(db), true)?
+    return Ok(pg_done())
+
+# ---- rows as they are wanted ---------------------------------------------------------------------
+
+# Reads answers up to one of `ends`, then stops without waiting for "ready": no Sync was sent. An error is passed on
+# once the server is ready again.
+fn pg_until(db: Postgres, start: PgTalk, ends: List[Int]) -> Result[PgMessage, PostgresError]:
+    var talk = start
+    while true:
+        let message = pg_next(db.conn, talk)?
+        if list_contains(ends, message.kind):
+            return Ok(message)
+        set talk = message.talk
+        if message.kind == 69:
+            match pg_error_fields(message.body, "E_POSTGRES_SERVER"):
+                Some(problem):
+                    if pg_out_of_step(problem):
+                        return pg_drop[PgMessage](db.conn, pg_error("E_POSTGRES_STATE", "a COPY was not finished; the connection is closed"))
+                    set talk.problem = Some(problem)
+                None:
+                    return pg_protocol[PgMessage](db.conn, "an error cannot be read")
+            pg_send(db.conn, pg_message("S", []))?
+            pg_finish(db, talk, true)?
+        else if message.kind == 71 or message.kind == 72:
+            # A COPY: pg_finish knows how to end it, and the Sync brings the server back.
+            return pg_copy_refused(db, message)
+        else if message.kind != 49 and message.kind != 50:
+            return pg_protocol[PgMessage](db.conn, "a message came out of turn")
+    return pg_protocol[PgMessage](db.conn, "no message")
+
+fn pg_copy_refused(db: Postgres, message: PgMessage) -> Result[PgMessage, PostgresError]:
+    var talk = message.talk
+    set talk.problem = Some(pg_error("E_POSTGRES_STATE", "the statement is a COPY: use postgres_copy_in or postgres_copy_out"))
+    if message.kind == 71:
+        pg_send(db.conn, bytes_join([pg_message("f", [pg_string("no data is sent this way")]), pg_message("S", [])]))?
+        pg_finish(db, talk, true)?
+    pg_send(db.conn, pg_message("S", []))?
+    while true:
+        let next = pg_next(db.conn, talk)?
+        set talk = next.talk
+        if next.kind == 90:
+            return Err(unwrap(talk.problem))
+        if next.kind != 100 and next.kind != 99 and next.kind != 67 and next.kind != 69:
+            return pg_protocol[PgMessage](db.conn, "a message came out of turn")
+    return pg_protocol[PgMessage](db.conn, "no message")
+
+# Begins to read the rows of a statement `batch` at a time, however many there are: neither side holds them all.
+#
+#   let rows = postgres_rows_open(db, "select * from event", [], 1000)?
+#   var done = false
+#   while not done:
+#       let batch = postgres_rows_next(rows)?
+#       set done = batch.done
+#
+# Outside a transaction, any other statement on the connection ends the reading; in one (postgres_begin), others may be
+# run between two batches, a second reading included. To stop early, call postgres_rows_close.
+pub fn postgres_rows_open(db: Postgres, sql: Text, values: List[SqlValue], batch: Int) -> Result[PostgresRows, PostgresError]:
+    pg_sql_check(sql)?
+    if batch < 1 or batch > 2147483647:
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a batch is at least one row"))
+    let portal = pg_name()?
+    let bound = pg_bind(portal, "", values)?
+    pg_send(db.conn, bytes_join([pg_parse("", sql, values), bound, pg_describe("P", portal), pg_message("H", [])]))?
+    let message = pg_until(db, pg_talk(db), [84, 110])?
+    if message.kind == 110:
+        return Ok(PostgresRows([], batch, db, portal))
+    match pg_columns(message.body):
+        Some(columns):
+            return Ok(PostgresRows(columns, batch, db, portal))
+        None:
+            return pg_protocol[PostgresRows](db.conn, "the columns cannot be read")
+
+# The next rows, at most `batch` of them. After the one that is `done` the reading is over and closed.
+pub fn postgres_rows_next(rows: PostgresRows) -> Result[PostgresBatch, PostgresError]:
+    let db = rows.db
+    pg_send(db.conn, bytes_join([pg_execute(rows.portal, rows.batch), pg_message("H", [])]))?
+    var talk = pg_talk(db)
+    var found: List[PostgresRow] = []
+    var bytes = 0
+    while true:
+        let message = pg_until(db, talk, [68, 67, 73, 115])?
+        set talk = message.talk
+        if message.kind == 68:
+            set bytes = bytes + len(message.body)
+            if bytes > db.limits.max_result:
+                return pg_too_much[PostgresBatch](db)
+            match pg_row(message.body, rows.columns):
+                Some(row):
+                    set found = list_push(found, row)
+                None:
+                    return pg_protocol[PostgresBatch](db.conn, "a row cannot be read")
+        else if message.kind == 115:
+            return Ok(PostgresBatch(found, false, talk.notices, talk.notifications))
+        else:
+            pg_send(db.conn, bytes_join([pg_message("C", [bytes_from_text("P"), pg_string(rows.portal)]), pg_message("S", [])]))?
+            let ending = pg_finish(db, talk, true)?.results[0]
+            return Ok(PostgresBatch(found, true, ending.notices, ending.notifications))
+    return pg_protocol[PostgresBatch](db.conn, "no message")
+
+pub fn postgres_rows_close(rows: PostgresRows) -> Result[Unit, PostgresError]:
+    let db = rows.db
+    pg_send(db.conn, bytes_join([pg_message("C", [bytes_from_text("P"), pg_string(rows.portal)]), pg_message("S", [])]))?
+    pg_finish(db, pg_talk(db), true)?
+    return Ok(pg_done())
+
+# ---- transactions --------------------------------------------------------------------------------
+
+# Begins a transaction. `mode` is "" or what BEGIN takes: "isolation level serializable", "read only".
+pub fn postgres_begin(db: Postgres, mode: Text = "") -> Result[PostgresResult, PostgresError]:
+    if text_contains(mode, ";"):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a transaction's mode is one clause of BEGIN"))
+    let results = postgres_run(db, text_trim("begin " + mode))?
+    return Ok(results[0])
+
+# Commits. In a transaction in which a statement failed PostgreSQL rolls back instead, and that is
+# E_POSTGRES_ROLLED_BACK.
+pub fn postgres_commit(db: Postgres) -> Result[PostgresResult, PostgresError]:
+    let result = postgres_run(db, "commit")?[0]
+    if result.command != "COMMIT":
+        return Err(pg_error("E_POSTGRES_ROLLED_BACK", "a statement of the transaction had failed, so the server rolled it back"))
+    return Ok(result)
+
+pub fn postgres_rollback(db: Postgres) -> Result[PostgresResult, PostgresError]:
+    return Ok(postgres_run(db, "rollback")?[0])
+
+# Runs `work` in a transaction: commits when it gives Ok, rolls back when it gives Err, and gives what it gave.
+pub fn postgres_transaction[T](db: Postgres, work: fn(Postgres) -> Result[T, PostgresError], mode: Text = "") -> Result[T, PostgresError]:
+    postgres_begin(db, mode)?
+    match work(db):
+        Ok(value):
+            postgres_commit(db)?
+            return Ok(value)
+        Err(problem):
+            let undone = postgres_rollback(db)
+            return Err(problem)
+
+# ---- COPY ----------------------------------------------------------------------------------------
+
+# Begins `copy TABLE (COLUMNS) from stdin`. Then postgres_copy_in_send as often as needed, and postgres_copy_in_finish
+# or postgres_copy_in_abort; nothing else can be done on the connection meanwhile.
+pub fn postgres_copy_in_start(db: Postgres, sql: Text) -> Result[Unit, PostgresError]:
+    pg_copy_start(db, sql, 71, "copy ... from stdin")?
+    return Ok(pg_done())
+
+fn pg_copy_start(db: Postgres, sql: Text, wanted: Int, form: Text) -> Result[Unit, PostgresError]:
+    pg_sql_check(sql)?
+    pg_send(db.conn, pg_message("Q", [pg_string(sql)]))?
+    let message = pg_next(db.conn, pg_talk(db))?
+    if message.kind == wanted:
+        return Ok(pg_done())
+    var talk = message.talk
+    # Any other statement was run: read its answer to the end, then say so.
+    set talk.problem = Some(pg_error("E_POSTGRES_STATE", "the statement is not `" + form + "`"))
+    if message.kind == 69:
+        match pg_error_fields(message.body, "E_POSTGRES_SERVER"):
+            Some(problem):
+                set talk.problem = Some(problem)
+            None:
+                return pg_protocol[Unit](db.conn, "an error cannot be read")
+    if message.kind == 71:
+        pg_send(db.conn, pg_message("f", [pg_string("no data is sent this way")]))?
+    while true:
+        let next = pg_next(db.conn, talk)?
+        set talk = next.talk
+        if next.kind == 90:
+            return Err(unwrap(talk.problem))
+        if next.kind == 71:
+            pg_send(db.conn, pg_message("f", [pg_string("no data is sent this way")]))?
+    return pg_protocol[Unit](db.conn, "no message")
+
+# Any number of bytes: where the pieces are cut does not matter.
+pub fn postgres_copy_in_send(db: Postgres, data: Bytes) -> Result[Unit, PostgresError]:
+    for start in range(0, len(data), 1048576):
+        var stop = start + 1048576
+        if stop > len(data):
+            set stop = len(data)
+        pg_send(db.conn, pg_message("d", [bytes_slice(data, start, stop)]))?
+    return Ok(pg_done())
+
+# The number of rows copied. A row the server refuses is reported here, and then none is copied.
+pub fn postgres_copy_in_finish(db: Postgres) -> Result[Int, PostgresError]:
+    pg_send(db.conn, pg_message("c", []))?
+    return Ok(pg_finish(db, pg_talk(db), false)?.results[0].affected)
+
+# Gives the COPY up: no row is copied.
+pub fn postgres_copy_in_abort(db: Postgres) -> Result[Unit, PostgresError]:
+    pg_send(db.conn, pg_message("f", [pg_string("given up by the client")]))?
+    match pg_finish(db, pg_talk(db), false):
+        Err(problem):
+            if problem.code == "E_POSTGRES_SERVER":
+                return Ok(pg_done())
+            return Err(problem)
+        Ok(_answer):
+            return Ok(pg_done())
+
+# A whole `copy ... from stdin`; the number of rows copied.
+pub fn postgres_copy_in(db: Postgres, sql: Text, data: Bytes) -> Result[Int, PostgresError]:
+    postgres_copy_in_start(db, sql)?
+    postgres_copy_in_send(db, data)?
+    return postgres_copy_in_finish(db)
+
+# Begins `copy ... to stdout`. Then call postgres_copy_out_next until it gives None; nothing else can be done on the
+# connection before that.
+pub fn postgres_copy_out_start(db: Postgres, sql: Text) -> Result[Unit, PostgresError]:
+    return pg_copy_start(db, sql, 72, "copy ... to stdout")
+
+# The next piece, which the server sends as one row; None at the end.
+pub fn postgres_copy_out_next(db: Postgres) -> Result[Option[Bytes], PostgresError]:
+    # Nothing is read ahead, since the next piece may be asked for much later.
+    var talk = pg_talk(db)
+    set talk.reads_on = false
+    let message = pg_next(db.conn, talk)?
+    if message.kind == 100:
+        return Ok(Some(message.body))
+    if message.kind == 69:
+        match pg_error_fields(message.body, "E_POSTGRES_SERVER"):
+            Some(problem):
+                set talk = message.talk
+                set talk.problem = Some(problem)
+                pg_finish(db, talk, false)?
+            None:
+                return pg_protocol[Option[Bytes]](db.conn, "an error cannot be read")
+    if message.kind != 99:
+        return pg_drop[Option[Bytes]](db.conn, pg_error("E_POSTGRES_STATE", "no COPY is under way; the connection is closed"))
+    pg_finish(db, message.talk, false)?
+    return Ok(None)
+
+# A whole `copy ... to stdout`.
+pub fn postgres_copy_out(db: Postgres, sql: Text) -> Result[Bytes, PostgresError]:
+    postgres_copy_out_start(db, sql)?
+    var parts: List[Bytes] = []
+    var bytes = 0
+    while true:
+        match postgres_copy_out_next(db)?:
+            Some(data):
+                set bytes = bytes + len(data)
+                if bytes > db.limits.max_result:
+                    return pg_too_much[Bytes](db)
+                set parts = list_push(parts, data)
+            None:
+                return Ok(bytes_join(parts))
+    return Ok(pg_none())
+
+# One row of COPY's text format, with its line end.
+pub fn postgres_copy_row(values: List[SqlValue]) -> Result[Bytes, PostgresError]:
+    var fields: List[Text] = []
+    for value in values:
+        match pg_value_text(value)?:
+            None:
+                set fields = list_push(fields, "\\N")
+            Some(text):
+                var shown = text
+                if text_contains(shown, "\\"):
+                    set shown = text_replace(shown, "\\", "\\\\")
+                if text_contains(shown, "\t"):
+                    set shown = text_replace(shown, "\t", "\\t")
+                if text_contains(shown, "\n"):
+                    set shown = text_replace(shown, "\n", "\\n")
+                if text_contains(shown, "\r"):
+                    set shown = text_replace(shown, "\r", "\\r")
+                set fields = list_push(fields, shown)
+    return Ok(bytes_from_text(text_join(fields, "\t") + "\n"))
+
+# The values of one row of COPY's text format, as postgres_copy_out_next gives it.
+pub fn postgres_copy_fields(row: Bytes) -> Result[List[Option[Text]], PostgresError]:
+    match text_from_bytes(row):
+        None:
+            return Err(pg_error("E_POSTGRES_VALUE", "the row is not UTF-8"))
+        Some(line):
+            var text = line
+            if text_ends_with(text, "\n"):
+                set text = text_slice(text, 0, len(text) - 1)
+            var fields: List[Option[Text]] = []
+            for field in text_split(text, "\t"):
+                if field == "\\N":
+                    set fields = list_push(fields, None)
+                else if text_contains(field, "\\"):
+                    set fields = list_push(fields, Some(pg_copy_plain(field)?))
+                else:
+                    set fields = list_push(fields, Some(field))
+            return Ok(fields)
+
+fn pg_copy_plain(field: Text) -> Result[Text, PostgresError]:
+    let pieces = text_split(field, "\\")
+    var out = [pieces[0]]
+    var index = 1
+    while index < len(pieces):
+        let piece = pieces[index]
+        if piece == "":
+            # Two backslashes: the text after the second is as it stands.
+            if index + 1 >= len(pieces):
+                return Err(pg_error("E_POSTGRES_VALUE", "a field ends in the middle of an escape"))
+            set out = list_push(out, "\\" + pieces[index + 1])
+            set index = index + 2
+        else:
+            let at = text_find("bfnrtv", piece[0], 0)
+            if at < 0:
+                return Err(pg_error("E_POSTGRES_VALUE", "a field has an escape that the server does not write"))
+            set out = list_push(out, ["\u{8}", "\u{c}", "\n", "\r", "\t", "\u{b}"][at] + text_slice(piece, 1, len(piece)))
+            set index = index + 1
+    return Ok(text_join(out, ""))
+
+# ---- LISTEN and NOTIFY ---------------------------------------------------------------------------
+
+# A name (of a table, a column, a channel) as it goes into a statement, in double quotes.
+pub fn postgres_quote_name(name: Text) -> Result[Text, PostgresError]:
+    if name == "" or pg_nul(name):
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a name has at least one character and no NUL"))
+    return Ok("\"" + text_replace(name, "\"", "\"\"") + "\"")
+
+# Has the server pass on what is sent to `channel`. Notifications come from postgres_wait_notification and, when they
+# arrive while a statement runs, in that statement's `notifications`; use a connection for nothing else and only the
+# first will do.
+pub fn postgres_listen(db: Postgres, channel: Text) -> Result[PostgresResult, PostgresError]:
+    return Ok(postgres_run(db, "listen " + postgres_quote_name(channel)?)?[0])
+
+pub fn postgres_unlisten(db: Postgres, channel: Text) -> Result[PostgresResult, PostgresError]:
+    return Ok(postgres_run(db, "unlisten " + postgres_quote_name(channel)?)?[0])
+
+pub fn postgres_notify(db: Postgres, channel: Text, payload: Text) -> Result[PostgresResult, PostgresError]:
+    return postgres_query(db, "select pg_notify($1, $2)", [sql_text(channel), sql_text(payload)])
+
+# The next notification, or None when none came within `timeout_ms`.
+pub fn postgres_wait_notification(db: Postgres, timeout_ms: Int) -> Result[Option[PostgresNotification], PostgresError]:
+    if timeout_ms < 1:
+        return Err(pg_error("E_POSTGRES_ARGUMENT", "a wait is at least 1 ms"))
+    var waited = 0
+    while waited < timeout_ms:
+        var wait = 1000
+        if timeout_ms - waited < wait:
+            set wait = timeout_ms - waited
+        match tcp_recv(db.conn, 5, wait):
+            Err(problem):
+                if problem.code != "E_NET_TIMEOUT":
+                    return pg_drop[Option[PostgresNotification]](db.conn, pg_net_error(problem))
+                set waited = waited + wait
+            Ok(data):
+                if len(data) == 0:
+                    return pg_drop[Option[PostgresNotification]](db.conn, pg_error("E_POSTGRES_CLOSED", "the server closed the connection"))
+                var talk = pg_talk(db)
+                set talk.ahead = data
+                let message = pg_receive(db.conn, talk)?
+                if message.kind == 65:
+                    match pg_notification(message.body):
+                        Some(notification):
+                            return Ok(Some(notification))
+                        None:
+                            return pg_protocol[Option[PostgresNotification]](db.conn, "a notification cannot be read")
+                if message.kind == 69:
+                    # Between statements only a server that is going away has an error to report.
+                    match pg_error_fields(message.body, "E_POSTGRES_SERVER"):
+                        Some(problem):
+                            return pg_drop[Option[PostgresNotification]](db.conn, problem)
+                        None:
+                            return pg_protocol[Option[PostgresNotification]](db.conn, "an error cannot be read")
+                if message.kind != 78 and message.kind != 83:
+                    return pg_protocol[Option[PostgresNotification]](db.conn, "a message came out of turn")
+    return Ok(None)
+
+# ---- values to give ------------------------------------------------------------------------------
+
+pub fn postgres_bool_value(value: Bool) -> SqlValue:
+    if value:
+        return sql_text("true")
+    return sql_text("false")
+
+pub fn postgres_decimal_value(value: Decimal) -> SqlValue:
+    return sql_text(decimal_to_text(value))
+
+pub fn postgres_date_value(value: Date) -> SqlValue:
+    return sql_text(date_to_text(value))
+
+pub fn postgres_timestamp_value(value: LocalDateTime) -> SqlValue:
+    return sql_text(f"{value.year:04}-{value.month:02}-{value.day:02} {value.hour:02}:{value.minute:02}:{value.second:02}.{value.microsecond:06}")
+
+pub fn postgres_instant_value(value: Instant) -> SqlValue:
+    var shown = postgres_timestamp_value(utc_datetime(value))
+    set shown.text = shown.text + "+00"
+    return shown
+
+pub fn postgres_json_value(value: Json) -> SqlValue:
+    return sql_text(json_stringify(value))
+
+# An array of one dimension, for a parameter such as the one in `where id = any($1)`.
+pub fn postgres_list_value(items: List[SqlValue]) -> Result[SqlValue, PostgresError]:
+    var shown: List[Text] = []
+    for item in items:
+        match pg_value_text(item)?:
+            None:
+                set shown = list_push(shown, "NULL")
+            Some(text):
+                if item.kind == "integer" or item.kind == "real":
+                    set shown = list_push(shown, text)
+                else:
+                    set shown = list_push(shown, "\"" + text_replace(text_replace(text, "\\", "\\\\"), "\"", "\\\"") + "\"")
+    return Ok(sql_text("{" + text_join(shown, ",") + "}"))
+
+# ---- values to read ------------------------------------------------------------------------------
+
+# Type OIDs, which are the same in every server: a type and the arrays of it.
+let BOOLS: List[Int] = [16, 1000]
+let BLOBS: List[Int] = [17, 1001]
+let INTS: List[Int] = [20, 21, 23, 26, 1016, 1005, 1007, 1028]
+let FLOATS: List[Int] = [700, 701, 1021, 1022]
+let DECIMALS: List[Int] = [1700, 20, 21, 23, 26, 1231, 1016, 1005, 1007, 1028]
+let DATES: List[Int] = [1082, 1182]
+let TIMESTAMPS: List[Int] = [1114, 1115]
+let INSTANTS: List[Int] = [1184, 1185]
+let UUIDS: List[Int] = [2950, 2951]
+let JSONS: List[Int] = [114, 3802, 199, 3807]
+let ARRAYS: List[Int] = [1000, 1001, 1005, 1007, 1016, 1028, 1021, 1022, 1231, 1182, 1115, 1185, 2951, 199, 3807, 1009, 1014, 1015, 1002, 1003, 1270, 1183, 1187, 1041, 651]
+
+# The position of the column called `name`, which must be there once.
+pub fn postgres_column(row: PostgresRow, name: Text) -> Result[Int, PostgresError]:
+    var found = -1
+    for index in range(len(row.columns)):
+        if row.columns[index].name == name:
+            if found >= 0:
+                return Err(pg_error("E_POSTGRES_COLUMN", "two columns are called `" + name + "`: give one another name with AS"))
+            set found = index
+    if found < 0:
+        return Err(pg_error("E_POSTGRES_COLUMN", "no column is called `" + name + "`"))
+    return Ok(found)
+
+fn pg_value_error(name: Text, message: Text) -> PostgresError:
+    var problem = pg_error("E_POSTGRES_VALUE", "column `" + name + "`: " + message)
+    set problem.column = name
+    return problem
+
+# The text of a column of one of the types (any for an empty list), None for NULL.
+fn pg_column(row: PostgresRow, name: Text, types: List[Int], array: Bool, what: Text) -> Result[Option[Text], PostgresError]:
+    let index = postgres_column(row, name)?
+    let column = row.columns[index]
+    var fits = not column.binary
+    if len(types) > 0 and (not list_contains(types, column.type_oid) or list_contains(ARRAYS, column.type_oid) != array):
+        set fits = false
+    if not fits:
+        var problem = pg_error("E_POSTGRES_TYPE", f"column `{name}` is not {what}: its type has the OID {column.type_oid}")
+        if column.binary:
+            set problem.message = f"column `{name}` is in the server's binary form, which only `values` gives"
+        set problem.column = name
+        return Err(problem)
+    match row.values[index]:
+        None:
+            return Ok(None)
+        Some(data):
+            match text_from_bytes(data):
+                Some(text):
+                    return Ok(Some(text))
+                None:
+                    return Err(pg_value_error(name, "the value is not UTF-8; `values` has its bytes"))
+
+fn pg_one[T](row: PostgresRow, name: Text, types: List[Int], what: Text, read: fn(Text) -> Result[T, Text]) -> Result[Option[T], PostgresError]:
+    match pg_column(row, name, types, false, what)?:
+        None:
+            return Ok(None)
+        Some(text):
+            match read(text):
+                Ok(value):
+                    return Ok(Some(value))
+                Err(message):
+                    return Err(pg_value_error(name, message))
+
+fn pg_many[T](row: PostgresRow, name: Text, types: List[Int], what: Text, read: fn(Text) -> Result[T, Text]) -> Result[Option[List[Option[T]]], PostgresError]:
+    match pg_column(row, name, types, true, "an array of " + what)?:
+        None:
+            return Ok(None)
+        Some(text):
+            match pg_array(text):
+                Err(message):
+                    return Err(pg_value_error(name, message))
+                Ok(array):
+                    if len(array.lengths) > 1:
+                        return Err(pg_value_error(name, "the array has more than one dimension: postgres_array reads it"))
+                    var values: List[Option[T]] = []
+                    for item in array.items:
+                        match item:
+                            None:
+                                set values = list_push(values, None)
+                            Some(shown):
+                                match read(shown):
+                                    Ok(value):
+                                        set values = list_push(values, Some(value))
+                                    Err(message):
+                                        return Err(pg_value_error(name, message))
+                    return Ok(Some(values))
+
+fn pg_read_bool(text: Text) -> Result[Bool, Text]:
+    if text == "t":
+        return Ok(true)
+    if text == "f":
+        return Ok(false)
+    return Err("not a boolean: " + text)
+
+fn pg_read_int(text: Text) -> Result[Int, Text]:
+    match text_parse_int(text):
+        Ok(value):
+            return Ok(value)
+        Err(_problem):
+            return Err("not an integer: " + text)
+
+fn pg_read_float(text: Text) -> Result[Float64, Text]:
+    match text_parse_float(text):
+        Ok(value):
+            return Ok(value)
+        Err(_problem):
+            return Err("a Float64 cannot be " + text)
+
+# A Decimal keeps 34 digits. A number with more is refused, never rounded.
+fn pg_read_decimal(text: Text) -> Result[Decimal, Text]:
+    var digits = 0
+    var zeros = 0
+    for ch in text_chars(text):
+        if ch >= "0" and ch <= "9" and (digits > 0 or ch != "0"):
+            set digits = digits + 1
+            set zeros = zeros + 1
+            if ch != "0":
+                set zeros = 0
+    match decimal_parse(text):
+        Err(_problem):
+            return Err("a Decimal cannot be " + text)
+        Ok(value):
+            if digits - zeros > 34:
+                return Err("the number has more than the 34 digits a Decimal keeps: postgres_text reads it")
+            return Ok(value)
+
+fn pg_read_text(text: Text) -> Result[Text, Text]:
+    return Ok(text)
+
+fn pg_read_uuid(text: Text) -> Result[Text, Text]:
+    let parts = text_split(text, "-")
+    if len(parts) == 5 and len(parts[0]) == 8 and len(parts[1]) == 4 and len(parts[2]) == 4 and len(parts[3]) == 4 and len(parts[4]) == 12 and is_ok(hex_decode(text_join(parts, ""))):
+        return Ok(text)
+    return Err("not a uuid: " + text)
+
+# The hexadecimal form, or the older one with octal escapes.
+fn pg_read_bytes(text: Text) -> Result[Bytes, Text]:
+    if text_starts_with(text, "\\x"):
+        match hex_decode(text_slice(text, 2, len(text))):
+            Ok(data):
+                return Ok(data)
+            Err(_problem):
+                return Err("not a bytea value")
+    let data = bytes_from_text(text)
+    var out: List[Int] = []
+    var at = 0
+    while at < len(data):
+        if data[at] != 92:
+            set out = list_push(out, data[at])
+            set at = at + 1
+        else if at + 1 < len(data) and data[at + 1] == 92:
+            set out = list_push(out, 92)
+            set at = at + 2
+        else:
+            match text_parse_int_radix(text_from_bytes_lossy(bytes_slice(data, at + 1, pg_least(at + 4, len(data)))), 8):
+                Ok(value):
+                    if value < 0 or value > 255 or at + 4 > len(data):
+                        return Err("not a bytea value")
+                    set out = list_push(out, value)
+                    set at = at + 4
+                Err(_problem):
+                    return Err("not a bytea value")
+    return Ok(bytes_from_ints(out))
+
+fn pg_least(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+# Whole numbers separated by `mark`, `count` of them; empty when the text is anything else.
+fn pg_numbers(text: Text, mark: Text, count: Int) -> List[Int]:
+    var numbers: List[Int] = []
+    for piece in text_split(text, mark):
+        if piece == "" or piece[0] < "0" or piece[0] > "9":
+            return []
+        match text_parse_int(piece):
+            Ok(number):
+                set numbers = list_push(numbers, number)
+            Err(_problem):
+                return []
+    if len(numbers) != count:
+        return []
+    return numbers
+
+fn pg_read_date(text: Text) -> Result[Date, Text]:
+    let parts = pg_numbers(text, "-", 3)
+    # 5874897 is PostgreSQL's last year.
+    if len(parts) == 0 or parts[0] < 1 or parts[0] > 5874897 or parts[1] < 1 or parts[1] > 12:
+        return Err("a Date cannot be " + text)
+    if parts[2] < 1 or parts[2] > date_month_length(parts[0], parts[1]):
+        return Err("a Date cannot be " + text)
+    return Ok(Date(parts[0], parts[1], parts[2]))
+
+fn pg_read_timestamp(text: Text) -> Result[LocalDateTime, Text]:
+    let wrong = "a LocalDateTime cannot be " + text
+    let halves = text_split(text, " ")
+    if len(halves) != 2:
+        return Err(wrong)
+    match pg_read_date(halves[0]):
+        Err(_problem):
+            return Err(wrong)
+        Ok(date):
+            var clock = halves[1]
+            var micros = 0
+            let point = text_find(clock, ".", 0)
+            if point >= 0:
+                let fraction = text_slice(clock, point + 1, len(clock))
+                let digits = pg_numbers(fraction, ".", 1)
+                if len(digits) == 0 or len(fraction) > 6:
+                    return Err(wrong)
+                set micros = digits[0]
+                for _place in range(len(fraction), 6):
+                    set micros = micros * 10
+                set clock = text_slice(clock, 0, point)
+            let parts = pg_numbers(clock, ":", 3)
+            if len(parts) == 0 or parts[0] > 23 or parts[1] > 59 or parts[2] > 59:
+                return Err(wrong)
+            return Ok(LocalDateTime(date.year, date.month, date.day, parts[0], parts[1], parts[2], micros))
+
+fn pg_over(numbers: List[Int], most: Int) -> Bool:
+    for number in numbers:
+        if number > most:
+            return true
+    return false
+
+# "2026-01-02 03:04:05.6+05:30": the offset has hours, and minutes and seconds when it needs them.
+fn pg_read_instant(text: Text) -> Result[Instant, Text]:
+    let wrong = "an Instant cannot be " + text
+    var at = len(text) - 1
+    while at > 0 and text[at] != "+" and text[at] != "-":
+        set at = at - 1
+    if at < 11:
+        return Err(wrong)
+    let shown = text_slice(text, at + 1, len(text))
+    let parts = pg_numbers(shown, ":", len(text_split(shown, ":")))
+    if len(parts) == 0 or len(parts) > 3 or parts[0] > 15 or pg_over(parts, 59):
+        return Err(wrong)
+    var offset = 0
+    for index in range(3):
+        set offset = offset * 60
+        if index < len(parts):
+            set offset = offset + parts[index]
+    if text[at] == "-":
+        set offset = -offset
+    match pg_read_timestamp(text_slice(text, 0, at)):
+        Err(_problem):
+            return Err(wrong)
+        Ok(local):
+            let seconds = date_to_days(Date(local.year, local.month, local.day)) * 86400 + local.hour * 3600 + local.minute * 60 + local.second - offset
+            return Ok(Instant(seconds * 1000000 + local.microsecond))
+
+fn pg_read_json(text: Text) -> Result[Json, Text]:
+    match json_parse(text):
+        Ok(value):
+            return Ok(value)
+        Err(_problem):
+            return Err("the document is outside what std:json reads")
+
+# An array as the server writes it: `{1,NULL,"a b"}`, nested for more dimensions, after `[0:2]=` when an index does not
+# begin at 1.
+fn pg_array(text: Text) -> Result[PostgresArray, Text]:
+    let wrong = "not an array"
+    let data = bytes_from_text(text)
+    let size = len(data)
+    var firsts: List[Int] = []
+    var at = 0
+    if size > 0 and data[0] == 91:
+        let equals = bytes_find(data, bytes_from_text("="), 0)
+        if equals < 2 or data[equals - 1] != 93:
+            return Err(wrong)
+        let bounds = pg_text_between(data, 1, equals - 1)
+        for pair in text_split(bounds, "]["):
+            match text_parse_int(text_split(pair, ":")[0]):
+                Ok(first):
+                    set firsts = list_push(firsts, first)
+                Err(_problem):
+                    return Err(wrong)
+        set at = equals + 1
+    var items: List[Option[Text]] = []
+    # How many items or arrays each open brace has so far, and how many a closed one of that depth had.
+    var counts: List[Int] = []
+    var lengths: List[Int] = []
+    # The depth the items are at, once one was seen: an array has them all at one.
+    var leaf = 0
+    var wanted = true
+    var ended = false
+    while at < size:
+        let byte = data[at]
+        if ended:
+            return Err(wrong)
+        if byte == 123:
+            if not wanted or len(counts) >= 6 or leaf > 0 and len(counts) >= leaf:
+                return Err(wrong)
+            if len(counts) > 0:
+                set counts = list_set(counts, len(counts) - 1, counts[len(counts) - 1] + 1)
+            set counts = list_push(counts, 0)
+            if len(lengths) < len(counts):
+                set lengths = list_push(lengths, -1)
+            set at = at + 1
+        else if len(counts) == 0:
+            return Err(wrong)
+        else if byte == 125:
+            let depth = len(counts) - 1
+            if wanted and counts[depth] > 0:
+                return Err(wrong)
+            if lengths[depth] >= 0 and lengths[depth] != counts[depth]:
+                return Err(wrong)
+            set lengths = list_set(lengths, depth, counts[depth])
+            set counts = list_slice(counts, 0, depth)
+            set ended = depth == 0
+            set wanted = false
+            set at = at + 1
+        else if byte == 44:
+            if wanted:
+                return Err(wrong)
+            set wanted = true
+            set at = at + 1
+        else:
+            if not wanted or leaf > 0 and len(counts) != leaf:
+                return Err(wrong)
+            set leaf = len(counts)
+            set wanted = false
+            set counts = list_set(counts, len(counts) - 1, counts[len(counts) - 1] + 1)
+            if byte == 34:
+                var parts: List[Bytes] = []
+                var start = at + 1
+                set at = at + 1
+                while at < size and data[at] != 34:
+                    if data[at] == 92:
+                        set parts = list_push(parts, bytes_slice(data, start, at))
+                        set start = at + 1
+                        set at = at + 1
+                    set at = at + 1
+                if at >= size:
+                    return Err(wrong)
+                set parts = list_push(parts, bytes_slice(data, start, at))
+                set at = at + 1
+                set items = list_push(items, Some(text_from_bytes_lossy(bytes_join(parts))))
+            else:
+                let start = at
+                while at < size and data[at] != 44 and data[at] != 125:
+                    if data[at] == 34 or data[at] == 92 or data[at] == 123:
+                        return Err(wrong)
+                    set at = at + 1
+                let shown = pg_text_between(data, start, at)
+                if shown == "NULL":
+                    set items = list_push(items, None)
+                else:
+                    set items = list_push(items, Some(shown))
+    if not ended:
+        return Err(wrong)
+    if len(items) == 0:
+        return Ok(PostgresArray([], [], []))
+    if len(firsts) == 0:
+        for _length in lengths:
+            set firsts = list_push(firsts, 1)
+    if len(firsts) != len(lengths):
+        return Err(wrong)
+    var expected = 1
+    for length in lengths:
+        set expected = expected * length
+    if expected != len(items):
+        return Err(wrong)
+    return Ok(PostgresArray(lengths, firsts, items))
+
+# A column of any type, as the server writes it.
+pub fn postgres_text(row: PostgresRow, column: Text) -> Result[Option[Text], PostgresError]:
+    return pg_one[Text](row, column, [], "text", pg_read_text)
+
+pub fn postgres_bool(row: PostgresRow, column: Text) -> Result[Option[Bool], PostgresError]:
+    return pg_one[Bool](row, column, BOOLS, "a boolean", pg_read_bool)
+
+# smallint, integer, bigint and oid.
+pub fn postgres_int(row: PostgresRow, column: Text) -> Result[Option[Int], PostgresError]:
+    return pg_one[Int](row, column, INTS, "an integer", pg_read_int)
+
+# real and double precision. NaN and the infinities are E_POSTGRES_VALUE.
+pub fn postgres_float(row: PostgresRow, column: Text) -> Result[Option[Float64], PostgresError]:
+    return pg_one[Float64](row, column, FLOATS, "a floating-point number", pg_read_float)
+
+# numeric, and the integers. A number of more than 34 digits, NaN or an infinity is E_POSTGRES_VALUE.
+pub fn postgres_decimal(row: PostgresRow, column: Text) -> Result[Option[Decimal], PostgresError]:
+    return pg_one[Decimal](row, column, DECIMALS, "a numeric", pg_read_decimal)
+
+pub fn postgres_bytes(row: PostgresRow, column: Text) -> Result[Option[Bytes], PostgresError]:
+    return pg_one[Bytes](row, column, BLOBS, "a bytea", pg_read_bytes)
+
+# infinity and a date before the year 1 are E_POSTGRES_VALUE, here and in the two that follow.
+pub fn postgres_date(row: PostgresRow, column: Text) -> Result[Option[Date], PostgresError]:
+    return pg_one[Date](row, column, DATES, "a date", pg_read_date)
+
+# timestamp without time zone.
+pub fn postgres_timestamp(row: PostgresRow, column: Text) -> Result[Option[LocalDateTime], PostgresError]:
+    return pg_one[LocalDateTime](row, column, TIMESTAMPS, "a timestamp without time zone", pg_read_timestamp)
+
+# timestamp with time zone.
+pub fn postgres_instant(row: PostgresRow, column: Text) -> Result[Option[Instant], PostgresError]:
+    return pg_one[Instant](row, column, INSTANTS, "a timestamp with time zone", pg_read_instant)
+
+pub fn postgres_uuid(row: PostgresRow, column: Text) -> Result[Option[Text], PostgresError]:
+    return pg_one[Text](row, column, UUIDS, "a uuid", pg_read_uuid)
+
+pub fn postgres_json(row: PostgresRow, column: Text) -> Result[Option[Json], PostgresError]:
+    return pg_one[Json](row, column, JSONS, "a json or jsonb", pg_read_json)
+
+# An array of any type, with its dimensions.
+pub fn postgres_array(row: PostgresRow, column: Text) -> Result[Option[PostgresArray], PostgresError]:
+    match pg_column(row, column, [], true, "an array")?:
+        None:
+            return Ok(None)
+        Some(text):
+            match pg_array(text):
+                Ok(array):
+                    return Ok(Some(array))
+                Err(message):
+                    return Err(pg_value_error(column, message))
+
+# Arrays of one dimension. The items of a text array are read from an array of any type.
+pub fn postgres_text_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Text]]], PostgresError]:
+    match postgres_array(row, column)?:
+        None:
+            return Ok(None)
+        Some(array):
+            if len(array.lengths) > 1:
+                return Err(pg_value_error(column, "the array has more than one dimension: postgres_array reads it"))
+            return Ok(Some(array.items))
+
+pub fn postgres_bool_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Bool]]], PostgresError]:
+    return pg_many[Bool](row, column, BOOLS, "booleans", pg_read_bool)
+
+pub fn postgres_int_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Int]]], PostgresError]:
+    return pg_many[Int](row, column, INTS, "integers", pg_read_int)
+
+pub fn postgres_float_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Float64]]], PostgresError]:
+    return pg_many[Float64](row, column, FLOATS, "floating-point numbers", pg_read_float)
+
+pub fn postgres_decimal_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Decimal]]], PostgresError]:
+    return pg_many[Decimal](row, column, DECIMALS, "numerics", pg_read_decimal)
+
+pub fn postgres_bytes_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Bytes]]], PostgresError]:
+    return pg_many[Bytes](row, column, BLOBS, "byteas", pg_read_bytes)
+
+pub fn postgres_date_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Date]]], PostgresError]:
+    return pg_many[Date](row, column, DATES, "dates", pg_read_date)
+
+pub fn postgres_timestamp_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[LocalDateTime]]], PostgresError]:
+    return pg_many[LocalDateTime](row, column, TIMESTAMPS, "timestamps without time zone", pg_read_timestamp)
+
+pub fn postgres_instant_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Instant]]], PostgresError]:
+    return pg_many[Instant](row, column, INSTANTS, "timestamps with time zone", pg_read_instant)
+
+pub fn postgres_uuid_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Text]]], PostgresError]:
+    return pg_many[Text](row, column, UUIDS, "uuids", pg_read_uuid)
+
+pub fn postgres_json_list(row: PostgresRow, column: Text) -> Result[Option[List[Option[Json]]], PostgresError]:
+    return pg_many[Json](row, column, JSONS, "json or jsonb", pg_read_json)

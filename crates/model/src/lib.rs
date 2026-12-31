@@ -2344,6 +2344,12 @@ mod tests {
     }
 
     #[test]
+    fn tls_upgrade_instructions_are_gated_on_format_119() {
+        assert_gated(Op::Tls(TlsFunction::Upgrade), 119);
+        assert_gated(Op::Tls(TlsFunction::ServerEndPoint), 119);
+    }
+
+    #[test]
     fn stdin_instructions_are_gated_on_format_77() {
         assert_gated(Op::StdinReadLine, 77);
         assert_gated(Op::StdinReadAll, 77);
@@ -8591,7 +8597,7 @@ impl NetFunction {
     }
 }
 
-/// TLS handshakes behind `Op::Tls`. Both return a socket handle that the `Op::Net` send, receive,
+/// TLS behind `Op::Tls`. The handshakes return a socket handle that the `Op::Net` send, receive,
 /// port and close functions then accept. Codes are part of artifact format 58.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsFunction {
@@ -8601,14 +8607,20 @@ pub enum TlsFunction {
     ConnectIdentity,
     /// Format 61: a server that requires and verifies a client certificate.
     AcceptVerified,
+    /// Format 119: a client handshake on a TCP connection that is already open (STARTTLS and the like).
+    Upgrade,
+    /// Format 119: the `tls-server-end-point` channel binding of a client connection (RFC 5929).
+    ServerEndPoint,
 }
 
 impl TlsFunction {
-    const ALL: [TlsFunction; 4] = [
+    const ALL: [TlsFunction; 6] = [
         TlsFunction::Connect,
         TlsFunction::Accept,
         TlsFunction::ConnectIdentity,
         TlsFunction::AcceptVerified,
+        TlsFunction::Upgrade,
+        TlsFunction::ServerEndPoint,
     ];
 
     pub fn code(self) -> u8 {
@@ -8629,6 +8641,8 @@ impl TlsFunction {
             TlsFunction::Accept => "TlsAccept",
             TlsFunction::ConnectIdentity => "TlsConnectIdentity",
             TlsFunction::AcceptVerified => "TlsAcceptVerified",
+            TlsFunction::Upgrade => "TlsUpgrade",
+            TlsFunction::ServerEndPoint => "TlsServerEndPoint",
         }
     }
 
@@ -8645,6 +8659,8 @@ impl TlsFunction {
             TlsFunction::Connect | TlsFunction::Accept => 4,
             TlsFunction::ConnectIdentity => 6,
             TlsFunction::AcceptVerified => 5,
+            TlsFunction::Upgrade => 7,
+            TlsFunction::ServerEndPoint => 1,
         }
     }
 
@@ -8653,6 +8669,7 @@ impl TlsFunction {
         match self {
             TlsFunction::Connect | TlsFunction::Accept => 58,
             TlsFunction::ConnectIdentity | TlsFunction::AcceptVerified => 61,
+            TlsFunction::Upgrade | TlsFunction::ServerEndPoint => 119,
         }
     }
 }
@@ -10022,6 +10039,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "mutual TLS instructions require artifact format 61",
+            ));
+        }
+        if self.format_version < 119 && artifact_uses_tls_upgrade(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "tls_upgrade and tls_server_end_point require artifact format 119",
             ));
         }
         if self.format_version < 62 && artifact_uses_arrays(self) {
@@ -11637,7 +11660,11 @@ impl Artifact {
                         if format_version < function.format_version() {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
-                                "mutual TLS instructions require artifact format 61",
+                                format!(
+                                    "{} requires artifact format {}",
+                                    function.op_name(),
+                                    function.format_version()
+                                ),
                             ));
                         }
                         Op::Tls(function)
@@ -13942,6 +13969,14 @@ fn artifact_uses_mutual_tls(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
             matches!(&instruction.op, Op::Tls(function) if function.format_version() >= 61)
+        })
+    })
+}
+
+fn artifact_uses_tls_upgrade(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Tls(function) if function.format_version() >= 119)
         })
     })
 }
