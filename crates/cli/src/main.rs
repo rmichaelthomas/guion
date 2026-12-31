@@ -2270,13 +2270,16 @@ fn publish_package_stage(stage: &std::path::Path, output: &std::path::Path) -> s
         )
     })?;
     // RENAME_NOREPLACE makes destination validation and publication one kernel operation.
+    // Called by number: musl has no `renameat2` function, so a static build would not link.
+    // SAFETY: both paths are NUL-terminated and live until the call returns.
     let result = unsafe {
-        libc::renameat2(
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             stage.as_ptr(),
             libc::AT_FDCWD,
             output.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            1 as libc::c_uint, // RENAME_NOREPLACE
         )
     };
     if result == 0 {
