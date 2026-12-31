@@ -57,25 +57,6 @@ impl Drop for Fixture {
     }
 }
 
-/// The package as a project finds it. It asks for the release after the one this toolchain says it
-/// is, until that release is made, so a copy asks for this one.
-fn package_for_this_guion(dir: &Path) -> PathBuf {
-    let copy = dir.join("models");
-    std::fs::create_dir_all(copy.join("src")).unwrap();
-    for entry in std::fs::read_dir(models_dir().join("src")).unwrap() {
-        let path = entry.unwrap().path();
-        std::fs::copy(&path, copy.join("src").join(path.file_name().unwrap())).unwrap();
-    }
-    let manifest = std::fs::read_to_string(models_dir().join("guion.toml")).unwrap();
-    let floor = manifest
-        .lines()
-        .find(|line| line.starts_with("guion = "))
-        .expect("the package says which Guion it needs");
-    let ours = format!("guion = \">={}\"", env!("CARGO_PKG_VERSION"));
-    std::fs::write(copy.join("guion.toml"), manifest.replace(floor, &ours)).unwrap();
-    copy
-}
-
 /// The stand-in server, and an application beside it that depends on the package.
 fn fixture(name: &str, source: &str) -> Fixture {
     fixture_over(name, source, false)
@@ -91,7 +72,7 @@ fn fixture_over(name: &str, source: &str, tls: bool) -> Fixture {
     )
     .unwrap();
     std::fs::write(dir.join("src/main.gu"), source).unwrap();
-    let package = package_for_this_guion(&dir);
+    let package = models_dir();
     let added = guion_in(
         &dir,
         &[
