@@ -203,6 +203,34 @@ fn inspect_elf_image(
     owner: guion_json::Value,
     target: LinuxTarget,
 ) -> Result<(guion_json::Value, Vec<String>, Vec<String>), String> {
+    // A static executable names no loader and no libraries, so there is nothing to resolve: it
+    // is recorded from its own header, without `readelf` or `ldd`, which a minimal system lacks.
+    let contents = fs::read(image)
+        .map_err(|error| format!("cannot read native image {}: {error}", image.display()))?;
+    if let Some(machine) = static_elf_machine(&contents) {
+        if machine != target.elf_machine {
+            return Err(format!(
+                "native image {} is not built for {}",
+                image.display(),
+                target.architecture
+            ));
+        }
+        let (sha256, size_bytes) = hash_file(image)?;
+        let relative = image.strip_prefix(root).unwrap().display().to_string();
+        return Ok((
+            guion_json::json!({
+                "path": relative,
+                "sha256": sha256,
+                "size_bytes": size_bytes,
+                "architectures": [target.architecture],
+                "dependencies": [],
+                "required_glibc": guion_json::Value::Null,
+                "owner": owner,
+            }),
+            Vec::new(),
+            Vec::new(),
+        ));
+    }
     let dynamic = run_readelf(&["-dW"], image)?;
     let architecture = parse_readelf_architecture(&run_readelf(&["-h"], image)?)?;
     if architecture != target.machine {
@@ -315,19 +343,59 @@ struct LinuxTarget {
     target: &'static str,
     architecture: &'static str,
     machine: &'static str,
+    elf_machine: u16,
+}
+
+/// The machine number of a 64-bit little-endian ELF executable that is statically linked: one
+/// with neither a dynamic section nor a program interpreter.
+fn static_elf_machine(bytes: &[u8]) -> Option<u16> {
+    const EXECUTABLE: u16 = 2;
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    let u16_at = |at: usize| {
+        let field = bytes.get(at..at.checked_add(2)?)?;
+        Some(u16::from_le_bytes(field.try_into().ok()?))
+    };
+    if bytes.get(..6)? != [0x7f, b'E', b'L', b'F', 2, 1] || u16_at(16)? != EXECUTABLE {
+        return None;
+    }
+    let table = usize::try_from(u64::from_le_bytes(bytes.get(32..40)?.try_into().ok()?)).ok()?;
+    let (entry_size, entries) = (usize::from(u16_at(54)?), usize::from(u16_at(56)?));
+    if entries == 0 {
+        return None;
+    }
+    for index in 0..entries {
+        let at = table.checked_add(index * entry_size)?;
+        let field = bytes.get(at..at.checked_add(4)?)?;
+        let kind = u32::from_le_bytes(field.try_into().ok()?);
+        if kind == PT_DYNAMIC || kind == PT_INTERP {
+            return None;
+        }
+    }
+    u16_at(18)
 }
 
 fn linux_target_for_arch(architecture: &str) -> Option<LinuxTarget> {
     match architecture {
         "aarch64" => Some(LinuxTarget {
-            target: "linux-aarch64-gnu",
+            target: if cfg!(target_env = "musl") {
+                "linux-aarch64-musl"
+            } else {
+                "linux-aarch64-gnu"
+            },
             architecture: "aarch64",
             machine: "AArch64",
+            elf_machine: 0xB7,
         }),
         "x86_64" => Some(LinuxTarget {
-            target: "linux-x86_64-gnu",
+            target: if cfg!(target_env = "musl") {
+                "linux-x86_64-musl"
+            } else {
+                "linux-x86_64-gnu"
+            },
             architecture: "x86_64",
             machine: "Advanced Micro Devices X86-64",
+            elf_machine: 0x3E,
         }),
         _ => None,
     }
@@ -1210,6 +1278,27 @@ mod tests {
             parse_record_path("\"package/a\"\"b.so\",sha256=abc,12"),
             Some("package/a\"b.so".into())
         );
+    }
+
+    #[test]
+    fn tells_a_static_executable_from_a_dynamic_one() {
+        // A 64-byte ELF header and one program header of the given type.
+        let image = |segment: u8| {
+            let mut bytes = vec![0u8; 64 + 56];
+            bytes[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]);
+            bytes[16] = 2;
+            bytes[18] = 0xB7;
+            bytes[32] = 64;
+            bytes[54] = 56;
+            bytes[56] = 1;
+            bytes[64] = segment;
+            bytes
+        };
+        assert_eq!(super::static_elf_machine(&image(1)), Some(0xB7));
+        assert_eq!(super::static_elf_machine(&image(2)), None);
+        assert_eq!(super::static_elf_machine(&image(3)), None);
+        assert_eq!(super::static_elf_machine(&image(1)[..40]), None);
+        assert_eq!(super::static_elf_machine(b"not an ELF file"), None);
     }
 
     #[test]
