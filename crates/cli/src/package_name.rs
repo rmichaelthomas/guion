@@ -73,6 +73,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "io",
     "json",
     "jsonl",
+    "jwt",
     "log",
     "math",
     "mbox",
