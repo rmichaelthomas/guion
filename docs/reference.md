@@ -173,10 +173,7 @@ fn show() -> Result[Unit, StdError]:
             set line = line + " (" + int_to_text(len(part.body)) + " bytes)"
         print(line)
     print("plain: " + text_trim(unwrap(mime_body_plain(message))))
-    return Ok(nothing())
-
-fn nothing() -> Unit:
-    let n = 0
+    return Ok(())
 
 fn main() -> Int:
     match show():
@@ -501,6 +498,7 @@ Linux packages include `linux-dependencies.json`, which records ELF dependencies
 - `guion sync PROJECT_DIRECTORY` without `--locked --offline` is reserved for projects using the optional `python-interop` feature. In a core build, use `guion sync --locked --offline` to validate native packages and explicitly migrate a legacy Python-only lock while preserving its Python metadata.
 - `guion run FILE.gub` executes a compiled artifact without source.
 - `guion inspect FILE.gu` or `.gub` prints artifact and function metadata, including recorded build limits when present, plus statically reachable runtime effects, and the same `writes files:` line as `guion check`. `guion inspect --json FILE.gu` emits schema-versioned function call/effect data and opaque Python declarations. This is bytecode reachability analysis for known host operations, not a sandbox, a proof of Python behavior, or a complete observation of native code and operating-system effects.
+- `guion doc --search WORD...` prints every function, record, enum and built-in whose name or description holds all the words, those whose name does first, at most 40 lines. `guion doc std:NAME` lists a module's enums with their variants, `guion doc NAME` answers to an enum's name or a variant's, and it says what the built-in error types, `Result`, `Option` and `Unit` are.
 - `guion doc --list` prints every shipped module and what it is for, one line each. `guion doc NAME` (a word that names no file) or `guion doc std:MODULE.NAME` prints one function or record: its signature and, where there is one, what it does.
 - `guion doc std:NAME` prints a shipped standard-library module's public functions (with signatures and effects) and records in the same text format, and the built-in functions named `NAME_...` that a program imports the module for, as `built in:` lines with parameter types (`builtins` in the JSON); `guion doc std:NAME --json` emits the same `guion_api_report` envelope; an unknown module name exits non-zero and lists the valid ones. `guion doc --all --json` emits one `guion_std_surface` document with every shipped module's surface, modules and functions sorted by name.
 - A public function is marked deprecated by a doc comment in the block of `#` lines directly above it: `# deprecated(since 0.3.0): use NAME`. There is no syntax change; the marker is a comment, and a deprecated function behaves exactly as before. `guion doc` appends `deprecated since 0.3.0: use NAME` to the function's line, and `--json` adds `"deprecated": {"since": "0.3.0", "use": "NAME"}` to that function (the field is absent on unmarked functions). `guion lint` reports `W_DEPRECATED_CALL` ("`old` is deprecated since 0.3.0: use `new`") at each call of a marked function that the file imports, including through `pub import` re-exports; a function the file declares itself is not reported. Only calls are reported, not uses of the name as a function value. The marker is how [VERSIONING.md](../VERSIONING.md) section 7 announces a removal; the earliest release it may be removed in goes in the changelog line.
@@ -743,7 +741,9 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 - `for i in range(end):`, `range(start, end)` and `range(start, end, step)` count `Int`s without building a list. The bounds are evaluated once, before the loop; `i` is immutable in the body; `step` is a non-zero integer written in the source (`2`, `-1`; anything else is `E_RANGE_STEP`); a negative step counts down; an empty range runs zero times; `break` and `continue` work as in any `for`. `range` anywhere but a `for` header is `E_RANGE_CONTEXT`; to get the numbers as a list use `list_range` or `list_range_step`.
 - `set x += e`, `-=`, `*=`, `/=`, `//=` and `%=` mean `set x = x + e` and so on, for locals and for fields (`set c.n += 1`); the two characters must touch.
 - A call that gives a `Result` can stand alone with `?`: `save(row)?` returns the `Err` from the function, or drops the `Ok` value and goes on, as a plain call statement drops what it returns. Any other expression as a statement is `E_STMT_EXPR`.
-- `_` alone throws a value away: `let _ = f()?`, `for _ in range(3):`, `let a, _ = pair()`. It may be repeated and cannot be read.
+- `_` alone throws a value away: `let _ = f()?`, `for _ in range(3):`, `let a, _ = pair()`, `fn(_: Int, _: Int) -> Int: 0`. It may be repeated and cannot be read; a function's only `_` parameter is the one that can, as before.
+- `()` is the value of type `Unit`, as in `return Ok(())` from a function returning `Result[Unit, E]`.
+- `FileError`, `JsonError`, `HttpError` and `TaskError` values are read with fields, as a `StdError` is: `problem.code`, `problem.message`; `FileError` and `JsonError` also have `line` and `column`, `TaskError` has `index`. There are no methods: a function takes the value as its first argument, `len(xs)`.
 - `f"text {expression} text"` builds text. A hole holds one expression with no string literal (`E_FSTRING_HOLE`), of any type `print` takes, and shows it as `print` does; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
 
 ## Collections

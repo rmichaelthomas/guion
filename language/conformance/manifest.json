@@ -1510,6 +1510,62 @@
       }
     },
     {
+      "id": "syntax-unit-value",
+      "kind": "syntax",
+      "name": "() is the value of Unit",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.unit-value.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.unit-value.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.unit-value.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-error-value-fields",
+      "kind": "syntax",
+      "name": "the fields of FileError, JsonError, HttpError and TaskError",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.error-value-fields.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.error-value-fields.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.error-value-fields.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
       "id": "syntax-enum-match-catch-all",
       "kind": "syntax",
       "name": "catch-all arm in an enum match",

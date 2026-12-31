@@ -578,3 +578,53 @@ fn bytes_index_gives_an_int_byte_and_checks_bounds() {
         "{err}"
     );
 }
+
+/// What an agent wrote in the second trial round, and what the compiler now says to write.
+#[test]
+fn a_mistake_says_what_to_write() {
+    let cases = [
+        ("fn main() -> Unit:\n    let x = \"a\"\n    print(x.len())\n", "write `len(x)`"),
+        ("fn main() -> Unit:\n    var x = [1]\n    x.append(2)\n", "set x = list_push(x, item)"),
+        ("fn main() -> Unit:\n    let x = [1]\n    print(x.length)\n", "this is List[Int]: write `len(value)`"),
+        ("fn main() -> Unit:\n    let x: Option[Int] = None\n    print(x.name)\n", "take the value out first"),
+        ("fn main() -> Unit:\n    let x = unit\n", "is written `()`"),
+        ("fn f() -> Result[(), Text]:\n    return Ok(())\nfn main() -> Unit:\n    pass\n", "written `Unit`"),
+        ("fn main() -> Unit:\n    let s = \"a b\"\n    print(f\"{text_replace(s, \" \", \"0\")}\")\n", "holds no string literal"),
+        ("fn main() -> Unit:\n    let s = \"\\u00e9\"\n", "write `\\\\u`"),
+        ("import \"std:workbook\"\nfn main() -> Unit:\n    let c = Number(1.0)\n", "did you mean `NumberCell`?"),
+    ];
+    for (source, expected) in cases {
+        let (ok, _, err) = run(source);
+        assert!(!ok, "{source}");
+        assert!(err.contains(expected), "{source}\n{err}");
+    }
+}
+
+#[test]
+fn the_formatter_keeps_the_unit_value_and_error_fields() {
+    let directory = std::env::temp_dir().join(format!("guion-unit-fmt-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = "fn done() -> Result[Unit, Text]:\n    return Ok(())\n\nfn main() -> Unit:\n    match read_text(\"none\"):\n        Ok(_):\n            pass\n        Err(problem):\n            print(problem.message)\n";
+    std::fs::write(directory.join("main.gu"), source).unwrap();
+    for command in ["fmt", "lint", "check"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args([command, "main.gu"])
+            .current_dir(&directory)
+            .output()
+            .expect("guion starts");
+        assert!(output.status.success(), "{command}: {output:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(directory.join("main.gu")).unwrap(),
+        source
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn a_single_underscore_parameter_is_still_read() {
+    let (ok, out, err) =
+        run("fn same(_: Int) -> Int:\n    return _\n\nfn main() -> Unit:\n    print(same(4))\n");
+    assert!(ok, "{err}");
+    assert_eq!(out, "4\n");
+}

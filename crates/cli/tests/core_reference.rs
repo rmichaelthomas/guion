@@ -84,3 +84,35 @@ fn the_commands_it_points_to_answer() {
         }
     }
 }
+
+#[test]
+fn a_name_or_a_word_is_found_in_one_command() {
+    let guion = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(args)
+            .output()
+            .expect("guion starts");
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let found = guion(&["doc", "--search", "collapse", "whitespace"]);
+    assert!(
+        found.contains("std:text: text_collapse_whitespace(value: Text) -> Text"),
+        "{found}"
+    );
+    assert!(guion(&["doc", "--search", "array"]).contains("add a word to narrow the search"));
+    // An enum answers to its name and to a variant's, and its module lists it.
+    for name in ["CellValue", "NumberCell"] {
+        let text = guion(&["doc", name]);
+        assert!(
+            text.contains("enum CellValue: EmptyCell | NumberCell(number: Float64)"),
+            "{text}"
+        );
+    }
+    assert!(guion(&["doc", "std:workbook", "--all"]).contains("enum CellValue:"));
+    assert!(guion(&["doc", "FileError"]).contains("`.code`, `.message`"));
+}

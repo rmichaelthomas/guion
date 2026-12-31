@@ -173,13 +173,31 @@ fn syntax_case(id: &str, class: &str) -> Option<&'static str> {
             "fn done() -> Unit:\n    return\n\nfn step(n: Int) -> Result[Unit, Text]:\n    if n > 3:\n        return Err(\"too far\")\n    return Ok(done())\n\nfn walk() -> Result[Unit, Text]:\n    for n in range(10):\n        print(n)\n        step(n)?\n    return Ok(done())\n\nfn main() -> Int:\n    match walk():\n        Ok(nothing):\n            return 0\n        Err(problem):\n            return 42\n"
         }
         ("syntax-underscore-discards-a-value", "positive") => {
-            "fn step() -> Result[Int, Text]:\n    return Ok(1)\n\nfn main() -> Int:\n    let _ = step()\n    let _ = step()\n    let _: Int = 5\n    var _ = \"text\"\n    return 42\n"
+            "fn step() -> Result[Int, Text]:\n    return Ok(1)\n\nfn main() -> Int:\n    let _ = step()\n    let _ = step()\n    let _: Int = 5\n    var _ = \"text\"\n    fn ignore(_: Int, _: Int) -> Int:\n        return 0\n    let same = fn(_: Int, _: Int) -> Int: 0\n    return 42 + ignore(1, 2) + same(3, 4) + second(\"a\", 0, \"b\")\n\nfn second(_: Text, value: Int, _: Text) -> Int:\n    return value\n"
         }
         ("syntax-underscore-discards-a-value", "negative") => {
             "fn main() -> Int:\n    let _ = 1\n    return _\n"
         }
         ("syntax-underscore-discards-a-value", "interaction") => {
             "fn pair() -> (Int, Int):\n    return (20, 1)\n\nfn step(n: Int) -> Result[Int, Text]:\n    return Ok(n)\n\nfn walk() -> Result[Int, Text]:\n    var total = 0\n    for _ in range(2):\n        for _ in [1]:\n            let a, _ = pair()\n            let _, b = pair()\n            let _ = step(a)?\n            let _ = step(b)?\n            set total += a + b\n    for _ in range(1000):\n        let _ = pair()\n    return Ok(total)\n\nfn main() -> Int:\n    return unwrap(walk())\n"
+        }
+        ("syntax-unit-value", "positive") => {
+            "fn check(n: Int) -> Result[Unit, Text]:\n    if n < 0:\n        return Err(\"negative\")\n    return Ok(())\n\nfn done() -> Unit:\n    return ()\n\nfn main() -> Int:\n    done()\n    if is_ok(check(1)):\n        return 42\n    return 0\n"
+        }
+        ("syntax-unit-value", "negative") => {
+            "fn main() -> Int:\n    return ()\n"
+        }
+        ("syntax-unit-value", "interaction") => {
+            "let NOTHING = ()\n\nfn step(n: Int) -> Result[Unit, Text]:\n    return Ok(NOTHING)\n\nfn walk() -> Result[Unit, Text]:\n    for n in range(1000):\n        step(n)?\n    let held: List[Unit] = [(), ()]\n    print(len(held))\n    return Ok(())\n\nfn main() -> Int:\n    match walk():\n        Ok(_):\n            return 0\n        Err(_):\n            return 1\n"
+        }
+        ("syntax-error-value-fields", "positive") => {
+            "fn main() -> Int:\n    match json_parse(\"{\"):\n        Ok(_):\n            return 0\n        Err(problem):\n            if problem.code == json_error_code(problem) and problem.message == json_error_message(problem) and problem.line == 1 and problem.column > 0:\n                return 42\n            return 1\n"
+        }
+        ("syntax-error-value-fields", "negative") => {
+            "fn main() -> Int:\n    match json_parse(\"{\"):\n        Ok(_):\n            return 0\n        Err(problem):\n            print(problem.path)\n            return 1\n"
+        }
+        ("syntax-error-value-fields", "interaction") => {
+            "fn main() -> Int:\n    var total = 0\n    for n in range(1000):\n        match text_parse_int(\"x\"):\n            Ok(_):\n                pass\n            Err(problem):\n                if problem.code == file_error_code(problem) and len(problem.message) > 0:\n                    set total += 1\n    print(total)\n    return total\n"
         }
         ("syntax-enum-match-catch-all", "positive") => {
             "enum Colour:\n    Red\n    Green\n    Blue\n\nfn warm(colour: Colour) -> Int:\n    match colour:\n        Red:\n            return 1\n        _:\n            return 0\n\nfn main() -> Int:\n    return warm(Red) * 40 + warm(Blue) + warm(Green) + 2\n"
@@ -696,7 +714,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         .collect();
     assert_eq!(
         task_two.len(),
-        71,
+        73,
         "Task 2 manifest feature count changed; update corpus classification"
     );
 
@@ -728,7 +746,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         }
     }
     assert_eq!(
-        ran, 213,
+        ran, 219,
         "every current positive, negative and interaction case must run"
     );
     assert!(
@@ -738,7 +756,8 @@ fn manifest_current_language_corpus_compiles_and_runs() {
     );
 }
 
-/// Bare `return`, `call()?` as a statement, the `_` discard and the enum `_` arm give the same result in the
+/// Bare `return`, `call()?` as a statement, the `_` discard, the enum `_` arm, `()` and the
+/// fields of the built-in error values give the same result in the
 /// interpreter and in machine code.
 #[test]
 fn new_statement_forms_agree_in_both_tiers() {
@@ -747,6 +766,8 @@ fn new_statement_forms_agree_in_both_tiers() {
         "syntax-question-mark-call-statement",
         "syntax-underscore-discards-a-value",
         "syntax-enum-match-catch-all",
+        "syntax-unit-value",
+        "syntax-error-value-fields",
     ] {
         for class in ["positive", "interaction"] {
             let fixture = source_case(id, class).expect("a case");

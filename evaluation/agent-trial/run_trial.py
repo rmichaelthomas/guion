@@ -54,7 +54,8 @@ REFERENCES = {
         """`GUION-REFERENCE.md`
 in this folder is the core language reference: read it. `guion doc --list` lists the
 standard-library modules, `guion doc std:MODULE` prints one module's functions and records,
-and `guion doc NAME` prints one function.""",
+`guion doc NAME` prints one function, record or enum, and `guion doc --search WORD`
+finds a name across every module and built-in.""",
     ),
     "full": (
         "guion-reference.md",
@@ -371,7 +372,9 @@ def py_files(workdir):
     )
 
 
-DIAGNOSTIC = re.compile(r"^[^\n]*?\berror\[([ER]_[A-Z0-9_]+)\][^\n]*|^([ER]_[A-Z0-9_]+):[^\n]*", re.MULTILINE)
+# A diagnostic starts its line, or follows its `file:line:column:`. Neither holds a `{` or a `"`, so
+# a line of JSON from `guion inspect` or `guion doc` that mentions `error[...]` is not one.
+DIAGNOSTIC = re.compile(r'^[^\n{"]*?\berror\[([ER]_[A-Z0-9_]+)\][^\n]*|^([ER]_[A-Z0-9_]+):[^\n]*', re.MULTILINE)
 
 
 def diagnostics(text):
@@ -446,6 +449,22 @@ def metrics(events):
         "end": result.get("subtype"),
         "stub": bool(result.get("stub")),
     }
+
+
+def missing_commands(guion, reference):
+    """The commands the copied note names that this binary does not have.
+
+    A build left behind in a shared target directory answers `--version` like the current one.
+    """
+    wanted = [["doc", "std:text"]]
+    if reference == "core":
+        wanted += [["doc", "--list"], ["doc", "json_parse"], ["doc", "--search", "trim"]]
+    missing = []
+    for command in wanted:
+        done = subprocess.run([str(guion), *command], capture_output=True, text=True, cwd=tempfile.gettempdir())
+        if done.returncode != 0:
+            missing.append("guion " + " ".join(command))
+    return missing
 
 
 def agent_environment(language, bin_dir):
@@ -678,6 +697,10 @@ def main():
         if options.write_expected:
             write_expected(tasks, guion)
             return 0
+        if "guion" in languages:
+            missing = missing_commands(guion, options.reference)
+            if missing:
+                sys.exit(f"{found} is older than the note the agent is given: it lacks {', '.join(missing)}; rebuild it or pass --guion PATH")
 
         date = datetime.date.today().isoformat()
         out_dir = options.results_dir.resolve() / f"{date}-{options.label}"

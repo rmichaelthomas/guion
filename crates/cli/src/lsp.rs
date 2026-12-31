@@ -32,6 +32,25 @@ fn builtin_docs() -> &'static Value {
     })
 }
 
+/// Every built-in a program may call, as `(name, signature, summary)`.
+pub(crate) fn builtin_entries() -> Vec<(String, String, String)> {
+    let docs = builtin_docs();
+    builtins()
+        .iter()
+        .filter(|builtin| !builtin.name.contains("native"))
+        .map(|builtin| {
+            (
+                builtin.name.clone(),
+                builtin_signature(builtin),
+                docs[builtin.name.as_str()]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
 /// The built-ins that belong to `std:{module}` by name, for `guion doc`: the module's own source
 /// does not declare them, yet programs that import it call them. Internals (`native`) are left out.
 pub(crate) fn module_builtins(module: &str) -> Vec<Value> {
