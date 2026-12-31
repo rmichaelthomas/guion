@@ -468,6 +468,12 @@ fn tar_written_by_guion_lists_under_the_system_tar_and_python() {
     system.sort();
     let mut want: Vec<String> = expected.iter().map(|name| (*name).to_owned()).collect();
     want.sort();
+    if cfg!(windows) {
+        // bsdtar prints a name that is not ASCII in the code page of the console.
+        assert_eq!(system.len(), want.len());
+        system.retain(|name| !name.starts_with("caf"));
+        want.retain(|name| !name.starts_with("caf"));
+    }
     assert_eq!(system, want);
     let plain = Command::new("tar")
         .args(["-tf", "out.tar"])
@@ -610,7 +616,6 @@ make('dotdot.tgz', [('../evil.txt',)], True)
     let out = ok(&run(&scratch, None, &safe));
     assert_eq!(out.trim(), "2");
     assert_eq!(std::fs::read(root.join("safe/real.txt")).unwrap(), b"real");
-    #[cfg(unix)]
     assert_eq!(
         std::fs::read_link(root.join("safe/alias")).unwrap(),
         PathBuf::from("real.txt")
@@ -650,12 +655,13 @@ fn tar_write_refuses_symlinks_and_an_archive_inside_the_directory() {
     make_tree(&root);
     #[cfg(unix)]
     std::os::unix::fs::symlink("a.txt", root.join("tree/link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file("a.txt", root.join("tree/link")).unwrap();
     let source = program(
         "    match tar_write(\"tree\", \"x.tar\"):\n        Ok(count):\n            print(\"link \" + int_to_text(count))\n        Err(problem):\n            print(\"link \" + problem.code)\n    match tar_write(\"tree/sub\", \"tree/sub/self.tar\"):\n        Ok(count):\n            print(\"unexpected ok\")\n        Err(problem):\n            print(\"inside \" + problem.code)\n    match tar_write(\"absent\", \"y.tar\"):\n        Ok(count):\n            print(\"unexpected ok\")\n        Err(problem):\n            print(\"absent \" + problem.code)\n",
     );
     let out = ok(&run(&scratch, None, &source));
     assert!(!out.contains("unexpected"), "{out}");
-    #[cfg(unix)]
     assert!(out.contains("link E_TAR_UNSAFE_PATH"), "{out}");
     assert!(out.contains("inside E_TAR_UNSAFE_PATH"), "{out}");
     assert!(out.contains("absent R_FILE_"), "{out}");

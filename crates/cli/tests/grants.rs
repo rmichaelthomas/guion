@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The variable that says where temporary files go.
+const TEMP_VARIABLE: &str = if cfg!(windows) { "TMP" } else { "TMPDIR" };
+
 const CLOCK_SOURCE: &str = "import \"std:time\"\n\nfn main() -> Int:\n    let current = today_local()\n    if current.year > 1970:\n        print(\"ran\")\n    return 0\n";
 
 const COMMAND_SOURCE: &str = r#"import "std:process"
@@ -543,7 +546,7 @@ fn temp_is_a_private_folder_that_never_reaches_the_project() {
     let project = Project::new("temp-private", TEMP_SOURCE, "");
     let output = project
         .guion()
-        .env("TMPDIR", &base.0)
+        .env(TEMP_VARIABLE, &base.0)
         .args(["run", "main.gu"])
         .output()
         .unwrap();
@@ -569,7 +572,7 @@ fn temp_is_removed_after_a_failed_run_and_kept_on_request() {
     let project = Project::new("temp-failed", source, "");
     let output = project
         .guion()
-        .env("TMPDIR", &base.0)
+        .env(TEMP_VARIABLE, &base.0)
         .args(["run", "main.gu"])
         .output()
         .unwrap();
@@ -578,7 +581,7 @@ fn temp_is_removed_after_a_failed_run_and_kept_on_request() {
 
     let output = project
         .guion()
-        .env("TMPDIR", &base.0)
+        .env(TEMP_VARIABLE, &base.0)
         .args(["run", "--keep-temp", "main.gu"])
         .output()
         .unwrap();
@@ -650,7 +653,7 @@ fn guion_test_gives_each_test_its_own_temp_folder_and_never_asks() {
     );
     let output = project
         .guion()
-        .env("TMPDIR", &base.0)
+        .env(TEMP_VARIABLE, &base.0)
         .args(["test", "main.gu"])
         .output()
         .unwrap();

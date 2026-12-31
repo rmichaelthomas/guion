@@ -206,7 +206,7 @@ fn corpus() -> Vec<Case> {
                     if let Ok(text) = std::fs::read_to_string(&file) {
                         let relative = file.strip_prefix(&suite).unwrap();
                         cases.push(Case {
-                            name: format!("suite:{}", relative.display()),
+                            name: format!("suite:{}", relative.display()).replace('\\', "/"),
                             text,
                         });
                     }

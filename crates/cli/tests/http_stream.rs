@@ -106,6 +106,14 @@ fn read_head(stream: &mut impl Read) -> Option<String> {
     Some(String::from_utf8_lossy(&head).into_owned())
 }
 
+fn content_length(head: &str) -> u64 {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, length)| length.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// Hands each connection, with its number and the head of its request, to `answer` in a thread.
 fn serve(
     answer: impl Fn(usize, String, &mut TcpStream) + Send + Sync + 'static,
@@ -121,6 +129,12 @@ fn serve(
             std::thread::spawn(move || {
                 stream.set_nodelay(true).unwrap();
                 if let Some(head) = read_head(&mut stream) {
+                    // Closing a socket that still holds an unread request resets the connection,
+                    // and Windows then drops what the client has not read yet.
+                    let _ = std::io::copy(
+                        &mut (&mut stream).take(content_length(&head)),
+                        &mut std::io::sink(),
+                    );
                     answer(number, head, &mut stream);
                 }
             });

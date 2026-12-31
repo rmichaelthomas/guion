@@ -1,5 +1,6 @@
 //! The allocation limit holds for work on other threads and for decompression: the peak resident size of the
-//! process stays near the limit, measured with `/usr/bin/time` as `stdlib_compress.rs` does.
+//! process stays near the limit, measured with `/usr/bin/time` as `stdlib_compress.rs` does, and on Windows from
+//! the finished process.
 //!
 //! * `parallel_map` workers share the run's one allowance (each item is counted in order, as if run one after
 //!   the other); eight workers each holding 40 MB no longer reach 320 MB under a 100 MB limit.
@@ -37,6 +38,55 @@ fn run_measured_with(scratch: &Path, source: &str, limit: usize, files: &str) ->
         format!("[project]\nname = \"w\"\nversion = \"0.1.0\"\nentry = \"main.gu\"\n\n[capabilities]\nfiles = {files}\n\n[runtime]\nallocation_limit_bytes = {limit}\nmax_parallelism = 8\n"),
     )
     .unwrap();
+    run_and_peak(scratch)
+}
+
+#[cfg(windows)]
+fn run_and_peak(scratch: &Path) -> (String, u64) {
+    use std::os::windows::io::AsRawHandle;
+
+    /// `PROCESS_MEMORY_COUNTERS`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        others: [usize; 7],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32GetProcessMemoryInfo(
+            process: *mut std::ffi::c_void,
+            counters: *mut Counters,
+            size: u32,
+        ) -> i32;
+    }
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["run", "main.gu"])
+        .current_dir(scratch)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = String::new();
+    std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut output).unwrap();
+    child.wait().unwrap();
+    let mut counters = Counters {
+        size: std::mem::size_of::<Counters>() as u32,
+        ..Counters::default()
+    };
+    // SAFETY: the handle stays open while `child` lives, which a finished process's counters
+    // outlast, and `counters` is as large as `size` says.
+    let read = unsafe {
+        K32GetProcessMemoryInfo(child.as_raw_handle().cast(), &mut counters, counters.size)
+    };
+    assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
+    (output, counters.peak_working_set as u64)
+}
+
+#[cfg(not(windows))]
+fn run_and_peak(scratch: &Path) -> (String, u64) {
     let flag = if cfg!(target_os = "macos") {
         "-l"
     } else {
