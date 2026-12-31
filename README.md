@@ -112,7 +112,7 @@ sh install.sh                           # installs under ~/.local; pass a path t
 
 The Mac builds are signed with a Developer ID certificate and notarized by Apple, so macOS opens them without a warning. The first launch checks with Apple, so it needs an internet connection (a bare command-line binary cannot carry the notarization ticket with it).
 
-On Windows, unzip the archive and add its `bin` folder to your `PATH`. The Windows build is not signed, so Windows may warn the first time you run it. The Intel Mac and Windows builds were built and smoke-tested on GitHub's runners; the Windows build has not been through the full test suite.
+On Windows, unzip the archive and add its `bin` folder to your `PATH`. The Windows build is not signed, so Windows may warn the first time you run it. The Intel Mac and Windows builds were built and smoke-tested on GitHub's runners; the full test suite has run on Windows once, on 0.18.0, and found faults: see [known issue 72](docs/known-issues.md).
 
 ### Other systems
 

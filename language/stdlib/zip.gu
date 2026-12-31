@@ -34,7 +34,7 @@ import "std:fs"
 # and returns the number of entries extracted. It applies the rules of std:tar's tar_read: an
 # entry whose name is absolute, contains `..`, a backslash, a NUL or a drive colon is refused with
 # E_ZIP_PATH before anything is written, and so is a symbolic link whose target is absolute or
-# climbs with `..`; a link target that stays below the destination is created on Unix hosts. The
+# climbs with `..`; a link target that stays below the destination is created. The
 # archive path and `destination` are confined to the granted file roots, and the total bytes
 # extracted are capped by `[runtime] decompress_limit_bytes`. The entry count is capped by
 # `[runtime] max_collection_items`.
