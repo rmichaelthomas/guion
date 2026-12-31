@@ -1,0 +1,39 @@
+{
+ "task": "11-ledger-money",
+ "language": "guion",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:csv",
+  "std:decimal",
+  "std:text"
+ ],
+ "wall_seconds": 35.3,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "11-ledger-money-guion.agent.jsonl",
+ "turns": 12,
+ "tokens": {
+  "input": 20,
+  "output": 4771,
+  "cache_read": 189089,
+  "cache_creation": 27400
+ },
+ "cost_usd": 0.1762589,
+ "duration_ms": 34616,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 0,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:16:46: error[E_TYPE_INDEX]: indexing requires a List, Map, Text or Bytes",
+  "src/main.gu:16:46: error[E_TYPE_INDEX]: indexing requires a List, Map, Text or Bytes"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

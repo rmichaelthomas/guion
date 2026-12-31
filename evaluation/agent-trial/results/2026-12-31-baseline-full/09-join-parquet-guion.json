@@ -1,0 +1,39 @@
+{
+ "task": "09-join-parquet",
+ "language": "guion",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:csv",
+  "std:jsonl",
+  "std:parquet"
+ ],
+ "wall_seconds": 163.4,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "09-join-parquet-guion.agent.jsonl",
+ "turns": 15,
+ "tokens": {
+  "input": 22,
+  "output": 5443,
+  "cache_read": 327574,
+  "cache_creation": 39222
+ },
+ "cost_usd": 0.24411940000000001,
+ "duration_ms": 162845,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:64:52: error[E_TYPE_ARGUMENT]: argument to `json_int` expects Int, got Json",
+  "src/main.gu:75:142: error[E_NAME_UNKNOWN]: unknown function `text_to_bytes`"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

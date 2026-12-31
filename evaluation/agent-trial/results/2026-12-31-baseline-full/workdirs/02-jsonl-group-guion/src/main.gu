@@ -1,0 +1,82 @@
+import "std:json"
+import "std:fs"
+import "std:text"
+import "std:bytes"
+
+record Event:
+    user: Text
+    action: Text
+    ms: Int
+
+# None means the line is a bad line.
+fn parse_event(line: Text) -> Option[Event]:
+    match json_parse(line):
+        Ok(value):
+            match json_get_text_safe(value, "user"):
+                Ok(user):
+                    match json_get_text_safe(value, "action"):
+                        Ok(action):
+                            match json_get_int_safe(value, "ms"):
+                                Ok(ms):
+                                    return Some(Event(user, action, ms))
+                                Err(_):
+                                    return None
+                        Err(_):
+                            return None
+                Err(_):
+                    return None
+        Err(_):
+            return None
+
+# Empty, or only spaces. A trailing CR belongs to a CRLF line ending.
+fn is_blank(line: Text) -> Bool:
+    let rest = text_replace(line, " ", "")
+    return rest == "" or rest == "\r"
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        print("usage: PROGRAM events.jsonl")
+        return 2
+
+    var counts: Map[Text, Int] = {}
+    var totals: Map[Text, Int] = {}
+    var actions: Map[Text, Map[Text, Bool]] = {}
+    var bad = 0
+
+    match read_bytes(arguments[0]):
+        Ok(data):
+            # Split the bytes first so that invalid UTF-8 spoils only its own line.
+            for raw in bytes_split(data, bytes_from_text("\n")):
+                match text_from_bytes(raw):
+                    Some(line):
+                        if is_blank(line):
+                            continue
+                        match parse_event(line):
+                            Some(event):
+                                let user = event.user
+                                var count = 0
+                                var total = 0
+                                var seen: Map[Text, Bool] = {}
+                                if map_has(counts, user):
+                                    set count = unwrap(map_get(counts, user))
+                                    set total = unwrap(map_get(totals, user))
+                                    set seen = unwrap(map_get(actions, user))
+                                set counts = map_set(counts, user, count + 1)
+                                set totals = map_set(totals, user, total + event.ms)
+                                if not map_has(seen, event.action):
+                                    set actions = map_set(actions, user, map_set(seen, event.action, true))
+                            None:
+                                set bad = bad + 1
+                    None:
+                        set bad = bad + 1
+        Err(problem):
+            print("cannot read " + arguments[0] + ": " + file_error_code(problem))
+            return 1
+
+    # Map keys come out in ascending code point order.
+    for user in map_keys(counts):
+        let names = text_join(map_keys(unwrap(map_get(actions, user))), "|")
+        print(user + " events=" + to_text(unwrap(map_get(counts, user))) + " total_ms=" + to_text(unwrap(map_get(totals, user))) + " actions=" + names)
+    print("bad_lines=" + to_text(bad))
+    return 0

@@ -1,0 +1,13 @@
+[project]
+name = "event-summary"
+version = "0.1.0"
+entry = "src/main.gu"
+
+# The defaults (16 MiB files, 1 MB of output) are too small for large event logs.
+[runtime]
+allocation_limit_bytes = 2147483648
+output_limit_bytes = 268435456
+max_file_bytes = 268435456
+max_text_bytes = 268435456
+max_collection_items = 10000000
+max_integer_digits = 100000

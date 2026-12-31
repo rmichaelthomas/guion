@@ -1,0 +1,11 @@
+[project]
+name = "log-buckets"
+version = "0.1.0"
+entry = "src/main.gu"
+
+[runtime]
+max_file_bytes = 268435456
+max_text_bytes = 268435456
+max_collection_items = 10000000
+allocation_limit_bytes = 4294967296
+output_limit_bytes = 268435456

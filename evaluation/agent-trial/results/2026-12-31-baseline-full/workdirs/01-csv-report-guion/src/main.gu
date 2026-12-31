@@ -1,0 +1,67 @@
+import "std:csv"
+
+record Region:
+    name: Text
+    orders: Int
+    total: Int
+
+fn column(header: List[Text], name: Text) -> Int:
+    match list_index_of(header, name):
+        Some(i):
+            return i
+        None:
+            # A byte-order mark may precede the first header name.
+            return unwrap(list_index_of(header, "\u{feff}" + name))
+
+fn compare(a: Region, b: Region) -> Int:
+    if a.total > b.total:
+        return -1
+    if a.total < b.total:
+        return 1
+    if a.name < b.name:
+        return -1
+    if a.name > b.name:
+        return 1
+    return 0
+
+fn main() -> Int:
+    let reader = unwrap(csv_open(args()[0]))
+    let header = unwrap(unwrap(csv_next(reader))).fields
+    let region_at = column(header, "region")
+    let status_at = column(header, "status")
+    let quantity_at = column(header, "quantity")
+    let price_at = column(header, "unit_price_cents")
+    var counts: Map[Text, Int] = {}
+    var totals: Map[Text, Int] = {}
+    var reading = true
+    while reading:
+        match unwrap(csv_next(reader)):
+            Some(row):
+                let f = row.fields
+                # Skip blank lines.
+                if len(f) == 1 and f[0] == "":
+                    continue
+                if f[status_at] != "cancelled":
+                    let region = f[region_at]
+                    let amount = unwrap(text_parse_int(f[quantity_at])) * unwrap(text_parse_int(f[price_at]))
+                    var count = 0
+                    var total = 0
+                    if map_has(counts, region):
+                        set count = counts[region]
+                        set total = totals[region]
+                    set counts = map_set(counts, region, count + 1)
+                    set totals = map_set(totals, region, total + amount)
+            None:
+                set reading = false
+
+    var regions: List[Region] = []
+    for name in map_keys(counts):
+        set regions = list_push(regions, Region(name, counts[name], totals[name]))
+
+    var rows: List[List[Text]] = [["region", "orders", "total_cents"]]
+    for r in sort_by(regions, compare):
+        set rows = list_push(rows, [r.name, int_to_text(r.orders), int_to_text(r.total)])
+    for row in rows:
+        let line = unwrap(csv_encode([row]))
+        print(line)
+    return 0
