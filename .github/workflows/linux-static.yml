@@ -1,9 +1,11 @@
 name: Static Linux build
 
-# Builds the statically linked (musl) Linux binaries and the container image on request, and keeps
-# the binaries as workflow artifacts. It publishes nothing. Nothing starts it but a person.
+# Builds the statically linked (musl) Linux binaries, tries the x86_64 one in a container image and
+# keeps both as release archives in a workflow artifact. It publishes nothing itself. It is started
+# by hand, or by release-linux-preview.yml, which attaches the archives to its pre-release.
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,11 +45,8 @@ jobs:
 
       - name: Collect the archives
         run: |
-          mkdir dist
-          for arch in arm64 amd64; do
-            tar -czf "dist/guion-linux-musl-$arch.tar.gz" -C "distribution/linux-static/out/rootfs-$arch/usr/local" .
-          done
-          cd dist && sha256sum ./*.tar.gz > SHA256SUMS
+          python3 distribution/linux-static/archive.py pack distribution/linux-static/out dist
+          cat dist/*.sha256
 
       - name: Retain the archives
         uses: actions/upload-artifact@v7.0.2
