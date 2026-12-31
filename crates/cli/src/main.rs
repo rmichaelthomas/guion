@@ -4206,10 +4206,20 @@ fn record_comments(source: &str) -> BTreeMap<String, RecordComments> {
             continue;
         };
         let name = rest.split([':', '[']).next().unwrap_or_default().trim();
-        let mut found = RecordComments::default();
-        found.generic = rest
-            .find('[')
-            .map(|at| (line_brackets(&rest[at..]).1.trim().trim_end_matches(':').to_owned(), Vec::new()));
+        let generic = rest.find('[').map(|at| {
+            (
+                line_brackets(&rest[at..])
+                    .1
+                    .trim()
+                    .trim_end_matches(':')
+                    .to_owned(),
+                Vec::new(),
+            )
+        });
+        let mut found = RecordComments {
+            generic,
+            ..RecordComments::default()
+        };
         let start = lines[..index]
             .iter()
             .rposition(|above| !above.starts_with('#'))
@@ -4456,7 +4466,10 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
             record["summary"] = guion_json::json!(summary);
         }
         for field in record["fields"].as_array_mut().into_iter().flatten() {
-            if let Some(summary) = field["name"].as_str().and_then(|name| found.fields.get(name)) {
+            if let Some(summary) = field["name"]
+                .as_str()
+                .and_then(|name| found.fields.get(name))
+            {
                 field["summary"] = guion_json::json!(summary);
             }
         }
@@ -5974,7 +5987,9 @@ fn create_project(root: &Path) -> Result<String, String> {
     }
     write_new_file(
         &manifest,
-        &format!("[project]\nname = \"{project_name}\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n"),
+        &format!(
+            "[project]\nname = \"{project_name}\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n"
+        ),
     )
     .map_err(|e| format!("cannot write project manifest: {e}"))?;
     if in_place {

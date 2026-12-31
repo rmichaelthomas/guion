@@ -149,7 +149,10 @@ fn the_manifest_it_shows_is_one_a_project_can_have() {
 fn agents_are_sent_to_a_search_before_the_full_list() {
     for (name, text) in [
         ("core", CORE),
-        ("start-here", include_str!("../../../docs/agents/start-here.md")),
+        (
+            "start-here",
+            include_str!("../../../docs/agents/start-here.md"),
+        ),
         (
             "skill",
             include_str!("../../../distribution/agents/claude-skill/guion/SKILL.md"),

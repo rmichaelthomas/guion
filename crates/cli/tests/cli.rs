@@ -3093,12 +3093,22 @@ fn new_refuses_to_overwrite_an_existing_project() {
     fs::create_dir_all(&dir).unwrap();
     let original = dir.join("keep.txt");
     fs::write(&original, "preserve").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
-        .args(["new", dir.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert_eq!(fs::read_to_string(original).unwrap(), "preserve");
+    let new = || {
+        Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(["new", dir.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    // The folder has files, so the project is set up beside them.
+    assert!(new().status.success());
+    assert_eq!(fs::read_to_string(&original).unwrap(), "preserve");
+    // It is a project now, and what was written is not written again.
+    fs::write(dir.join("src/main.gu"), "# mine\n").unwrap();
+    assert!(!new().status.success());
+    assert_eq!(
+        fs::read_to_string(dir.join("src/main.gu")).unwrap(),
+        "# mine\n"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -4864,7 +4874,10 @@ fn doc_prints_what_the_source_says_about_a_record() {
     }
     // Comments above a field.
     let limits = said(&["DocumentLimits"]);
-    assert!(limits.contains(": All parts of a package decompressed."), "{limits}");
+    assert!(
+        limits.contains(": All parts of a package decompressed."),
+        "{limits}"
+    );
     // A generic record is listed, and a file's own heading is not a record's comment.
     assert!(said(&["std:process"]).contains("record Ready[T]("));
     assert!(said(&["Ready"]).contains("record Ready[T]("));
