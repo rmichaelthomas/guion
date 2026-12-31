@@ -667,6 +667,7 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 - `else if condition:` chains any number of times; the final `else:` is optional. Python's `elif` is `E_PYTHON_ELIF` and says to write `else if`.
 - `for i in range(end):`, `range(start, end)` and `range(start, end, step)` count `Int`s without building a list. The bounds are evaluated once, before the loop; `i` is immutable in the body; `step` is a non-zero integer written in the source (`2`, `-1`; anything else is `E_RANGE_STEP`); a negative step counts down; an empty range runs zero times; `break` and `continue` work as in any `for`. `range` anywhere but a `for` header is `E_RANGE_CONTEXT`; to get the numbers as a list use `list_range` or `list_range_step`.
 - `set x += e`, `-=`, `*=`, `/=`, `//=` and `%=` mean `set x = x + e` and so on, for locals and for fields (`set c.n += 1`); the two characters must touch.
+- A call that gives a `Result` can stand alone with `?`: `save(row)?` returns the `Err` from the function, or drops the `Ok` value and goes on. Any other expression as a statement is `E_STMT_EXPR`.
 - `f"text {expression} text"` builds text. A hole holds one expression with no string literal (`E_FSTRING_HOLE`), of any type `print` takes, and shows it as `print` does; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
 
 ## Collections

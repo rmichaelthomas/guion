@@ -2402,7 +2402,12 @@ impl Parser {
                 self.refuse_assignment_without_set()?;
                 let e = self.expr(0)?;
                 // A tuple, a slice and `in` are calls inside the compiler, not in the source.
-                let call = match &e {
+                // `f(x)?` is a call too: it keeps the failure and drops the value.
+                let called = match &e {
+                    Expr::Try(inner, _) => inner.as_ref(),
+                    other => other,
+                };
+                let call = match called {
                     Expr::Call(name, _, _, _) => !name.starts_with('%'),
                     Expr::GenericCall(..) => true,
                     _ => false,
