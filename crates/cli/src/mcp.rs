@@ -570,7 +570,12 @@ fn doc(wanted: Option<&str>) -> Output {
         Ok(lines) if !lines.is_empty() => Output::done(lines.join("\n")),
         Ok(_) => match module.is_none().then(|| builtin_line(symbol)).flatten() {
             Some(line) => Output::done(line),
-            None => Output::failed(format!("no function or record named `{symbol}` was found")),
+            None => match crate::built_in_type_doc(symbol) {
+                Some(text) => Output::done(text.to_owned()),
+                None => Output::failed(format!(
+                    "no function, record or enum named `{symbol}` was found; `guion doc --search {symbol}` looks for it in names and descriptions"
+                )),
+            },
         },
         Err(message) => Output::failed(message),
     }
@@ -588,7 +593,12 @@ fn symbol_lines(modules: &[String], symbol: &str) -> Result<Vec<String>, String>
             .map_err(|error| format!("cannot read std:{module}: {error}"))?;
         let declared = text
             .lines()
-            .any(|line| line.starts_with("pub ") && line.contains(symbol));
+            .any(|line| line.starts_with("pub ") && line.contains(symbol))
+            || crate::enum_declarations(&text).iter().any(|(_, variants)| {
+                variants
+                    .iter()
+                    .any(|variant| variant.split('(').next() == Some(symbol))
+            });
         if !declared
             && !crate::lsp::module_builtins(module)
                 .iter()
@@ -601,6 +611,17 @@ fn symbol_lines(modules: &[String], symbol: &str) -> Result<Vec<String>, String>
             if let Some(entries) = report[kind].as_array_mut() {
                 entries.retain(|entry| entry["name"] == symbol);
             }
+        }
+        // An enum answers to its own name and to the name of a variant.
+        if let Some(entries) = report["enums"].as_array_mut() {
+            entries.retain(|entry| {
+                entry["name"] == symbol
+                    || entry["variants"].as_array().is_some_and(|variants| {
+                        variants.iter().any(|variant| {
+                            variant.as_str().and_then(|text| text.split('(').next()) == Some(symbol)
+                        })
+                    })
+            });
         }
         let text = crate::std_report_text(&report);
         let summary = usize::from(report["summary"].is_string());
