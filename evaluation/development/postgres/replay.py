@@ -33,11 +33,19 @@ OWN_CODES = {
     "E_POSTGRES_CLOSED", "E_POSTGRES_PROTOCOL", "E_POSTGRES_LIMIT", "E_POSTGRES_STATE", "E_POSTGRES_SERVER",
     "E_POSTGRES_AUTH", "E_POSTGRES_TLS", "E_POSTGRES_ROLLED_BACK", "E_NET_IO",
 }
+LINGER = "hh" if sys.platform == "win32" else "ii"
 NAME = re.compile(rb"guion_[0-9a-f]{16}")
 
 
 class Wrong(Exception):
     pass
+
+
+def finish(conn):
+    """Says no more, and waits until the client has closed."""
+    conn.shutdown(socket.SHUT_WR)
+    while conn.recv(65536):
+        pass
 
 
 def read_exactly(conn, count):
@@ -59,10 +67,13 @@ def play(scenario, servers, mode="disable", password=""):
     def serve():
         for index, server in enumerate(servers):
             conn, _ = listener.accept()
+            # Thousands of talks follow each other. A reset once the client is done keeps no port waiting.
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(LINGER, 1, 0))
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             try:
                 server(conn)
-            except (ConnectionError, socket.timeout):
+            except OSError:
+                # Gone already, or (where bytes were changed) silent for too long.
                 pass
             except Wrong as wrong:
                 problems.append(f"{scenario} {index}: {wrong}")
@@ -109,6 +120,7 @@ def replayed(turns, pause=None, end=None, change=None):
                     answer[place - at] = value
             if end is not None and end < at + len(answer):
                 conn.sendall(answer[:end - at])
+                finish(conn)
                 return
             if pause is not None and at < pause < at + len(answer):
                 conn.sendall(answer[:pause - at])
@@ -117,6 +129,7 @@ def replayed(turns, pause=None, end=None, change=None):
             else:
                 conn.sendall(answer)
             at += len(answer)
+        # The client closes first, once it has said goodbye.
         conn.recv(1)
 
     return server
@@ -184,9 +197,7 @@ def says(first, then=None, tls=None):
         if then is not None:
             conn.recv(65536)
             conn.sendall(then)
-        conn.shutdown(socket.SHUT_WR)
-        while conn.recv(65536):
-            pass
+        finish(conn)
 
     return server
 
@@ -289,14 +300,13 @@ def scram(password="pencil", change=None, skip_proof=False):
         signature = hmac.digest(hashlib.sha256(client_key).digest(), signed, "sha256")
         if base64.b64decode(proof) != bytes(a ^ b for a, b in zip(client_key, signature)):
             conn.sendall(message(b"E", b"SFATAL\0C28P01\0Mwrong password\0\0"))
+            finish(conn)
             return
         proven = hmac.digest(hmac.digest(salted, b"Server Key", "sha256"), signed, "sha256")
         if not skip_proof:
             conn.sendall(message(b"R", struct.pack(">i", 12) + change("last", f"v={base64.b64encode(proven).decode()}").encode()))
         conn.sendall(WELCOME + SIGNED_IN)
-        conn.shutdown(socket.SHUT_WR)
-        while conn.recv(65536):
-            pass
+        finish(conn)
 
     return server
 

@@ -1,0 +1,68 @@
+: bytes=Bytes(0)
+ : bytes=Bytes(1)
+-: bytes=Bytes(1)
++: bytes=Bytes(1)
+NUL: bytes=Bytes(1)
+é: bytes=Bytes(2)
+0: int=0; float=0; decimal=Decimal(0, 0); bytes=Bytes(1); json=0
+-0: int=0; float=-0; decimal=Decimal(0, 0); bytes=Bytes(2); json=0
+t: bool=true; bytes=Bytes(1)
+1e400: decimal=Decimal(1, 400); bytes=Bytes(5); json=1e+400
+1e-400: float=0; decimal=Decimal(1, -400); bytes=Bytes(6); json=1e-400
+1e999999999: bytes=Bytes(11); json=1e+999999999
+-1e-999999999: float=-0; decimal=Decimal(0, 0); bytes=Bytes(13); json=-1e-999999999
+\: 
+\x: bytes=Bytes(0)
+\x0: 
+\xzz: 
+\777: 
+\-12: 
+\12: 
+0000-01-01: bytes=Bytes(10)
+2026-02-31: bytes=Bytes(10)
+2025-02-29: bytes=Bytes(10)
+10000-01-01: bytes=Bytes(11); date=Date(10000, 1, 1)
+294276-12-31: bytes=Bytes(12); date=Date(294276, 12, 31)
+2026-13-01: bytes=Bytes(10)
+2026-02-31 00:00:00: bytes=Bytes(19)
+0000-01-01 00:00:00+00: bytes=Bytes(22)
+0001-01-01 00:00:00+14: bytes=Bytes(22); instant=Instant(-62135647200000000)
+9999-12-31 23:59:59-14: bytes=Bytes(22); instant=Instant(253402351199000000)
+294276-12-31 23:59:59+00: bytes=Bytes(24); instant=Instant(9224318015999000000)
+2026-01-01 24:00:00: bytes=Bytes(19)
+2026-01-01 00:00:60+00: bytes=Bytes(22)
+2026-01-01 00:00:00.: bytes=Bytes(20)
+2026-01-01 00:00:00.1234567: bytes=Bytes(27)
+2026-01-01 00:00:00+: bytes=Bytes(20)
+2026-01-01 00:00:00+99999999999999999999: bytes=Bytes(40)
+2026-01-01 00:00:00+1:2:3:4: bytes=Bytes(27)
+7d444840-9dc0-11d1-b245-5ffdce74fad2: bytes=Bytes(36); uuid=7d444840-9dc0-11d1-b245-5ffdce74fad2
+[=: bytes=Bytes(2)
+[: bytes=Bytes(1)
+[]={}: bytes=Bytes(5)
+[é]={1}: bytes=Bytes(8)
+[1:1]=: bytes=Bytes(6)
+[1:1]={1}: bytes=Bytes(9); array=PostgresArray([1], [1], [Some(1)]); ints=[Some(1)]; blobs=[Some(Bytes(1))]
+[1:2][1:1]={1,2}: bytes=Bytes(16)
+{: bytes=Bytes(1)
+}: bytes=Bytes(1)
+{}: bytes=Bytes(2); json={}; array=PostgresArray([], [], []); ints=[]; instants=[]; blobs=[]
+{}{}: bytes=Bytes(4)
+{{}}: bytes=Bytes(4); array=PostgresArray([], [], []); ints=[]; instants=[]; blobs=[]
+{{},{}}: bytes=Bytes(7); array=PostgresArray([], [], []); ints=[]; instants=[]; blobs=[]
+{,}: bytes=Bytes(3)
+{1,}: bytes=Bytes(4)
+{1: bytes=Bytes(2)
+{": bytes=Bytes(2)
+{"\: 
+{"a"b}: bytes=Bytes(6)
+{1}{2}: bytes=Bytes(6)
+{{1},{2,3}}: bytes=Bytes(11)
+{1,{2}}: bytes=Bytes(7)
+{{1},2}: bytes=Bytes(7)
+{{{{{{{1}}}}}}}: bytes=Bytes(15)
+{NULL}: bytes=Bytes(6); array=PostgresArray([1], [1], [None]); ints=[None]; instants=[None]; blobs=[None]
+{é}: bytes=Bytes(4); array=PostgresArray([1], [1], [Some(é)]); blobs=[Some(Bytes(2))]
+{"\\x"}: bytes=Bytes(6); array=PostgresArray([1], [1], [Some(\x)]); blobs=[Some(Bytes(0))]
+{2026-02-31 00:00:00+00}: bytes=Bytes(24); array=PostgresArray([1], [1], [Some(2026-02-31 00:00:00+00)]); blobs=[Some(Bytes(22))]
+20000

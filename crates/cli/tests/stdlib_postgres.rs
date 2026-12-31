@@ -70,6 +70,15 @@ fn servers_answers_are_read_or_refused() {
     expect("transcripts.txt", &text(output).replace("\r\n", "\n"));
 }
 
+/// Every reader of a value, over texts no server should send.
+#[test]
+fn values_are_read_or_refused() {
+    let program = postgres_dir().join("values.gu");
+    let program = program.to_str().unwrap();
+    let output = guion(&["run", "--no-cache", program], &postgres_dir());
+    expect("values.txt", &text(output));
+}
+
 /// RFC 1321, appendix A.5, RFC 7914, section 11, and lengths around MD5's block.
 #[test]
 fn pbkdf2_and_md5_give_the_published_answers() {
