@@ -183,6 +183,42 @@ fn dropping_a_registry_rolls_back_open_transactions_and_reopens_durably() {
     let _ = fs::remove_file(path);
 }
 
+/// On a disk that is slow to confirm a commit, a writer that commits and begins again at once left
+/// the others waiting until their deadline. Here the slow commit is a sleep.
+#[test]
+fn a_writer_that_begins_again_at_once_does_not_starve_the_others() {
+    let path = seeded_database("fair-writers.sqlite");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut dbs =
+                    DatabaseRegistry::with_roots([std::env::temp_dir()], 1024 * 1024, 100, 1000);
+                let db = dbs.open(&path).unwrap();
+                for step in 0..40 {
+                    let tx = dbs.begin(db).unwrap();
+                    dbs.execute(
+                        tx,
+                        "INSERT INTO w (seq) VALUES (?)",
+                        &[SqlValue::Integer(step)],
+                    )
+                    .unwrap();
+                    std::thread::sleep(Duration::from_millis(20));
+                    dbs.commit(tx).unwrap();
+                }
+                dbs.close(db).unwrap();
+            });
+        }
+    });
+    let mut dbs = registry();
+    let db = dbs.open(&path).unwrap();
+    let tx = dbs.begin_read(db).unwrap();
+    let rows = dbs.query(tx, "SELECT count(*) FROM w", &[]).unwrap();
+    assert_eq!(rows[0].values, vec![SqlValue::Integer(163)]);
+    dbs.commit(tx).unwrap();
+    dbs.close(db).unwrap();
+    let _ = fs::remove_file(path);
+}
+
 #[test]
 fn concurrent_sqlite_writer_observes_a_finite_busy_deadline() {
     let path = temp_path("writer-lock.sqlite");

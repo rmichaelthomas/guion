@@ -80,6 +80,7 @@ mod process_ops;
 pub mod python_bridge;
 pub mod stdlib_data;
 pub mod stdlib_services;
+mod write_turns;
 use guion_vm_core::{
     entropy_error_value, file_error_result, http_error, runtime_service_resource,
     service_result_value,

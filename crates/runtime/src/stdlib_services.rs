@@ -1,4 +1,5 @@
 //! Native services backing Guion' durable-state and interoperability APIs.
+use crate::write_turns::WriteTurn;
 use std::{
     collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
@@ -74,6 +75,7 @@ impl TransactionHandle {
 #[derive(Debug)]
 struct DatabaseResource {
     connection: Connection,
+    path: PathBuf,
     active_transaction: Option<u64>,
 }
 
@@ -82,6 +84,8 @@ struct TransactionResource {
     database_id: u64,
     cancellation: std::sync::Arc<AtomicBool>,
     read_only: bool,
+    /// This writer's place at the head of the line of the process's writers to the database.
+    turn: Option<WriteTurn>,
 }
 
 /// Owns SQLite connections and transactions for one runtime instance.
@@ -152,6 +156,7 @@ impl DatabaseRegistry {
             id,
             DatabaseResource {
                 connection,
+                path,
                 active_transaction: None,
             },
         );
@@ -254,14 +259,24 @@ impl DatabaseRegistry {
                 ));
             }
         };
-        resource
-            .connection
-            .execute_batch(if read_only {
-                "BEGIN DEFERRED"
-            } else {
-                "BEGIN IMMEDIATE"
-            })
-            .map_err(|error| sqlite_error("E_SQLITE_BEGIN", error))?;
+        let connection = &resource.connection;
+        let mut turn = None;
+        let begun = if read_only {
+            connection.execute_batch("BEGIN DEFERRED")
+        } else {
+            let deadline = Instant::now() + self.busy_deadline;
+            turn = WriteTurn::wait(&resource.path, deadline);
+            // What is left of the deadline goes to writers of other processes. SQLite reports the
+            // lock itself when nothing is left.
+            connection
+                .busy_timeout(deadline.saturating_duration_since(Instant::now()))
+                .and_then(|()| {
+                    let begun = connection.execute_batch("BEGIN IMMEDIATE");
+                    connection.busy_timeout(self.busy_deadline)?;
+                    begun
+                })
+        };
+        begun.map_err(|error| sqlite_error("E_SQLITE_BEGIN", error))?;
         resource.active_transaction = Some(id);
         self.transactions.insert(
             id,
@@ -269,6 +284,7 @@ impl DatabaseRegistry {
                 database_id: database.id,
                 cancellation: Default::default(),
                 read_only,
+                turn,
             },
         );
         Ok(TransactionHandle {
@@ -321,6 +337,9 @@ impl DatabaseRegistry {
                 )
             });
         clear_progress_handler(&resource.connection);
+        if resource.connection.is_autocommit() {
+            self.end_turn(transaction);
+        }
         result
     }
 
@@ -420,6 +439,9 @@ impl DatabaseRegistry {
             Ok(output)
         })();
         clear_progress_handler(&resource.connection);
+        if resource.connection.is_autocommit() {
+            self.end_turn(transaction);
+        }
         result
     }
 
@@ -506,6 +528,9 @@ impl DatabaseRegistry {
             Ok(columns)
         })();
         clear_progress_handler(&resource.connection);
+        if resource.connection.is_autocommit() {
+            self.end_turn(transaction);
+        }
         result
     }
 
@@ -583,6 +608,14 @@ impl DatabaseRegistry {
             start = stop;
         }
         Ok(inserted)
+    }
+
+    /// After some errors (a full disk, for one) SQLite has rolled the transaction back by itself.
+    /// The program has still to call `rollback`, but other writers need not wait for that.
+    fn end_turn(&mut self, transaction: TransactionHandle) {
+        if let Some(resource) = self.transactions.get_mut(&transaction.id) {
+            resource.turn = None;
+        }
     }
 
     pub fn commit(&mut self, transaction: TransactionHandle) -> Result<(), ServiceError> {
