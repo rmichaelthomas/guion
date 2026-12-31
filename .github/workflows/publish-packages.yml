@@ -1,0 +1,218 @@
+name: Publish packages
+
+# Publishes an existing GitHub release as the `guion` package on PyPI, the `guion` packages on npm
+# and the ghcr.io/rmichaelthomas/guion container image. Everything is built from that release's
+# archives, so no compiler runs here. Only a person starts it.
+#
+# PyPI trusts this file by its name and takes no environment: renaming it, or giving the pypi job
+# an `environment:`, stops the publish. distribution/PUBLISHING.md has the one-time setup.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to publish, without the v (for example 0.18.0)
+        required: true
+        type: string
+      pypi:
+        description: Publish to PyPI
+        type: boolean
+        default: true
+      npm:
+        description: Publish to npm
+        type: boolean
+        default: true
+      image:
+        description: Push the container image
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-packages
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  pypi:
+    name: PyPI
+    if: inputs.pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download and verify the release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 0.18.0" >&2; exit 1; }
+          mkdir archives
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir archives \
+            --pattern 'guion-macos-*' --pattern 'guion-debian-*' --pattern 'guion-windows-*'
+          cd archives
+          sha256sum -c ./*.sha256
+          shopt -s nullglob
+          found=(guion-*.tar.gz guion-*.zip)
+          test "${#found[@]}" -eq 5 || { echo "expected 5 release archives, found ${#found[@]}" >&2; exit 1; }
+
+      - name: Build the wheels
+        run: |
+          python3 distribution/pip/build_wheels.py archives/guion-*.tar.gz archives/guion-*.zip --out wheels
+          ls wheels
+
+      - name: Check the version
+        run: |
+          for wheel in wheels/*.whl; do
+            case $(basename "$wheel") in
+              "guion-$VERSION-"*) ;;
+              *) echo "$wheel is not version $VERSION" >&2; exit 1 ;;
+            esac
+          done
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --no-index wheels/*manylinux*x86_64.whl
+          "$RUNNER_TEMP/venv/bin/guion" --version | tee version.txt
+          test "$(cut -d' ' -f1,2 version.txt)" = "guion $VERSION"
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: wheels
+          # A rerun after a partial upload adds what is missing.
+          skip-existing: true
+
+  npm:
+    name: npm
+    if: inputs.npm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check that npm can use trusted publishing
+        run: |
+          npm --version
+          node -e 'const [a, b, c] = require("child_process").execSync("npm --version").toString().trim().split(".").map(Number);
+                   process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' ||
+            { echo "npm 11.5.1 or later is needed" >&2; exit 1; }
+
+      - name: Download and verify the release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 0.18.0" >&2; exit 1; }
+          mkdir archives
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir archives \
+            --pattern 'guion-macos-*' --pattern 'guion-debian-*' --pattern 'guion-windows-*'
+          cd archives
+          sha256sum -c ./*.sha256
+          shopt -s nullglob
+          found=(guion-*.tar.gz guion-*.zip)
+          test "${#found[@]}" -eq 5 || { echo "expected 5 release archives, found ${#found[@]}" >&2; exit 1; }
+
+      - name: Build and pack
+        run: |
+          python3 distribution/npm/build_packages.py archives/guion-*.tar.gz archives/guion-*.zip --out packages
+          mkdir tarballs
+          for folder in packages/*; do
+            npm pack "./$folder" --pack-destination tarballs
+          done
+
+      - name: Check the version
+        run: |
+          for folder in packages/*; do
+            test "$(node -p "require('./$folder/package.json').version")" = "$VERSION"
+          done
+          mkdir "$RUNNER_TEMP/try"
+          cp "tarballs/guion-$VERSION.tgz" "tarballs/guion-linux-x64-$VERSION.tgz" "$RUNNER_TEMP/try/"
+          cd "$RUNNER_TEMP/try"
+          npm install --no-audit --no-fund "./guion-linux-x64-$VERSION.tgz" "./guion-$VERSION.tgz"
+          npx guion --version | tee version.txt
+          test "$(cut -d' ' -f1,2 version.txt)" = "guion $VERSION"
+
+      - name: Publish, platform packages first
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # With the NPM_TOKEN secret, publish with it; without, npm uses trusted publishing.
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc"
+            # npm reads the variable's value itself, so the token is not written to the file.
+            # shellcheck disable=SC2016
+            printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$NPM_CONFIG_USERCONFIG"
+          fi
+          for name in guion-darwin-arm64 guion-darwin-x64 guion-linux-arm64 guion-linux-x64 guion-win32-x64 guion; do
+            if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+              echo "$name@$VERSION is already published"
+              continue
+            fi
+            npm publish "./tarballs/$name-$VERSION.tgz" --provenance --access public
+          done
+
+  image:
+    name: Container image
+    if: inputs.image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/rmichaelthomas/guion
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The image holds the same bytes as the release's musl archives.
+      - name: Download and verify the static archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 0.18.0" >&2; exit 1; }
+          mkdir archives
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir archives --pattern 'guion-linux-musl-*' ||
+            { echo "release v$VERSION has no static (linux-musl) archives, so it has no image" >&2; exit 1; }
+          (cd archives && sha256sum -c ./*.sha256)
+          python3 distribution/linux-static/archive.py unpack archives distribution/linux-static/out "$VERSION"
+
+      - name: Build for this runner and check the version
+        run: |
+          docker buildx create --use
+          docker buildx build --platform linux/amd64 --load -t guion-check distribution/linux-static
+          docker run --rm guion-check --version | tee version.txt
+          test "$(cut -d' ' -f1,2 version.txt)" = "guion $VERSION"
+
+      - name: Push both architectures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tags=(-t "$IMAGE:$VERSION")
+          # `latest` moves only when this is the newest release.
+          if [ "$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)" = "v$VERSION" ]; then
+            tags+=(-t "$IMAGE:latest")
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 --push --provenance=false "${tags[@]}" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --label "org.opencontainers.image.description=The Guion programming language: compiler, runtime and tools" \
+            distribution/linux-static
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
