@@ -15,11 +15,12 @@ pub import "std:http_types"
 # (SHA-512 from FIPS 180-4, SHA3-512 from FIPS 202). Both are pure and need no grant.
 #
 # crypto_rsa_verify, crypto_ecdsa_p256_verify and crypto_x509_rsa_public_key check signatures
-# against public keys (artifact format 79); they are pure, need no grant, and never sign. A
+# against public keys (artifact format 79); they are pure and need no grant. Signing with a
+# private key is crypto_rsa_sign and crypto_ecdsa_p256_sign, described at the end of this file. A
 # malformed key, signature length, scheme or certificate is a typed StdError (E_CRYPTO_INPUT,
 # E_CRYPTO_SCHEME, E_X509); a well-formed signature that does not verify is Ok(false).
-# crypto_rsa_verify takes the big-endian modulus and exponent and a scheme, one of
-# "pkcs1v15-sha256", "pkcs1v15-sha512" or "pss-sha256". crypto_ecdsa_p256_verify takes a SEC1
+# crypto_rsa_verify takes the big-endian modulus and exponent and a scheme: "pkcs1v15-" or
+# "pss-" followed by "sha256", "sha384" or "sha512". crypto_ecdsa_p256_verify takes a SEC1
 # public key (65 bytes uncompressed) and the raw 64-byte r||s signature over SHA-256 of the
 # message, as JWS writes it. crypto_x509_rsa_public_key reads a DER certificate and gives
 # [modulus, exponent]. crypto_bls12381_verify_g1 (artifact format 80) checks a BLS12-381
