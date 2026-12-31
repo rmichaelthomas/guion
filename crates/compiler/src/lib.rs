@@ -11567,11 +11567,13 @@ fn compile_program_pass(
             local_groups: HashMap::new(),
         };
         compiler.check_defaults()?;
+        let discards = f.params.iter().filter(|(name, _, _)| name == "_").count();
         for (name, ty, span) in &f.params {
             let slot = compiler.next_local;
             compiler.next_local += 1;
-            // `_` takes an argument and binds nothing, so it may be written again.
-            if name == "_" {
+            // Several `_` parameters take their arguments and bind nothing. A single one is a
+            // name like any other, as it has always been.
+            if name == "_" && discards > 1 {
                 continue;
             }
             if compiler

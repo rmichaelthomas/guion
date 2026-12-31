@@ -620,3 +620,12 @@ fn the_formatter_keeps_the_unit_value_and_error_fields() {
     );
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn a_single_underscore_parameter_is_still_read() {
+    let (ok, out, err) = run(
+        "fn same(_: Int) -> Int:\n    return _\n\nfn main() -> Unit:\n    print(same(4))\n",
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "4\n");
+}
