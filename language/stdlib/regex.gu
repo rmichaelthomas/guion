@@ -118,8 +118,8 @@ pub record RegexMatch:
     text: Text
     start: Int
     end: Int
-    groups: List[Option[RegexGroup]]
-    named: Map[Text, RegexGroup]
+    groups: List[Option[RegexGroup]]    # Capture groups only: `groups[0]` is group 1; the whole match is `text`.
+    named: Map[Text, RegexGroup]        # The named groups that took part, by name.
 
 pub fn regex_compile(pattern: Text, flags: Int) -> Result[Regex, StdError]:
     match native_regex_compile(pattern, flags):

@@ -4829,3 +4829,45 @@ fn doc_lists_the_built_ins_a_module_is_imported_for() {
     assert!(doc("std:text").contains("built in: text_slice("));
     assert!(!doc("std:fs").contains("native"));
 }
+
+#[test]
+fn doc_prints_what_the_source_says_about_a_record() {
+    let said = |args: &[&str]| {
+        let output = guion_doc(args);
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for text in [said(&["RegexMatch"]), said(&["std:regex"])] {
+        // The comment above the record, and the one beside a field.
+        assert!(
+            text.contains("\n    A match: the whole matched text"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n    groups: Capture groups only: `groups[0]` is group 1"),
+            "{text}"
+        );
+    }
+    // Comments above a field.
+    let limits = said(&["DocumentLimits"]);
+    assert!(limits.contains(": All parts of a package decompressed."), "{limits}");
+    // A generic record is listed, and a file's own heading is not a record's comment.
+    assert!(said(&["std:process"]).contains("record Ready[T]("));
+    assert!(said(&["Ready"]).contains("record Ready[T]("));
+    let error = said(&["std:http_types"]);
+    assert!(!error.contains("\n    std:http_types:"), "{error}");
+    let report: guion_json::Value =
+        guion_json::from_slice(&guion_doc(&["std:regex", "--json"]).stdout).unwrap();
+    let found = report["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["name"] == "RegexMatch")
+        .unwrap();
+    assert!(found["summary"].as_str().unwrap().contains("group 1 first"));
+    assert!(found["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field["name"] == "groups" && field["summary"].is_string()));
+}

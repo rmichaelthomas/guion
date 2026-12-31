@@ -4180,6 +4180,78 @@ fn function_summaries(source: &str) -> BTreeMap<String, String> {
     summaries
 }
 
+/// What the source says about a public record and about its fields.
+#[derive(Default)]
+struct RecordComments {
+    summary: Option<String>,
+    fields: BTreeMap<String, String>,
+    /// `[T]` for a generic record, and its fields as written: a program that only imports the
+    /// module has no type for it to be compiled with.
+    generic: Option<(String, Vec<(String, String)>)>,
+}
+
+/// The comments of each `pub record`: the block of `#` lines directly above it (the block at the
+/// top of a file is the file's own), and for a field the `#` lines directly above it and the
+/// comment on its line.
+fn record_comments(source: &str) -> BTreeMap<String, RecordComments> {
+    fn text(comment: &str) -> &str {
+        comment.trim().trim_start_matches('#').trim()
+    }
+    let lines = source.lines().collect::<Vec<_>>();
+    let mut records = BTreeMap::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("pub record ") else {
+            continue;
+        };
+        let name = rest.split([':', '[']).next().unwrap_or_default().trim();
+        let mut found = RecordComments::default();
+        found.generic = rest
+            .find('[')
+            .map(|at| (line_brackets(&rest[at..]).1.trim().trim_end_matches(':').to_owned(), Vec::new()));
+        let start = lines[..index]
+            .iter()
+            .rposition(|above| !above.starts_with('#'))
+            .map_or(0, |at| at + 1);
+        if start > 0 {
+            let block = lines[start..index]
+                .iter()
+                .map(|above| text(above))
+                .filter(|above| !above.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            found.summary = (!block.is_empty()).then_some(block);
+        }
+        let mut above: Vec<&str> = Vec::new();
+        for line in &lines[index + 1..] {
+            if line.trim().is_empty() {
+                above.clear();
+                continue;
+            }
+            if !line.starts_with([' ', '\t']) {
+                break;
+            }
+            let code = line_brackets(line).1;
+            let comment = text(&line[code.len()..]);
+            if !comment.is_empty() {
+                above.push(comment);
+            }
+            if let Some((field, ty)) = code.split_once(':') {
+                if let Some((_, declared)) = &mut found.generic {
+                    declared.push((field.trim().to_owned(), ty.trim().to_owned()));
+                }
+                if !above.is_empty() {
+                    found
+                        .fields
+                        .insert(field.trim().to_owned(), above.join(" "));
+                }
+                above.clear();
+            }
+        }
+        records.insert(name.to_owned(), found);
+    }
+    records
+}
+
 /// The deprecation markers of a module's public functions: name to (since, replacement). The
 /// marker is a comment line in the block of `#` lines directly above `pub fn`.
 fn function_deprecations(source: &str) -> BTreeMap<String, (String, String)> {
@@ -4317,7 +4389,9 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         .lines()
         .filter_map(|line| {
             let rest = line.strip_prefix("pub record ")?;
-            Some(rest.trim().trim_end_matches(':').trim().to_owned())
+            // `pub record Ready[T]:` declares `Ready`.
+            let name = rest.split([':', '[']).next().unwrap_or_default();
+            Some(name.trim().to_owned())
         })
         .collect::<BTreeSet<_>>();
     let scratch = env::temp_dir().join(format!(
@@ -4355,6 +4429,35 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
                 .as_str()
                 .is_some_and(|record| record_names.contains(record))
         });
+    }
+    let comments = record_comments(&module_text);
+    if let Some(records) = report["records"].as_array_mut() {
+        for (name, found) in &comments {
+            let Some((generics, fields)) = &found.generic else {
+                continue;
+            };
+            records.push(guion_json::json!({
+                "name": name,
+                "type_parameters": generics,
+                "fields": fields
+                    .iter()
+                    .map(|(name, ty)| guion_json::json!({ "name": name, "type": ty }))
+                    .collect::<Vec<_>>(),
+            }));
+        }
+    }
+    for record in report["records"].as_array_mut().into_iter().flatten() {
+        let Some(found) = record["name"].as_str().and_then(|name| comments.get(name)) else {
+            continue;
+        };
+        if let Some(summary) = &found.summary {
+            record["summary"] = guion_json::json!(summary);
+        }
+        for field in record["fields"].as_array_mut().into_iter().flatten() {
+            if let Some(summary) = field["name"].as_str().and_then(|name| found.fields.get(name)) {
+                field["summary"] = guion_json::json!(summary);
+            }
+        }
     }
     let deprecations = function_deprecations(&module_text);
     let summaries = function_summaries(&module_text);
@@ -4662,9 +4765,21 @@ fn std_report_text(report: &guion_json::Value) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "record {}({fields})",
-            record["name"].as_str().unwrap_or("?")
+            "record {}{}({fields})",
+            record["name"].as_str().unwrap_or("?"),
+            record["type_parameters"].as_str().unwrap_or_default()
         ));
+        if let Some(summary) = record["summary"].as_str() {
+            lines.push(format!("    {summary}"));
+        }
+        for field in record["fields"].as_array().into_iter().flatten() {
+            if let Some(summary) = field["summary"].as_str() {
+                lines.push(format!(
+                    "    {}: {summary}",
+                    field["name"].as_str().unwrap_or("?")
+                ));
+            }
+        }
     }
     lines.join("\n")
 }
