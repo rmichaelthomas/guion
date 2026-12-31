@@ -412,7 +412,19 @@ impl NativeBackend {
                 }
             }
         }
-        let mut builder = JITBuilder::new(default_libcall_names()).ok()?;
+        // Windows commits a thread's stack one guard page at a time, so a frame larger than a page
+        // must touch each page in order: without probes a large function's first store lands past
+        // the guard page and the process ends with an access violation. (Unix grows or maps the
+        // whole stack, and `machine_stack` commits its own in full.)
+        let flags: &[(&str, &str)] = if cfg!(windows) {
+            &[
+                ("enable_probestack", "true"),
+                ("probestack_strategy", "inline"),
+            ]
+        } else {
+            &[]
+        };
+        let mut builder = JITBuilder::with_flags(flags, default_libcall_names()).ok()?;
         // Set when the memory for machine code is full.
         let ran_out = Arc::new(AtomicBool::new(false));
         #[cfg(all(target_arch = "x86_64", any(unix, windows)))]

@@ -3,6 +3,7 @@
 use super::{host_file_path, HostPolicy, RuntimeError, Span, Value};
 use crate::compress::{join_destination, safe_link_target, safe_relative};
 use crate::fs_ops::{self, file_error};
+use crate::platform;
 use crate::zip::{self, Kind, ZipError};
 use guion_model::{BigInt, FsFunction, Shared};
 use guion_vm_core::compress::{effective_limit, failure, limit_failure, CompressFailure, CHUNK};
@@ -146,6 +147,12 @@ fn extract(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Value
                 span,
             ));
         }
+        if let Some(problem) = platform::unusable_entry_name(&parts) {
+            return Err(failure_error(
+                failure("E_ZIP_PATH", format!("entry `{}` {problem}", entry.name)),
+                span,
+            ));
+        }
         if entry.kind == Kind::Symlink {
             let target = read_into_vec(&mut reader, entry, password, 4096)
                 .map_err(|error| zip_error(error, archive, span))?;
@@ -171,6 +178,7 @@ fn extract(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Value
     }
     fs_ops::make_dir_all(policy, destination.trim_end_matches('/'), span)?;
     let mut written_total = 0u64;
+    let mut made_links = Vec::new();
     let mut count = 0usize;
     for (entry, parts) in entries.iter().zip(planned) {
         if parts.is_empty() {
@@ -236,23 +244,17 @@ fn extract(policy: &HostPolicy, operands: &[String], span: Span) -> Result<Value
                             span,
                         ));
                     }
-                    let _ = fs::remove_file(&resolved);
+                    let _ = platform::remove_file_or_link(&resolved);
                 }
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&target, &resolved).map_err(|error| {
+                platform::create_symlink(&target, &resolved).map_err(|error| {
                     file_error(&error, "R_FILE_WRITE", "link", &target_string, span)
                 })?;
-                #[cfg(not(unix))]
-                return Err(failure_error(
-                    failure(
-                        "E_ZIP_UNSUPPORTED",
-                        "symbolic links in archives are only extracted on Unix hosts",
-                    ),
-                    span,
-                ));
+                made_links.push((resolved, target));
             }
         }
     }
+    platform::settle_links(&made_links)
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "link in", destination, span))?;
     Ok(ok(int(count as u64)))
 }
 
@@ -281,7 +283,7 @@ fn add_tree<W: Write + Seek>(
         let child = relative.join(&name);
         let full = root.join(&child);
         let shown = child.to_string_lossy().into_owned();
-        let Some(entry_name) = child.to_str() else {
+        let Some(entry_name) = platform::archive_name(&child) else {
             return Err(failure(
                 "E_ZIP_PATH",
                 format!("`{shown}` is not a valid UTF-8 name and cannot be archived"),
@@ -339,7 +341,7 @@ fn add_tree<W: Write + Seek>(
             })?;
             writer
                 .add(
-                    entry_name,
+                    &entry_name,
                     Kind::File,
                     mode,
                     epoch,
