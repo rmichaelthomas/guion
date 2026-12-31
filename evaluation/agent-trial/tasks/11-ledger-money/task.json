@@ -1,0 +1,14 @@
+{
+ "id": "11-ledger-money",
+ "title": "Exact money totals from a ledger",
+ "max_turns": 30,
+ "tags": [
+  "money",
+  "csv"
+ ],
+ "needs": [
+  "std:csv",
+  "std:decimal",
+  "std:text"
+ ]
+}

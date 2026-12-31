@@ -1,0 +1,13 @@
+{
+ "id": "08-log-buckets",
+ "title": "Parse a log into time buckets",
+ "max_turns": 30,
+ "tags": [
+  "files",
+  "regex"
+ ],
+ "needs": [
+  "std:fs",
+  "std:regex"
+ ]
+}

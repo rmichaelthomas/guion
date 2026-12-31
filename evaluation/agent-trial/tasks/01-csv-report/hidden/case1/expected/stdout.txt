@@ -1,0 +1,5 @@
+region,orders,total_cents
+West,6,1819080
+South,6,1100844
+East,7,633423
+North,11,323475

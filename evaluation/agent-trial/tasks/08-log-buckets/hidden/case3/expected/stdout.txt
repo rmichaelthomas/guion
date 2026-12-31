@@ -1,0 +1,5 @@
+2026-03-05T10:00Z info=1 warn=1 error=0 max_ms=1000
+2026-03-05T10:15Z info=0 warn=0 error=1 max_ms=2
+2026-03-05T10:30Z info=0 warn=0 error=1 max_ms=9
+2026-03-05T10:45Z info=1 warn=0 error=0 max_ms=10
+skipped=0

@@ -1,0 +1,12 @@
+{
+ "id": "01-csv-report",
+ "title": "Sales report from a CSV file",
+ "max_turns": 30,
+ "tags": [
+  "files",
+  "csv"
+ ],
+ "needs": [
+  "std:csv"
+ ]
+}

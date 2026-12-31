@@ -1,0 +1,20 @@
+{
+ "id": "04-api-sqlite",
+ "title": "Fetch a paged API into SQLite and query it",
+ "max_turns": 40,
+ "tags": [
+  "http",
+  "sqlite",
+  "json"
+ ],
+ "needs": [
+  "std:http",
+  "std:sqlite",
+  "std:types"
+ ],
+ "grants": {
+  "http_hosts": [
+   "127.0.0.1"
+  ]
+ }
+}

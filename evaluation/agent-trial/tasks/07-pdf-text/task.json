@@ -1,0 +1,13 @@
+{
+ "id": "07-pdf-text",
+ "title": "Text and page count of a PDF",
+ "max_turns": 30,
+ "tags": [
+  "files",
+  "pdf"
+ ],
+ "needs": [
+  "std:pdf",
+  "std:text"
+ ]
+}

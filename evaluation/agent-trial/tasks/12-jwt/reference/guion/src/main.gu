@@ -1,0 +1,75 @@
+import "std:crypto"
+import "std:encoding"
+import "std:json"
+import "std:text"
+
+# std:encoding's base64url is padded and JWT's is not.
+fn encode(data: Bytes) -> Text:
+    return text_replace(base64url_encode(data), "=", "")
+
+fn decode(text: Text) -> Option[Bytes]:
+    if "=" in text:
+        return None
+    let padded = text + text_repeat("=", (4 - len(text) % 4) % 4)
+    match base64url_decode(padded):
+        Ok(data):
+            return Some(data)
+        Err(_problem):
+            return None
+
+fn object(data: Bytes) -> Option[Json]:
+    match text_from_bytes(data):
+        None:
+            return None
+        Some(source):
+            match json_parse(source):
+                Err(_problem):
+                    return None
+                Ok(value):
+                    if is_ok(json_keys(value)):
+                        return Some(value)
+                    return None
+
+fn sign_input(input: Text, secret: Bytes) -> Bytes:
+    return crypto_hmac_sha256(secret, bytes_from_text(input))
+
+fn verify(token: Text, secret: Bytes, now: Int) -> Text:
+    let parts = text_split(token, ".")
+    if len(parts) != 3:
+        return "invalid: format"
+    let head = decode(parts[0])
+    let body = decode(parts[1])
+    let signature = decode(parts[2])
+    if not is_some(head) or not is_some(body) or not is_some(signature):
+        return "invalid: format"
+    let header = object(unwrap(head))
+    let claims = object(unwrap(body))
+    if not is_some(header) or not is_some(claims):
+        return "invalid: format"
+    let algorithm = json_try_get_text(unwrap(header), "alg")
+    if not is_ok(algorithm) or unwrap(algorithm) != "HS256":
+        return "invalid: format"
+    let input = bytes_from_text(parts[0] + "." + parts[1])
+    if not crypto_verify_hmac_sha256(secret, input, unwrap(signature)):
+        return "invalid: signature"
+    let expiry = json_try_get_int(unwrap(claims), "exp")
+    if is_ok(expiry) and unwrap(expiry) <= now:
+        return "invalid: expired"
+    return "valid " + json_stringify(unwrap(claims))
+
+fn main() -> Int:
+    let command = args()[0]
+    let content = unwrap(read_text(args()[1]))
+    var secret_text = unwrap(read_text(args()[2]))
+    while text_ends_with(secret_text, "\n"):
+        set secret_text = secret_text[0:len(secret_text) - 1]
+    let secret = bytes_from_text(secret_text)
+    if command == "sign":
+        let head = encode(bytes_from_text("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"))
+        let claims = unwrap(json_parse(content))
+        let body = encode(bytes_from_text(json_stringify(claims)))
+        let input = head + "." + body
+        print(input + "." + encode(sign_input(input, secret)))
+    else:
+        print(verify(text_trim(content), secret, unwrap(text_parse_int(args()[3]))))
+    return 0

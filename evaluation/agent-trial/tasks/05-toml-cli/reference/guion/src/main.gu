@@ -1,0 +1,73 @@
+import "std:text"
+import "std:toml"
+
+record Service:
+    name: Text
+    port: Int
+    enabled: Bool
+    tags: List[Text]
+    cost: Int
+
+# The typed getters do not take an array position, so the services are read as JSON.
+fn services_of(document: TomlDocument) -> List[Service]:
+    var services: List[Service] = []
+    if not toml_has(document, ["service"]):
+        return services
+    let entries = unwrap(toml_get_json(document, ["service"]))
+    var index = 0
+    while index < json_len(entries):
+        let entry = json_index(entries, index)
+        let name = json_as_text(json_get(entry, "name"))
+        let port = json_as_int(json_get(entry, "port"))
+        let enabled = json_as_bool(json_get(entry, "enabled"))
+        var tags: List[Text] = []
+        let listed = json_get(entry, "tags")
+        var at = 0
+        while at < json_len(listed):
+            set tags = list_push(tags, json_as_text(json_index(listed, at)))
+            set at = at + 1
+        let cost = json_as_int(json_get(entry, "cost_cents"))
+        set services = list_push(services, Service(name, port, enabled, tags, cost))
+        set index = index + 1
+    return services
+
+fn run(arguments: List[Text]) -> Int:
+    if len(arguments) < 3 or arguments[0] != "--config":
+        print("usage: --config FILE COMMAND")
+        return 2
+    let document = unwrap(toml_parse(unwrap(read_text(arguments[1]))))
+    let services = services_of(document)
+    let command = arguments[2]
+    let rest = args_from(3)
+    if command == "list":
+        for service in services:
+            if len(rest) == 2 and rest[0] == "--tag" and rest[1] not in service.tags:
+                continue
+            var state = "off"
+            if service.enabled:
+                set state = "on"
+            print(f"{service.name} {service.port} {state}")
+        return 0
+    if command == "show":
+        for service in services:
+            if service.name == rest[0]:
+                print(f"name={service.name}")
+                print(f"port={service.port}")
+                print(f"enabled={service.enabled}")
+                print("tags=" + text_join(service.tags, ","))
+                print(f"cost_cents={service.cost}")
+                return 0
+        print("unknown service: " + rest[0])
+        return 2
+    if command == "total":
+        var total = 0
+        for service in services:
+            if service.enabled or "--enabled-only" not in rest:
+                set total = total + service.cost
+        print(total)
+        return 0
+    print("unknown command: " + command)
+    return 2
+
+fn main() -> Int:
+    return run(args())

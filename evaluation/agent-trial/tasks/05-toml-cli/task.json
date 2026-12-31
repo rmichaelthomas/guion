@@ -1,0 +1,13 @@
+{
+ "id": "05-toml-cli",
+ "title": "Command-line tool over a TOML file",
+ "max_turns": 35,
+ "tags": [
+  "cli",
+  "toml"
+ ],
+ "needs": [
+  "std:toml",
+  "std:text"
+ ]
+}

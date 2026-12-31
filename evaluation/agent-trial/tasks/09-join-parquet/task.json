@@ -1,0 +1,14 @@
+{
+ "id": "09-join-parquet",
+ "title": "Join two files and write Parquet",
+ "max_turns": 40,
+ "tags": [
+  "data",
+  "parquet"
+ ],
+ "needs": [
+  "std:csv",
+  "std:jsonl",
+  "std:parquet"
+ ]
+}

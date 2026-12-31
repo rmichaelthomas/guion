@@ -1,0 +1,51 @@
+import "std:workbook"
+
+fn amount(value: CellValue) -> Int:
+    match value:
+        NumberCell(number):
+            return float_to_int(number)
+        EmptyCell:
+            return 0
+        TextCell(_text):
+            return 0
+        BoolCell(_flag):
+            return 0
+        DateCell(_date):
+            return 0
+        ErrorCell(_error):
+            return 0
+
+fn amount_column(header: List[CellValue]) -> Int:
+    for index, cell in enumerate(header):
+        if cell_value_text(cell) == "Amount":
+            return index
+    assert(false, "no Amount column")
+    return 0
+
+fn has_value(row: List[CellValue]) -> Bool:
+    for cell in row:
+        if not cell_is_empty(cell):
+            return true
+    return false
+
+fn main() -> Int:
+    let data = unwrap(read_bytes(args()[0]))
+    let book = unwrap(workbook_read(data))
+    var out = "| sheet | rows | total |\n|---|---:|---:|\n"
+    var all_rows = 0
+    var all_total = 0
+    for sheet in book.sheets:
+        let rows = unwrap(sheet_to_rows(sheet))
+        let column = amount_column(rows[0])
+        var count = 0
+        var total = 0
+        for row in rows[1:len(rows)]:
+            if has_value(row):
+                set count = count + 1
+                set total = total + amount(row[column])
+        set out = out + f"| {sheet.name} | {count} | {total} |\n"
+        set all_rows = all_rows + count
+        set all_total = all_total + total
+    set out = out + f"| **all** | {all_rows} | {all_total} |\n"
+    unwrap(write_text(args()[1], out))
+    return 0

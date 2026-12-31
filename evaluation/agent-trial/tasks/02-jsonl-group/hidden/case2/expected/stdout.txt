@@ -1,0 +1,4 @@
+adam events=14 total_ms=67386 actions=close|open|save|share
+zoë events=9 total_ms=30910 actions=open|save|share
+émile events=7 total_ms=41197 actions=close|open|save|share
+bad_lines=4

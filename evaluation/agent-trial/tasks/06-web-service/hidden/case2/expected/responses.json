@@ -1,0 +1,38 @@
+[
+ {
+  "status": 200,
+  "body": {
+   "sum": 0
+  }
+ },
+ {
+  "status": 200,
+  "body": {
+   "sum": 1000000000005
+  }
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": "bad request"
+  }
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": "bad request"
+  }
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": "bad request"
+  }
+ },
+ {
+  "status": 200,
+  "body": {
+   "status": "ok"
+  }
+ }
+]

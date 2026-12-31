@@ -1,0 +1,41 @@
+import "std:csv"
+import "std:decimal"
+import "std:text"
+
+# std:decimal writes the shortest form, so two places are padded here.
+fn money(value: Decimal) -> Text:
+    let text = decimal_to_text(value)
+    match text_index_of(text, "."):
+        None:
+            return text + ".00"
+        Some(point):
+            if len(text) - point == 2:
+                return text + "0"
+            return text
+
+fn main() -> Int:
+    let reader = unwrap(csv_open_reader(args()[0]))
+    let header = unwrap(unwrap(csv_next_row(reader))).fields
+    let account = unwrap(list_index_of(header, "account"))
+    let amount = unwrap(list_index_of(header, "amount"))
+    let rate = unwrap(list_index_of(header, "rate"))
+    var totals: Map[Text, Decimal] = {}
+    var more = true
+    while more:
+        match unwrap(csv_next_row(reader)):
+            Some(row):
+                let product = unwrap(decimal_mul(unwrap(decimal_parse(row.fields[amount])), unwrap(decimal_parse(row.fields[rate]))))
+                let value = unwrap(decimal_round(product, 2, "half_even"))
+                let name = row.fields[account]
+                var total = decimal_zero()
+                if name in totals:
+                    set total = totals[name]
+                set totals[name] = unwrap(decimal_add(total, value))
+            None:
+                set more = false
+    var grand = decimal_zero()
+    for name, total in totals:
+        print(f"{name} {money(total)}")
+        set grand = unwrap(decimal_add(grand, total))
+    print("TOTAL " + money(grand))
+    return 0

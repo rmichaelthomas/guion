@@ -1,0 +1,51 @@
+import "std:jsonl"
+import "std:text"
+
+record User:
+    events: Int
+    total: Int
+    actions: Set[Text]
+
+record Event:
+    user: Text
+    action: Text
+    ms: Int
+
+fn event_of(value: Json) -> Result[Event, JsonError]:
+    let user = json_try_get_text(value, "user")?
+    let action = json_try_get_text(value, "action")?
+    let ms = json_try_get_int(value, "ms")?
+    return Ok(Event(user, action, ms))
+
+fn main() -> Int:
+    let reader = unwrap(jsonl_open(args()[0]))
+    var users: Map[Text, User] = {}
+    var bad = 0
+    var more = true
+    while more:
+        match unwrap(jsonl_next(reader)):
+            Some(line):
+                if text_trim(line.raw) == "":
+                    continue
+                match line.value:
+                    Some(value):
+                        match event_of(value):
+                            Ok(event):
+                                let empty: Set[Text] = set_new()
+                                var user = User(0, 0, empty)
+                                if event.user in users:
+                                    set user = users[event.user]
+                                let actions = set_add(user.actions, event.action)
+                                set users[event.user] = User(user.events + 1, user.total + event.ms, actions)
+                            Err(_problem):
+                                set bad = bad + 1
+                    None:
+                        set bad = bad + 1
+            None:
+                set more = false
+
+    for name, user in users:
+        let actions = text_join(set_to_list(user.actions), "|")
+        print(f"{name} events={user.events} total_ms={user.total} actions={actions}")
+    print(f"bad_lines={bad}")
+    return 0

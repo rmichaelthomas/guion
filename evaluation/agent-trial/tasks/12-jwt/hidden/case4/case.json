@@ -1,0 +1,8 @@
+{
+ "args": [
+  "verify",
+  "token.txt",
+  "secret.txt",
+  "999999"
+ ]
+}

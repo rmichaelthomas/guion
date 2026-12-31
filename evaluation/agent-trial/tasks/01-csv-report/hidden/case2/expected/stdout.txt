@@ -1,0 +1,4 @@
+region,orders,total_cents
+Europe,7,1648326
+Americas,7,121127
+"Asia, Pacific",5,5238

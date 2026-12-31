@@ -1,0 +1,14 @@
+{
+ "id": "02-jsonl-group",
+ "title": "Summarise JSON Lines by user",
+ "max_turns": 30,
+ "tags": [
+  "files",
+  "json"
+ ],
+ "needs": [
+  "std:jsonl",
+  "std:json",
+  "std:text"
+ ]
+}

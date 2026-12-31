@@ -1,0 +1,5 @@
+Zed events=12 total_ms=71478 actions=close|open|save|share
+ana events=18 total_ms=50609 actions=close|open|save|share
+bo events=13 total_ms=55705 actions=close|open|save|share
+cy events=17 total_ms=76122 actions=close|open|save|share
+bad_lines=0
