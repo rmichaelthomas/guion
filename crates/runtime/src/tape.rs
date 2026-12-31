@@ -6,6 +6,7 @@
 //! file system, network, clock, environment or anything else, and stops at the first
 //! operation that does not match what was recorded.
 
+use guion_http::secrets;
 use guion_json::{json, Value as Json};
 use guion_model::{
     BigInt, FileErrorValue, Float64, HttpErrorValue, JsonErrorValue, NativeResourceValue,
@@ -13,6 +14,7 @@ use guion_model::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Mutex,
@@ -238,57 +240,165 @@ pub(crate) fn decode_value(value: &Json) -> Result<Value, String> {
     })
 }
 
-/// Request headers that carry credentials. They are never written to a tape and never compared
-/// on replay, so a rotated token does not make a replay diverge.
-fn is_credential_header(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "authorization" | "cookie" | "proxy-authorization"
-    )
-}
-
-fn scrub_credentials(value: &Value) -> Value {
+/// `value` without its secrets, as it is compared on replay and shown in a tape: headers and other
+/// map entries with a secret name are left out (`guion_url::secrets` holds the rule), and so are
+/// the user information and secret query parameters of URLs. A rotated key therefore does not make
+/// a replay diverge. `leaf` treats each text.
+fn without_secrets(value: &Value, leaf: fn(&str) -> Cow<'_, str>) -> Value {
+    let inner = |value: &Value| without_secrets(value, leaf);
     match value {
+        Value::Text(text) => match leaf(text.as_ref()) {
+            Cow::Borrowed(_) => value.clone(),
+            Cow::Owned(clean) => Value::Text(clean.as_str().into()),
+        },
         Value::Map(entries) => {
             let mut scrubbed = TextMap::new();
             for (key, item) in entries.iter() {
-                if !is_credential_header(key.as_ref()) {
-                    scrubbed.insert(key.clone(), scrub_credentials(item));
+                if !secrets::is_secret_name(key.as_ref()) {
+                    scrubbed.insert(key.clone(), inner(item));
                 }
             }
             Value::Map(Shared::new(scrubbed))
         }
-        Value::List(items) => {
-            Value::List(Shared::new(items.iter().map(scrub_credentials).collect()))
-        }
-        Value::Record(name, fields) => Value::Record(
-            name.clone(),
-            Shared::new(fields.iter().map(scrub_credentials).collect()),
-        ),
-        Value::OptionSome(inner) => Value::OptionSome(Box::new(scrub_credentials(inner))),
+        Value::List(items) => Value::List(Shared::new(items.iter().map(inner).collect())),
+        Value::Record(name, fields) => match (name.as_ref(), fields.as_slice()) {
+            // One header on its own, as std:http_server and the web package hold them.
+            ("Header", [Value::Text(header), Value::Text(_)])
+                if secrets::is_secret_name(header.as_ref()) =>
+            {
+                Value::Record(
+                    name.clone(),
+                    Shared::new(vec![
+                        fields[0].clone(),
+                        Value::Text(secrets::REDACTED.into()),
+                    ]),
+                )
+            }
+            _ => Value::Record(
+                name.clone(),
+                Shared::new(fields.iter().map(inner).collect()),
+            ),
+        },
+        Value::OptionSome(value) => Value::OptionSome(Box::new(inner(value))),
+        Value::ResultOk(value) => Value::ResultOk(Box::new(inner(value))),
+        Value::Json(document) => match response_without_secrets(document) {
+            Some(clean) => Value::Json(SharedJson::from_value(clean)),
+            None => value.clone(),
+        },
         other => other.clone(),
     }
 }
 
-/// A hash of the whole stack at a host call, and the top few values in readable form. The
-/// stack holds the call's arguments, so two runs that call with different arguments differ here.
-fn stack_fingerprint(stack: &[Value]) -> (String, String) {
-    let stack: Vec<Value> = stack.iter().map(scrub_credentials).collect();
+/// The JSON response of `http_request` with its secret headers taken out; `None` for any other
+/// document.
+fn response_without_secrets(document: &SharedJson) -> Option<Json> {
+    let SharedJson::Object(members) = document else {
+        return None;
+    };
+    if !["status", "headers", "body"]
+        .iter()
+        .all(|name| members.contains_key(*name))
+    {
+        return None;
+    }
+    let mut clean = document.to_value();
+    let headers = clean.get_mut("headers")?.as_object_mut()?;
+    for (name, value) in headers.iter_mut() {
+        if let Some(text) = value.as_str() {
+            *value = json!(secrets::redact_response_header(name, text));
+        }
+    }
+    Some(clean)
+}
+
+/// What an HTTP call gave back, as a tape keeps it: the values of secret response headers
+/// (`Set-Cookie` among them) are replaced, and the names stay.
+fn response_for_tape(value: &Value) -> Value {
+    match value {
+        Value::ResultOk(value) => Value::ResultOk(Box::new(response_for_tape(value))),
+        Value::Record(name, fields) => Value::Record(
+            name.clone(),
+            Shared::new(fields.iter().map(response_for_tape).collect()),
+        ),
+        Value::Map(headers) => {
+            let mut kept = TextMap::new();
+            for (name, value) in headers.iter() {
+                let value = match value {
+                    Value::Text(text) => Value::Text(
+                        (&*secrets::redact_response_header(name.as_ref(), text.as_ref())).into(),
+                    ),
+                    other => other.clone(),
+                };
+                kept.insert(name.clone(), value);
+            }
+            Value::Map(Shared::new(kept))
+        }
+        Value::Json(document) => match response_without_secrets(document) {
+            Some(clean) => Value::Json(SharedJson::from_value(clean)),
+            None => value.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Tapes written before the rule above left out three headers and nothing else; their hashes are
+/// matched this way.
+fn without_three_headers(value: &Value) -> Value {
+    match value {
+        Value::Map(entries) => {
+            let mut scrubbed = TextMap::new();
+            for (key, item) in entries.iter() {
+                if !matches!(
+                    key.as_ref().to_ascii_lowercase().as_str(),
+                    "authorization" | "cookie" | "proxy-authorization"
+                ) {
+                    scrubbed.insert(key.clone(), without_three_headers(item));
+                }
+            }
+            Value::Map(Shared::new(scrubbed))
+        }
+        Value::List(items) => Value::List(Shared::new(
+            items.iter().map(without_three_headers).collect(),
+        )),
+        Value::Record(name, fields) => Value::Record(
+            name.clone(),
+            Shared::new(fields.iter().map(without_three_headers).collect()),
+        ),
+        Value::OptionSome(inner) => Value::OptionSome(Box::new(without_three_headers(inner))),
+        other => other.clone(),
+    }
+}
+
+fn stack_hash(stack: impl Iterator<Item = Value>) -> String {
     let mut digest = Sha256::new();
-    for value in &stack {
-        match encode_value(value) {
+    for value in stack {
+        match encode_value(&value) {
             Ok(encoded) => digest.update(encoded.to_string().as_bytes()),
             Err(_) => digest.update(b"<opaque>"),
         }
         digest.update(b"\n");
     }
-    let preview = stack
+    format!("{:x}", digest.finalize())
+}
+
+/// Whether `stack` is what a tape recorded as `recorded`.
+fn same_stack(stack: &[Value], recorded: &str) -> bool {
+    stack_fingerprint(stack).0 == recorded
+        || stack_hash(stack.iter().map(without_three_headers)) == recorded
+}
+
+/// A hash of the whole stack at a host call, and the top few values in readable form. The
+/// stack holds the call's arguments, so two runs that call with different arguments differ here.
+fn stack_fingerprint(stack: &[Value]) -> (String, String) {
+    let hash = stack_hash(
+        stack
+            .iter()
+            .map(|value| without_secrets(value, secrets::redact_urls)),
+    );
+    let preview = stack[stack.len().saturating_sub(3)..]
         .iter()
-        .rev()
-        .take(3)
-        .rev()
         .map(|value| {
-            let text = value.to_string();
+            let text = without_secrets(value, secrets::redact_text).to_string();
             if text.contains("PRIVATE KEY-----") {
                 "<private key>".to_owned()
             } else if text.chars().count() > 60 {
@@ -299,7 +409,7 @@ fn stack_fingerprint(stack: &[Value]) -> (String, String) {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    (format!("{:x}", digest.finalize()), preview)
+    (hash, preview)
 }
 
 /// One recorded host operation.
@@ -538,9 +648,16 @@ impl Tape {
                         .zip(after.iter())
                         .take_while(|(a, b)| a == b)
                         .count();
+                    let http = operation.starts_with("Http");
                     let tail = after[kept..]
                         .iter()
-                        .map(encode_value)
+                        .map(|value| {
+                            if http {
+                                encode_value(&response_for_tape(value))
+                            } else {
+                                encode_value(value)
+                            }
+                        })
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|message| RuntimeError::new("R_TAPE", message, span))?;
                     (kept, Outcome::Values(tail))
@@ -648,8 +765,7 @@ impl Tape {
         match (by_calls, &entry.call_sha256) {
             (true, Some(recorded_call)) => {
                 let consumed = entry.height.saturating_sub(entry.kept);
-                let (call_fingerprint, preview) =
-                    stack_fingerprint(&stack[height.saturating_sub(consumed)..]);
+                let given = &stack[height.saturating_sub(consumed)..];
                 if entry.operation != operation || consumed > height {
                     return Err(diverged(format!(
                         "replay diverged{place} at host call {}: the program called {operation} in `{function}` at line {}, but the tape recorded {} in `{}` at line {}",
@@ -660,7 +776,8 @@ impl Tape {
                         entry.line
                     )));
                 }
-                if call_fingerprint != *recorded_call {
+                if !same_stack(given, recorded_call) {
+                    let preview = stack_fingerprint(given).1;
                     return Err(diverged(format!(
                         "replay diverged{place} at host call {}: the program called {operation} in `{function}` at line {} with ({preview}), but the tape recorded it with ({})",
                         index + 1,
@@ -685,8 +802,8 @@ impl Tape {
                         entry.line
                     )));
                 }
-                let (fingerprint, preview) = stack_fingerprint(stack);
-                if entry.arguments_sha256 != fingerprint {
+                if !same_stack(stack, &entry.arguments_sha256) {
+                    let preview = stack_fingerprint(stack).1;
                     return Err(diverged(format!(
                         "replay diverged{place} at host call {}: the program called {operation} in `{function}` at line {} with ({preview}), but the tape recorded it with ({})",
                         index + 1,
@@ -932,4 +1049,60 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::StdinReadLine
             | Op::StdinReadAll
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&str, &str)]) -> Value {
+        let mut map = TextMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, Value::Text((*value).into()));
+        }
+        Value::Map(Shared::new(map))
+    }
+
+    #[test]
+    fn a_tape_from_before_the_wider_rule_still_matches() {
+        let call = |key: &str, token: &str| {
+            vec![
+                Value::Text("https://h/?api_key=1&q=2".into()),
+                headers(&[("x-api-key", key), ("Authorization", token)]),
+            ]
+        };
+        let old = stack_hash(call("a", "b").iter().map(without_three_headers));
+        assert!(same_stack(&call("a", "another"), &old));
+        // Such a tape compared the key, and still does.
+        assert!(!same_stack(&call("other", "b"), &old));
+        let new = stack_fingerprint(&call("a", "b")).0;
+        assert!(same_stack(&call("other", "another"), &new));
+        let elsewhere = vec![Value::Text("https://h/?api_key=1&q=3".into()), Value::Unit];
+        assert!(!same_stack(&elsewhere, &new));
+    }
+
+    #[test]
+    fn previews_name_no_secret_in_any_shape() {
+        let header = |name: &str| {
+            Value::Record(
+                "Header".into(),
+                Shared::new(vec![Value::Text(name.into()), Value::Text("SECRET".into())]),
+            )
+        };
+        for value in [
+            headers(&[("X-Api-Key", "SECRET"), ("api_key", "SECRET")]),
+            Value::List(Shared::new(vec![
+                header("Set-Cookie"),
+                header("x-auth-token"),
+            ])),
+            Value::Text("https://me:SECRET@h/?token=SECRET".into()),
+            Value::List(Shared::new(vec![
+                Value::Text("-H".into()),
+                Value::Text("x-api-key: SECRET".into()),
+            ])),
+        ] {
+            let preview = stack_fingerprint(std::slice::from_ref(&value)).1;
+            assert!(!preview.contains("SECRET"), "{preview}");
+        }
+    }
 }

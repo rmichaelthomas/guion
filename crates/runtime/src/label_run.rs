@@ -108,10 +108,13 @@ impl Instance {
                     }
                 }
                 if let Some((label, verdict)) = refused {
+                    // A URL is named without the keys it carries.
+                    let shown = place
+                        .as_ref()
+                        .map(|place| guion_http::secrets::redact_urls(&place.text));
                     let named = match &place {
                         Some(place) if place.labelled => None,
-                        Some(place) => Some(place.text.as_str()),
-                        None => Some(""),
+                        _ => Some(shown.as_deref().unwrap_or_default()),
                     };
                     return Err(label_denied(
                         label,
