@@ -11,7 +11,8 @@ pub import "std:http_types"
 #
 # A server loops on http_server_accept: go on after the error E_NET_TIMEOUT (no client came in time) and stop on any other, which would come back at once every time. docs/agents/recipes.md has a whole server and a script that tests it. For concurrent requests, give several parallel_map workers the same listener (see docs/agents/examples/concurrent_server.gu and docs/concurrency.md).
 #
-# Timeouts are in milliseconds, from 1 to 3600000 (or the timeout_ms of [sockets] in guion.toml).
+# Timeouts are in milliseconds, at least 1; one longer than the timeout_ms of [sockets] in guion.toml
+# (3600000 when that is not set) is that long.
 # An error of http_server_read_request is about that one connection, so a server goes on after it.
 
 pub record HttpHeader:
