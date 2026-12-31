@@ -26,8 +26,8 @@ Artifact format 119; older artifacts still load. In short: new modules for Postg
 - A one-page core reference for coding agents, `docs/agents/guion-core.md` (19 KB): the language, the common built-ins and every standard-library module. `guion mcp`'s `guion_reference` tool returns it unless a section or `full` is asked for.
 - `guion mcp`: a Model Context Protocol server over stdio with tools for the reference, standard-library documentation, `check`, `fmt` and `inspect`. It runs no program.
 - A Claude Code skill for writing Guion (`distribution/agents/claude-skill`).
-- Scripts that build pip and npm packages from a release's archives, and a workflow, started by hand, that would publish them and a container image. Nothing has been published and the workflow has not been run.
-- Static Linux (musl) builds, a minimal container image, and a `get-guion.sh` that picks the static archive on musl systems. The workflow that builds them has not been run.
+- Scripts that build pip and npm packages from a release's archives, and a workflow, started by hand, that publishes them and a container image from a release.
+- Static Linux (musl) builds, a minimal container image, and a `get-guion.sh` that picks the static archive on musl systems. These builds are not profile-guided, their speed has not been measured, and they have been tried in containers only.
 - Fixed: a `guion` started through a symbolic link, as `uv tool install` and pipx make, finds its standard library.
 - Fixed: `guion package` run from an installed release puts the Rust licence notices in the package.
 - Fixed: release archives made on macOS no longer carry `._` metadata files. Release 0.17.0's macOS archive has 140 of them.
