@@ -707,6 +707,24 @@ fn https_is_tunnelled_through_a_proxy() {
     );
     assert!(target.requests.lock().unwrap()[0].starts_with("GET /s HTTP/1.1\r\n"));
 
+    // The same way, a body read as it arrives.
+    let url = https(target.port);
+    let asked = Request {
+        method: "GET",
+        url: &url,
+        headers: &[],
+        body: b"",
+    };
+    let mut body = client
+        .send(&asked, within(10))
+        .and_then(|response| response.into_body(10))
+        .unwrap();
+    let mut out = Vec::new();
+    assert_eq!(body.read(&mut out, 1, within(10)), Ok(1));
+    assert_eq!(body.read(&mut out, 9, within(10)), Ok(1));
+    assert_eq!(body.read(&mut out, 9, within(10)), Ok(0));
+    assert_eq!(out, b"ok");
+
     let refusing = answering(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", true);
     let client = Client::new(through(format!("127.0.0.1:{}", refusing.port))).unwrap();
     let error = request(&client, "GET", &https(target.port), b"").unwrap_err();

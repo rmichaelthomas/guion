@@ -16,9 +16,9 @@ mod proxy;
 mod response;
 mod transport;
 
-pub use guion_url::{ParseError, Url};
+pub use guion_url::{secrets, ParseError, Url};
 pub use proxy::Proxies;
-pub use response::Response;
+pub use response::{Body, Response};
 
 use connect::{Connection, Pool};
 use std::fmt;
