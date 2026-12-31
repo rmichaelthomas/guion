@@ -1,7 +1,7 @@
 import "src/lib.gu"
 
 # Prints the answer as it arrives. usage: live_stream.gu MODEL_ID
-# Grants: [environment].variables = ["OPENAI_API_KEY"], [sockets].connect = ["api.openai.com:443"].
+# Grants: [environment].variables = ["OPENAI_API_KEY"], [network].hosts = ["api.openai.com"].
 
 fn show(event: ModelEvent) -> Unit:
     if event.kind == "text":

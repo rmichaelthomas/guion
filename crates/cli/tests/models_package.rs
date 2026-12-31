@@ -57,8 +57,31 @@ impl Drop for Fixture {
     }
 }
 
+/// The package as a project finds it. It asks for the release after the one this toolchain says it
+/// is, until that release is made, so a copy asks for this one.
+fn package_for_this_guion(dir: &Path) -> PathBuf {
+    let copy = dir.join("models");
+    std::fs::create_dir_all(copy.join("src")).unwrap();
+    for entry in std::fs::read_dir(models_dir().join("src")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, copy.join("src").join(path.file_name().unwrap())).unwrap();
+    }
+    let manifest = std::fs::read_to_string(models_dir().join("guion.toml")).unwrap();
+    let floor = manifest
+        .lines()
+        .find(|line| line.starts_with("guion = "))
+        .expect("the package says which Guion it needs");
+    let ours = format!("guion = \">={}\"", env!("CARGO_PKG_VERSION"));
+    std::fs::write(copy.join("guion.toml"), manifest.replace(floor, &ours)).unwrap();
+    copy
+}
+
 /// The stand-in server, and an application beside it that depends on the package.
 fn fixture(name: &str, source: &str) -> Fixture {
+    fixture_over(name, source, false)
+}
+
+fn fixture_over(name: &str, source: &str, tls: bool) -> Fixture {
     let dir = std::env::temp_dir().join(format!("guion-models-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -68,13 +91,14 @@ fn fixture(name: &str, source: &str) -> Fixture {
     )
     .unwrap();
     std::fs::write(dir.join("src/main.gu"), source).unwrap();
+    let package = package_for_this_guion(&dir);
     let added = guion_in(
         &dir,
         &[
             "add",
             "models",
             "--path",
-            models_dir().to_str().unwrap(),
+            package.to_str().unwrap(),
             "--approve-capabilities",
         ],
     );
@@ -84,20 +108,28 @@ fn fixture(name: &str, source: &str) -> Fixture {
     std::fs::write(
         dir.join("guion.toml"),
         format!(
-            "{manifest}\n[network]\nhosts = [\"127.0.0.1\", \"models.example.invalid\"]\nmax_response_bytes = 200000\n\n[sockets]\nconnect = [\"127.0.0.1:{port}\"]\n"
+            "{manifest}\n[network]\nhosts = [\"127.0.0.1\", \"localhost\", \"models.example.invalid\"]\nmax_response_bytes = 200000\n"
         ),
     )
     .unwrap();
-    let server = spawn(
-        Command::new("python3")
-            .arg("-B")
-            .arg(models_dir().join("fixtures/server.py"))
-            .arg(port.to_string())
-            .arg(dir.join("requests.jsonl"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit()),
-    )
-    .expect("python3 starts");
+    let mut command = Command::new("python3");
+    command
+        .arg("-B")
+        .arg(models_dir().join("fixtures/server.py"))
+        .arg(port.to_string())
+        .arg(dir.join("requests.jsonl"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    if tls {
+        let certificates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../http/tests/fixtures");
+        std::fs::copy(certificates.join("ca.pem"), dir.join("ca.pem")).unwrap();
+        // Connecting only to see whether it listens is, to a TLS server, a handshake that fails.
+        command
+            .arg(certificates.join("server.pem"))
+            .arg(certificates.join("server.key"))
+            .stderr(Stdio::null());
+    }
+    let server = spawn(&mut command).expect("python3 starts");
     let fixture = Fixture { server, port, dir };
     for _ in 0..200 {
         if connect_to(port).is_ok() {
@@ -158,7 +190,7 @@ fn both_wire_formats_work_against_a_local_server() {
         "anthropic streambusy: events=6 stop=tool_use",
         "anthropic unauthorized: open: E_MODEL_HTTP status=401 type=authentication_error retry_after=-1 request_id=req_fixture message=invalid key <key>",
         "E_MODEL_TOO_LARGE status=0 type= retry_after=-1 request_id= message=the stream is over 500 bytes",
-        "E_MODEL_TIMEOUT status=0 type= retry_after=-1 request_id= message=nothing arrived for 200 ms",
+        "E_MODEL_TIMEOUT status=0 type= retry_after=-1 request_id= message=nothing arrived on the HTTP stream for 200 ms",
         "each: stop=tool_use",
         "anthropic plain-http: E_MODEL_REQUEST",
         "anthropic newline-key: E_MODEL_KEY",
@@ -221,6 +253,62 @@ fn main() -> Int:
     assert!(replayed.status.success(), "{}", said(&replayed));
     assert_eq!(recorded.stdout, replayed.stdout);
     assert!(said(&replayed).contains("Hello!"));
+
+    // Neither the server nor the same key is needed to replay it.
+    let mut fixture = fixture;
+    let _ = fixture.server.kill();
+    let _ = fixture.server.wait();
+    std::fs::write(
+        fixture.dir.join("src/main.gu"),
+        source.replace(KEY, "another-key-entirely"),
+    )
+    .unwrap();
+    let rotated = guion_in(
+        &fixture.dir,
+        &["run", "--replay", "tape", "src/main.gu", &base],
+    );
+    assert!(rotated.status.success(), "{}", said(&rotated));
+    assert_eq!(recorded.stdout, rotated.stdout);
+}
+
+/// The same stream over TLS, with nothing but the server's host granted.
+#[test]
+fn a_stream_over_tls_is_read_as_over_plain_http() {
+    let source = r#"import "pkg:models/src/lib.gu"
+
+fn show(event: ModelEvent) -> Unit:
+    if event.kind == "text":
+        print(event.text)
+
+fn main() -> Int:
+    var client = model_client(args()[1], args()[0], "test-key-7f3a9c")
+    let request = request_user(model_request("fixture-model", 100), "Hi")
+    # The server's certificate is not one the built-in authorities vouch for.
+    match model_stream(client, request):
+        Ok(stream):
+            print("odd")
+        Err(failure):
+            print(failure.code)
+    set client.extra_ca_pem = unwrap(read_text("ca.pem"))
+    match model_stream_each(client, request, show):
+        Ok(response):
+            print(f"{response.stop} {len(response.tool_calls)}")
+        Err(failure):
+            print(failure.code + " " + failure.message)
+    return 0
+"#;
+    let fixture = fixture_over("tls", source, true);
+    let base = format!("https://localhost:{}/stream", fixture.port);
+    for (format, calls) in [("anthropic", 1), ("openai", 2)] {
+        let result = guion_in(&fixture.dir, &["run", "src/main.gu", &base, format]);
+        assert!(result.status.success(), "{}", said(&result));
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout),
+            format!("E_MODEL_NETWORK\nOkay, \nchecking é☃.\ntool_use {calls}\n"),
+            "{}",
+            said(&result)
+        );
+    }
 }
 
 #[test]
@@ -242,7 +330,7 @@ fn a_client_cannot_be_printed() {
 fn inspect_reports_the_effects_of_each_way_of_calling() {
     for (program, wanted, unwanted) in [
         ("live_ask.gu", "network.http", "network.socket"),
-        ("live_stream.gu", "network.socket", "network.http"),
+        ("live_stream.gu", "network.http", "network.socket"),
         ("live_tools.gu", "network.http", "network.socket"),
     ] {
         let result = guion_in(&models_dir(), &["inspect", "--json", program]);

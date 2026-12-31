@@ -14,14 +14,15 @@ pub record ModelClient:
     format: Text
     base_url: Text
     key_source: fn() -> Text
-    # Extra request headers. Recorded tapes keep these (only Authorization, Cookie and
-    # Proxy-Authorization are left out), so put no secret here.
+    # Extra request headers. A recorded tape leaves out the values of those whose names say they are
+    # secret (x-api-key, anything ending in -key, -token or -secret, ...) and keeps the others.
     headers: Map[Text, Text]
     # The deadline of one non-streaming request. The effective deadline is the smaller of this and
     # [network].timeout_ms in guion.toml (15000 when that is not set).
     timeout_ms: Int
-    # Streaming only: how long to wait to connect, and the longest silence between two reads. Each
-    # may not exceed [sockets].timeout_ms (30000 when that is not set).
+    # Streaming only. The answer has to begin within the two together, and nothing may be silent for
+    # longer than idle_timeout_ms after that. [network].timeout_ms in guion.toml (15000 when that is
+    # not set) shortens each wait that is longer.
     connect_timeout_ms: Int
     idle_timeout_ms: Int
     max_retries: Int
@@ -34,7 +35,8 @@ pub record ModelClient:
     openai_max_tokens_field: Text
     # Ask an openai stream for token counts (stream_options). Some servers refuse the field.
     openai_stream_usage: Bool
-    # A stream longer than this many bytes is stopped (E_MODEL_TOO_LARGE).
+    # A stream longer than this many bytes is stopped (E_MODEL_TOO_LARGE), as is one longer than
+    # [network].max_stream_bytes (67108864 when that is not set).
     max_stream_bytes: Int
     # Certificate authorities trusted for streaming, besides the built-in ones (PEM, "" for none).
     extra_ca_pem: Text
