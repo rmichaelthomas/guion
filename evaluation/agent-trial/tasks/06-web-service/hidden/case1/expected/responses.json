@@ -1,0 +1,30 @@
+[
+ {
+  "status": 200,
+  "body": {
+   "status": "ok"
+  }
+ },
+ {
+  "status": 200,
+  "body": {
+   "id": 10,
+   "name": "café table",
+   "price_cents": 1
+  }
+ },
+ {
+  "status": 200,
+  "body": {
+   "id": 7,
+   "name": "rug",
+   "price_cents": 42
+  }
+ },
+ {
+  "status": 404,
+  "body": {
+   "error": "not found"
+  }
+ }
+]

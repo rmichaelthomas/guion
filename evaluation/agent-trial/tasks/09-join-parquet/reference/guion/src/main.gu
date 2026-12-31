@@ -1,0 +1,94 @@
+import "std:csv"
+import "std:jsonl"
+import "std:parquet"
+import "std:text"
+
+record Customer:
+    name: Text
+    country: Text
+
+record Order:
+    id: Int
+    customer: Int
+    cents: Int
+
+fn customers(path: Text) -> Map[Int, Customer]:
+    let reader = unwrap(csv_open_reader(path))
+    let header = unwrap(unwrap(csv_next_row(reader))).fields
+    let id = unwrap(list_index_of(header, "customer_id"))
+    let name = unwrap(list_index_of(header, "name"))
+    let country = unwrap(list_index_of(header, "country"))
+    var out: Map[Int, Customer] = {}
+    var more = true
+    while more:
+        match unwrap(csv_next_row(reader)):
+            Some(row):
+                set out[unwrap(text_parse_int(row.fields[id]))] = Customer(row.fields[name], row.fields[country])
+            None:
+                set more = false
+    return out
+
+fn orders(path: Text) -> List[Order]:
+    let reader = unwrap(jsonl_open(path))
+    var out: List[Order] = []
+    var more = true
+    while more:
+        match unwrap(jsonl_next(reader)):
+            Some(line):
+                if text_trim(line.raw) != "":
+                    let value = unwrap(line.value)
+                    set out = list_push(out, Order(json_as_int(json_get(value, "order_id")), json_as_int(json_get(value, "customer_id")), json_as_int(json_get(value, "amount_cents"))))
+            None:
+                set more = false
+    return out
+
+fn order_id(order: Order) -> Int:
+    return order.id
+
+fn int_column(name: Text, values: List[Int]) -> ParquetColumn:
+    let valid = array_bool_full([len(values)], true)
+    return ParquetColumn(name, "i64", array_i64(values), array_f64([]), array_bool([]), array_i64([]), [], valid, array_i64([]), bytes_from_text(""), [])
+
+fn text_column(name: Text, values: List[Text]) -> ParquetColumn:
+    var dictionary: List[Text] = []
+    var positions: Map[Text, Int] = {}
+    var codes: List[Int] = []
+    for value in values:
+        if value not in positions:
+            set positions[value] = len(dictionary)
+            set dictionary = list_push(dictionary, value)
+        set codes = list_push(codes, positions[value])
+    let valid = array_bool_full([len(values)], true)
+    return ParquetColumn(name, "text", array_i64([]), array_f64([]), array_bool([]), array_i64(codes), dictionary, valid, array_i64([]), bytes_from_text(""), [])
+
+fn main() -> Int:
+    let known = customers(args()[0])
+    var ids: List[Int] = []
+    var names: List[Text] = []
+    var countries: List[Text] = []
+    var amounts: List[Int] = []
+    for order in sort_by(orders(args()[1]), order_id):
+        var customer = Customer("unknown", "??")
+        if order.customer in known:
+            set customer = known[order.customer]
+        set ids = list_push(ids, order.id)
+        set names = list_push(names, customer.name)
+        set countries = list_push(countries, customer.country)
+        set amounts = list_push(amounts, order.cents)
+    let columns = [int_column("order_id", ids), text_column("customer_name", names), text_column("country", countries), int_column("amount_cents", amounts)]
+    unwrap(parquet_write_columns(args()[2], columns, "snappy"))
+
+    let back = unwrap(parquet_read_columns(args()[2], ["country", "amount_cents"]))
+    let codes = array_to_list(back[0].codes)
+    let cents = array_to_list(back[1].ints)
+    print(f"rows={len(cents)}")
+    var totals: Map[Text, Int] = {}
+    for index, amount in enumerate(cents):
+        let country = back[0].dictionary[codes[index]]
+        var total = 0
+        if country in totals:
+            set total = totals[country]
+        set totals[country] = total + amount
+    for country, total in totals:
+        print(f"{country} {total}")
+    return 0

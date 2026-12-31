@@ -1,0 +1,28 @@
+import "std:fs"
+import "std:path"
+import "std:tar"
+import "std:text"
+import "std:zip"
+
+fn main() -> Int:
+    let data = unwrap(read_bytes(args()[0]))
+    unwrap(fs_make_dir("staging"))
+    var sizes: Map[Text, Int] = {}
+    for entry in unwrap(zip_list_bytes(data)):
+        if not text_ends_with(entry.name, ".txt"):
+            continue
+        let content = unwrap(zip_read_entry_bytes(data, entry.name, 1000000))
+        let upper = text_upper(unwrap(text_from_bytes(content)))
+        let name = entry.name[0:len(entry.name) - 4] + ".upper.txt"
+        let target = path_join("staging", name)
+        unwrap(fs_make_dir(path_dirname(target)))
+        unwrap(write_text(target, upper))
+        set sizes[name] = len(bytes_from_text(upper))
+    var manifest = ""
+    for name, size in sizes:
+        set manifest = manifest + f"{name} {size}\n"
+    unwrap(write_text("staging/MANIFEST.txt", manifest))
+    unwrap(tar_write("staging", args()[1]))
+    unwrap(fs_remove_all("staging"))
+    print(f"files={len(sizes)}")
+    return 0

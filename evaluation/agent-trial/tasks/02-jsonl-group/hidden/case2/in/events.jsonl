@@ -1,0 +1,36 @@
+{"user":"x","action":"open","ms":"5"}
+{"user": "émile", "action": "save", "ms": 6061}
+[1,2]
+{"user": "adam", "action": "share", "ms": 1073}
+{"user": "adam", "action": "open", "ms": 7687}
+{
+{"user": "zoë", "action": "save", "ms": 3141}
+
+{"user": "adam", "action": "share", "ms": 8863}
+{"user": "adam", "action": "share", "ms": 6506}
+{"user": "adam", "action": "save", "ms": 3799}
+{"user": "adam", "action": "save", "ms": 8571}
+{"user": "zoë", "action": "open", "ms": 1049}
+{"user":"x","action":"open"}
+{"user": "émile", "action": "open", "ms": 4935}
+{"user": "émile", "action": "close", "ms": 7745}
+{"user": "adam", "action": "share", "ms": 6994}
+{"user": "zoë", "action": "share", "ms": 2197}
+{"user": "zoë", "action": "open", "ms": 587}
+{"user": "émile", "action": "share", "ms": 3555}
+{"user": "zoë", "action": "share", "ms": 4932}
+{"user": "zoë", "action": "share", "ms": 5749}
+{"user": "adam", "action": "share", "ms": 3807}
+{"user": "zoë", "action": "open", "ms": 4582}
+{"user": "adam", "action": "save", "ms": 5347}
+{"user": "adam", "action": "open", "ms": 3459}
+{"user": "adam", "action": "close", "ms": 4668}
+{"user": "émile", "action": "open", "ms": 7897}
+{"user": "adam", "action": "share", "ms": 1450}
+{"user": "zoë", "action": "open", "ms": 6725}
+{"user": "émile", "action": "open", "ms": 4815}
+{"user": "zoë", "action": "share", "ms": 1948}
+{"user": "émile", "action": "open", "ms": 6189}
+{"user": "adam", "action": "close", "ms": 4572}
+{"user": "adam", "action": "save", "ms": 590}
+   

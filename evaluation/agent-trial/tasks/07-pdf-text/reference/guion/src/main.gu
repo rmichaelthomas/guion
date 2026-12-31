@@ -1,0 +1,15 @@
+import "std:pdf"
+import "std:text"
+
+fn main() -> Int:
+    let data = unwrap(read_bytes(args()[0]))
+    let pages = unwrap(pdf_page_texts(data))
+    print(f"pages: {len(pages)}")
+    var words = 0
+    for index, page in enumerate(pages):
+        let text = text_collapse_whitespace(page)
+        if text != "":
+            set words = words + len(text_split(text, " "))
+        print(f"page {index + 1}: {text}")
+    print(f"words: {words}")
+    return 0

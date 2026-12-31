@@ -1,0 +1,9 @@
+{
+ "args": [
+  "--config",
+  "app.toml",
+  "show",
+  "nope"
+ ],
+ "exit": 2
+}

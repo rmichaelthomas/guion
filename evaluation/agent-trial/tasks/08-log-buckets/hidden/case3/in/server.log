@@ -1,0 +1,5 @@
+2026-03-05T10:00:00Z INFO [auth] x took=5ms
+2026-03-05T10:14:59Z WARN [auth] x took=1000ms
+2026-03-05T10:15:00Z ERROR [auth] x took=2ms
+2026-03-05T10:44:59Z ERROR [auth] x took=9ms
+2026-03-05T10:45:00Z INFO [auth] x took=10ms

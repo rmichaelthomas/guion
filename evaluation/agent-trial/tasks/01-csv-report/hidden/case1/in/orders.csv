@@ -1,0 +1,41 @@
+order_id,region,customer,status,quantity,unit_price_cents
+1,North,Ada,paid,6,250
+2,East,"The ""Best"" Shop",paid,1,250
+3,West,Grace,shipped,9,100000
+4,East,Ada,paid,6,100000
+5,East,Grace,cancelled,9,250
+6,South,"Lovelace, Ltd",paid,1,250
+7,East,"Lovelace, Ltd",paid,9,1999
+8,South,Grace,cancelled,9,1999
+9,East,"The ""Best"" Shop",cancelled,3,100000
+10,West,"Lovelace, Ltd",cancelled,5,100000
+11,East,Grace,cancelled,6,100000
+12,West,"Lovelace, Ltd",shipped,3,1999
+13,West,"The ""Best"" Shop",shipped,9,100000
+14,East,"Lovelace, Ltd",cancelled,9,1999
+15,North,"The ""Best"" Shop",paid,4,99
+16,North,Ada,shipped,4,99
+17,South,"The ""Best"" Shop",paid,4,99
+18,West,Ada,paid,6,1999
+19,South,"Lovelace, Ltd",paid,2,99
+20,North,Ada,paid,1,1999
+21,East,"Lovelace, Ltd",paid,3,99
+22,West,Ada,paid,3,99
+23,North,"The ""Best"" Shop",paid,5,1999
+24,West,Ada,shipped,8,99
+25,East,Grace,paid,8,250
+26,North,"The ""Best"" Shop",paid,1,100000
+27,South,Grace,cancelled,9,1999
+28,South,"The ""Best"" Shop",shipped,5,100000
+29,North,"Lovelace, Ltd",paid,5,99
+30,South,"Lovelace, Ltd",paid,2,100000
+31,South,Ada,paid,4,100000
+32,North,"The ""Best"" Shop",paid,4,1999
+33,East,Grace,shipped,9,99
+34,South,Ada,cancelled,7,250
+35,North,Ada,paid,2,99
+36,North,"Lovelace, Ltd",paid,2,250
+37,North,Grace,cancelled,5,100000
+38,South,"Lovelace, Ltd",cancelled,7,99
+39,North,Grace,paid,2,100000
+40,East,Ada,paid,6,1999

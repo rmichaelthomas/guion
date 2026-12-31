@@ -1,0 +1,11 @@
+{
+ "args": [
+  "{base_url}",
+  "shop.db",
+  "2500"
+ ],
+ "fixture": "paged",
+ "artifacts": [
+  "shop.db"
+ ]
+}

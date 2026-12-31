@@ -1,0 +1,26 @@
+order_id,region,customer,status,quantity,unit_price_cents
+1,"Asia, Pacific","Lovelace, Ltd",shipped,8,99
+2,Americas,Ada,cancelled,5,250
+3,"Asia, Pacific",Grace,cancelled,7,250
+4,"Asia, Pacific","Lovelace, Ltd",cancelled,1,99
+5,"Asia, Pacific",Ada,shipped,1,1999
+6,Europe,Grace,cancelled,7,100000
+7,"Asia, Pacific","The ""Best"" Shop",paid,1,250
+8,Europe,"Lovelace, Ltd",shipped,7,1999
+9,Europe,Grace,shipped,9,100000
+10,Americas,"Lovelace, Ltd",shipped,1,1999
+11,Americas,"Lovelace, Ltd",shipped,9,99
+12,Americas,"Lovelace, Ltd",shipped,5,99
+13,"Asia, Pacific",Grace,cancelled,2,1999
+14,"Asia, Pacific",Grace,paid,1,1999
+15,Europe,Grace,paid,1,99
+16,Europe,"The ""Best"" Shop",shipped,9,250
+17,"Asia, Pacific","The ""Best"" Shop",paid,2,99
+18,Americas,Ada,paid,7,1999
+19,Americas,"The ""Best"" Shop",paid,1,1999
+20,Europe,"The ""Best"" Shop",paid,7,100000
+21,Europe,Grace,paid,9,1999
+22,Europe,"Lovelace, Ltd",shipped,7,1999
+23,Americas,"The ""Best"" Shop",shipped,1,100000
+24,Americas,"The ""Best"" Shop",paid,7,250
+25,"Asia, Pacific","The ""Best"" Shop",cancelled,6,1999

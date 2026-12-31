@@ -1,0 +1,5 @@
+pages: 3
+page 1: Résumé of the café visit Prices rose 5% this year.
+page 2: 
+page 3: After a blank page.
+words: 14

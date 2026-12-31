@@ -1,0 +1,3 @@
+ana events=6 total_ms=24926 actions=close|open|share
+bo events=4 total_ms=15865 actions=close|open|share
+bad_lines=1

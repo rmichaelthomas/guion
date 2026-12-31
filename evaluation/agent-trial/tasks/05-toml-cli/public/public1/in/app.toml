@@ -1,0 +1,15 @@
+title = "services"
+
+[[service]]
+name = "web"
+port = 80
+enabled = true
+tags = ["public"]
+cost_cents = 500
+
+[[service]]
+name = "db"
+port = 5432
+enabled = false
+tags = ["private", "data"]
+cost_cents = 1200

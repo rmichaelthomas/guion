@@ -1,0 +1,10 @@
+{
+ "args": [
+  "customers.csv",
+  "orders.jsonl",
+  "joined.parquet"
+ ],
+ "artifacts": [
+  "joined.parquet"
+ ]
+}

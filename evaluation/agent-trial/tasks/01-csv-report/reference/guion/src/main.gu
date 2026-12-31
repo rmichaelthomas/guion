@@ -1,0 +1,49 @@
+import "std:csv"
+
+record Total:
+    region: Text
+    orders: Int
+    cents: Int
+
+fn column(header: List[Text], name: Text) -> Int:
+    match list_index_of(header, name):
+        Some(index):
+            return index
+        None:
+            assert(false, "missing column " + name)
+            return 0
+
+fn integer(value: Text) -> Int:
+    return unwrap(text_parse_int(value))
+
+fn descending(total: Total) -> Int:
+    return -total.cents
+
+fn main() -> Int:
+    let reader = unwrap(csv_open_reader(args()[0]))
+    let header = unwrap(unwrap(csv_next_row(reader))).fields
+    let region = column(header, "region")
+    let status = column(header, "status")
+    let quantity = column(header, "quantity")
+    let price = column(header, "unit_price_cents")
+
+    var totals: Map[Text, Total] = {}
+    var more = true
+    while more:
+        match unwrap(csv_next_row(reader)):
+            Some(row):
+                if row.fields[status] != "cancelled":
+                    let name = row.fields[region]
+                    var total = Total(name, 0, 0)
+                    if name in totals:
+                        set total = totals[name]
+                    let cents = integer(row.fields[quantity]) * integer(row.fields[price])
+                    set totals[name] = Total(name, total.orders + 1, total.cents + cents)
+            None:
+                set more = false
+
+    var lines: List[List[Text]] = [["region", "orders", "total_cents"]]
+    for total in sort_by(map_values(totals), descending):
+        set lines = list_push(lines, [total.region, int_to_text(total.orders), int_to_text(total.cents)])
+    print(unwrap(csv_encode_rows(lines)))
+    return 0

@@ -1,0 +1,8 @@
+{
+ "args": [
+  "--config",
+  "app.toml",
+  "total",
+  "--enabled-only"
+ ]
+}
