@@ -1,0 +1,68 @@
+name: Windows full test suite
+
+# Runs the whole workspace test suite on a standard GitHub-hosted Windows runner and keeps the
+# log. No release gate depends on it. It is started by hand:
+#   gh workflow run windows-suite.yml --ref BRANCH
+# GitHub offers that only once this file is on the default branch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x86_64 workspace tests
+    runs-on: windows-2025
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The fixtures and recorded bytes are compared as committed, with LF line ends.
+      - name: Keep line ends as committed
+        run: git config --global core.autocrlf false
+
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+        with:
+          # Some tests read files from earlier commits.
+          fetch-depth: 0
+
+      - name: Install the project Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+          rustc --version
+          cargo --version
+
+      # The tests start `python3`; the Windows image may name it only `python`.
+      - name: Make python3 available
+        run: |
+          if ! python3 --version; then
+            python=$(command -v python)
+            cp "$python" "$(dirname "$python")/python3.exe"
+            python3 --version
+          fi
+
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
+      - name: Fetch the git-ignored test corpora
+        run: |
+          sh evaluation/development/json/fetch-corpus.sh
+          sh evaluation/development/xml/fetch-xmlconf.sh
+
+      - name: Run workspace tests
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee windows-suite.log
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-suite-log
+          path: windows-suite.log
+          if-no-files-found: error
+          retention-days: 90
