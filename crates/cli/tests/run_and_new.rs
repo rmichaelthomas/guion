@@ -91,3 +91,25 @@ fn new_takes_an_empty_folder_and_refuses_a_full_one() {
     }
     assert!(!scratch.0.join("full/guion.toml").exists());
 }
+
+#[test]
+fn lint_leaves_an_underscore_name_alone() {
+    let dir = std::env::temp_dir().join(format!("guion-lint-underscore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.gu"),
+        "fn main() -> Int:\n    let _dropped = 1\n    let kept = 2\n    return 0\n",
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["lint", "main.gu"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let said = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("`kept` is never used"), "{said}");
+    assert!(!said.contains("_dropped"), "{said}");
+}

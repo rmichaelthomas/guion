@@ -372,7 +372,7 @@ pub fn jwt_verify(token: Text, allowed: List[Text], key: JwtKey, checks: JwtChec
         return Err(jwt_problem("E_JWT_CRIT", "the token requires extensions (`crit`) this module does not have"))
     jwt_key_fits(algorithm, key)?
     let signature = jwt_part(parts[2], "signature")?
-    let payload = jwt_part(parts[1], "payload")?
+    let _payload = jwt_part(parts[1], "payload")?
     let message = bytes_from_text(parts[0] + "." + parts[1])
     let holds = jwt_signature_holds(algorithm, key, message, signature)?
     if not holds:

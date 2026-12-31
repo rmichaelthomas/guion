@@ -4736,11 +4736,13 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
         let leading = line.len() - trimmed.len();
         if let Some(declaration) = trimmed.strip_prefix("let ") {
             for name in declared_names(declaration) {
-                if identifiers
-                    .iter()
-                    .filter(|(identifier, _)| identifier == name)
-                    .count()
-                    == 1
+                // A name that starts with `_` says the value is not wanted.
+                if !name.starts_with('_')
+                    && identifiers
+                        .iter()
+                        .filter(|(identifier, _)| identifier == name)
+                        .count()
+                        == 1
                 {
                     let kind = if leading == 0 { "constant" } else { "local" };
                     diagnostics.push(lint_diagnostic(

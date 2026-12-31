@@ -10,6 +10,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - `std:crypto` gains `crypto_pbkdf2_sha256(password, salt, iterations, length)` and `crypto_md5(data)`, for formats and protocols that ask for them.
 - A call that ends in `?` can stand on a line by itself when its `Ok` value is `Unit`: `save(record)?`. It was `E_STMT_EXPR`; with any other `Ok` value it still is, and the message shows the `let` form.
 - A function returning `Unit` may use a bare `return`.
+- `guion lint` does not report an unused local whose name starts with `_`.
 - A `match` on an enum may end with a `_` arm for the variants not named. A `_` arm after every variant is the lint warning `W_REDUNDANT_CATCH_ALL`.
 - New module `std:jwt`: signs compact JWS tokens with HS256, HS384, HS512 and EdDSA, and verifies those and RS256 and ES256, against a list of algorithms and a time that the caller gives. It does not sign with RS256 or ES256.
 - `std:encoding` gains `base64url_encode_unpadded` and `base64url_decode_unpadded`; `std:crypto` gains `crypto_sha384`, `crypto_hmac_sha384`, `crypto_hmac_sha512` and `crypto_bytes_equal`.

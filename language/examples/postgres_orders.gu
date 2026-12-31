@@ -6,13 +6,13 @@ import "std:postgres"
 fn add(db: Postgres, city: Text, prices: List[Text]) -> Result[Int, PostgresError]:
     let insert = postgres_prepare(db, "insert into orders (city, price) values ($1, $2)")?
     for price in prices:
-        let ran1 = postgres_query_prepared(db, insert, [sql_text(city), sql_text(price)])?
+        let _ran1 = postgres_query_prepared(db, insert, [sql_text(city), sql_text(price)])?
     postgres_statement_close(db, insert)?
     return Ok(len(prices))
 
 fn orders(address: Text) -> Result[Unit, PostgresError]:
     let db = postgres_connect(postgres_options_from_url(address)?)?
-    let ran2 = postgres_run(db, "create temp table orders (id serial primary key, city text, price numeric(10, 2) check (price > 0))")?
+    let _ran2 = postgres_run(db, "create temp table orders (id serial primary key, city text, price numeric(10, 2) check (price > 0))")?
     let prices = ["12.50", "3.99"]
     # Both rows are kept, or neither.
     print(postgres_transaction(db, fn(open: Postgres) -> Result[Int, PostgresError]: add(open, "Oslo", prices))?)

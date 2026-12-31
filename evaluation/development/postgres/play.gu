@@ -55,7 +55,7 @@ fn talk(scenario: Text, db: Postgres) -> Result[Text, PostgresError]:
             set out = list_push(out, int_to_text(len(batch.rows)) + " " + to_text(batch.done))
             set done = batch.done
     else if scenario == "copy":
-        let ran1 = postgres_run(db, "create temp table c (a int, b text)")?
+        let _ran1 = postgres_run(db, "create temp table c (a int, b text)")?
         set out = list_push(out, int_to_text(postgres_copy_in(db, "copy c from stdin", bytes_from_text("1\tone\n2\t\\N\n"))?))
         set out = list_push(out, text_from_bytes_lossy(postgres_copy_out(db, "copy c to stdout")?))
         match postgres_copy_in(db, "copy c from stdin", bytes_from_text("x\tone\n")):
@@ -64,7 +64,7 @@ fn talk(scenario: Text, db: Postgres) -> Result[Text, PostgresError]:
             Err(problem):
                 set out = list_push(out, told(problem) + " " + problem.context)
     else if scenario == "transaction":
-        let ran2 = postgres_begin(db)?
+        let _ran2 = postgres_begin(db)?
         match postgres_execute(db, "select 1/0"):
             Ok(_count):
                 set out = list_push(out, "divided")
@@ -76,7 +76,7 @@ fn talk(scenario: Text, db: Postgres) -> Result[Text, PostgresError]:
             Err(problem):
                 set out = list_push(out, told(problem))
     else if scenario == "channel":
-        let ran3 = postgres_listen(db, "news")?
+        let _ran3 = postgres_listen(db, "news")?
         set out = list_push(out, shown(postgres_notify(db, "news", "one")?))
     return Ok(text_join(out, " | "))
 
