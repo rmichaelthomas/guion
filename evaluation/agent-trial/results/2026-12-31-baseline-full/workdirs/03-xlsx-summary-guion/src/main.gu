@@ -1,0 +1,115 @@
+import "std:workbook"
+import "std:text"
+
+record Tally:
+    rows: Int
+    total: Int
+
+# An empty text is treated the same as a cell that is not there.
+fn has_value(value: CellValue) -> Bool:
+    match value:
+        EmptyCell:
+            return false
+        TextCell(text):
+            return text != ""
+        NumberCell(_):
+            return true
+        BoolCell(_):
+            return true
+        DateCell(_):
+            return true
+        ErrorCell(_):
+            return true
+
+fn amount_of(value: CellValue) -> Result[Int, Text]:
+    match value:
+        EmptyCell:
+            return Ok(0)
+        NumberCell(number):
+            return Ok(float_to_int(number))
+        TextCell(text):
+            if text_trim(text) == "":
+                return Ok(0)
+            match text_parse_int(text_trim(text)):
+                Ok(parsed):
+                    return Ok(parsed)
+                Err(_):
+                    return Err("Amount is not a whole number: " + text)
+        DateCell(serial):
+            # A whole number shown with a date format.
+            match date_to_serial(serial):
+                Ok(days):
+                    return Ok(float_to_int(days))
+                Err(problem):
+                    return Err(to_text(problem))
+        BoolCell(_):
+            return Err("Amount holds a true/false value")
+        ErrorCell(code):
+            return Err("Amount holds an error: " + code)
+
+fn tally(sheet: Sheet) -> Result[Tally, Text]:
+    var amount_column = -1
+    for cell in sheet.cells:
+        if cell.row == 0:
+            if cell_value_text(cell.value) == "Amount":
+                set amount_column = cell.column
+    var seen: Map[Int, Bool] = {}
+    var rows = 0
+    var total = 0
+    for cell in sheet.cells:
+        if cell.row > 0 and has_value(cell.value):
+            if cell.row not in seen:
+                set seen[cell.row] = true
+                set rows = rows + 1
+            if cell.column == amount_column:
+                match amount_of(cell.value):
+                    Ok(amount):
+                        set total = total + amount
+                    Err(message):
+                        return Err(message)
+    if amount_column < 0 and rows > 0:
+        return Err("no Amount column in the header row")
+    return Ok(Tally(rows, total))
+
+fn summarize(data: Bytes) -> Result[Text, Text]:
+    let defaults = workbook_limits_default()
+    # A worksheet can have far more cells than the default ceiling of 2,000,000.
+    let limits = WorkbookLimits(defaults.max_bytes, defaults.max_part_bytes, 20000000, defaults.max_sheets, defaults.max_styles, defaults.max_text_bytes)
+    match workbook_read_limited(data, limits):
+        Err(problem):
+            return Err(to_text(problem))
+        Ok(book):
+            var output = "| sheet | rows | total |\n|---|---:|---:|\n"
+            var rows = 0
+            var total = 0
+            for sheet in book.sheets:
+                match tally(sheet):
+                    Err(message):
+                        return Err(sheet.name + ": " + message)
+                    Ok(result):
+                        set output = output + f"| {sheet.name} | {result.rows} | {result.total} |\n"
+                        set rows = rows + result.rows
+                        set total = total + result.total
+            return Ok(output + f"| **all** | {rows} | {total} |\n")
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 2:
+        print("usage: sales.xlsx summary.md")
+        return 2
+    match read_bytes(arguments[0]):
+        Err(problem):
+            print(file_error_code(problem))
+            return 1
+        Ok(data):
+            match summarize(data):
+                Err(message):
+                    print(message)
+                    return 1
+                Ok(report):
+                    match write_text(arguments[1], report):
+                        Err(problem):
+                            print(file_error_code(problem))
+                            return 1
+                        Ok(_):
+                            return 0

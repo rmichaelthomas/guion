@@ -1,0 +1,31 @@
+{
+ "task": "06-web-service",
+ "language": "python",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:http_server",
+  "std:json"
+ ],
+ "wall_seconds": 20.1,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "06-web-service-python.agent.jsonl",
+ "turns": 5,
+ "tokens": {
+  "input": 8,
+  "output": 2909,
+  "cache_read": 33709,
+  "cache_creation": 5043
+ },
+ "cost_usd": 0.052648900000000005,
+ "duration_ms": 19617,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

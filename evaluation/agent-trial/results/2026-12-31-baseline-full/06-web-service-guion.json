@@ -1,0 +1,37 @@
+{
+ "task": "06-web-service",
+ "language": "guion",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:http_server",
+  "std:json"
+ ],
+ "wall_seconds": 859.1,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "06-web-service-guion.agent.jsonl",
+ "turns": 19,
+ "tokens": {
+  "input": 34,
+  "output": 8988,
+  "cache_read": 458400,
+  "cache_creation": 34602
+ },
+ "cost_usd": 0.274196,
+ "duration_ms": 858544,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 3,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:38:15: error[E_SYNTAX]: expected an expression"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

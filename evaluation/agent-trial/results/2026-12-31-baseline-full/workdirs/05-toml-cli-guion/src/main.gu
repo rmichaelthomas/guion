@@ -1,0 +1,128 @@
+import "std:toml"
+import "std:json"
+import "std:text"
+
+record Service:
+    name: Text
+    port: Int
+    enabled: Bool
+    tags: List[Text]
+    cost_cents: Int
+
+fn load_services(path: Text) -> Result[List[Service], Text]:
+    match read_text(path):
+        Err(problem):
+            return Err("cannot read " + path + ": " + file_error_code(problem))
+        Ok(source):
+            match parse_services(source):
+                Ok(services):
+                    return Ok(services)
+                Err(message):
+                    return Err("invalid config " + path + ": " + message)
+
+fn parse_services(source: Text) -> Result[List[Service], Text]:
+    match toml_parse(source):
+        Err(problem):
+            return Err(problem.message)
+        Ok(document):
+            # A file with no services has no `service` key at all.
+            if not toml_has(document, ["service"]):
+                let none: List[Service] = []
+                return Ok(none)
+            match toml_get_json(document, ["service"]):
+                Err(problem):
+                    return Err(problem.message)
+                Ok(tables):
+                    match decode_services(tables):
+                        Ok(services):
+                            return Ok(services)
+                        Err(problem):
+                            return Err(json_error_message(problem))
+
+fn decode_services(tables: Json) -> Result[List[Service], JsonError]:
+    var services: List[Service] = []
+    for index in range(0, json_len(tables)):
+        let table = json_index_safe(tables, index)?
+        let tag_array = json_get_safe(table, "tags")?
+        var tags: List[Text] = []
+        for position in range(0, json_len(tag_array)):
+            let item = json_index_safe(tag_array, position)?
+            set tags = list_push(tags, json_text_safe(item)?)
+        let enabled = json_get_safe(table, "enabled")?
+        let service = Service(
+            name=json_get_text_safe(table, "name")?,
+            port=json_get_int_safe(table, "port")?,
+            enabled=json_bool_safe(enabled)?,
+            tags=tags,
+            cost_cents=json_get_int_safe(table, "cost_cents")?,
+        )
+        set services = list_push(services, service)
+    return Ok(services)
+
+fn list_services(services: List[Service], tag: Option[Text]) -> Int:
+    for service in services:
+        var wanted = true
+        match tag:
+            Some(value):
+                set wanted = value in service.tags
+            None:
+                pass
+        if wanted:
+            var state = "off"
+            if service.enabled:
+                set state = "on"
+            print(service.name + " " + int_to_text(service.port) + " " + state)
+    return 0
+
+fn show_service(services: List[Service], name: Text) -> Int:
+    for service in services:
+        if service.name == name:
+            var enabled = "false"
+            if service.enabled:
+                set enabled = "true"
+            print("name=" + service.name)
+            print("port=" + int_to_text(service.port))
+            print("enabled=" + enabled)
+            print("tags=" + text_join(service.tags, ","))
+            print("cost_cents=" + int_to_text(service.cost_cents))
+            return 0
+    print("unknown service: " + name)
+    return 2
+
+fn total_cost(services: List[Service], enabled_only: Bool) -> Int:
+    var total = 0
+    for service in services:
+        if service.enabled or not enabled_only:
+            set total = total + service.cost_cents
+    print(total)
+    return 0
+
+fn usage() -> Int:
+    eprint("usage: --config FILE (list [--tag TAG] | show NAME | total [--enabled-only])")
+    return 1
+
+fn run_command(services: List[Service], command: Text, rest: List[Text]) -> Int:
+    if command == "list":
+        if len(rest) == 0:
+            return list_services(services, None)
+        if len(rest) == 2 and rest[0] == "--tag":
+            return list_services(services, Some(rest[1]))
+    if command == "show" and len(rest) == 1:
+        return show_service(services, rest[0])
+    if command == "total":
+        if len(rest) == 0:
+            return total_cost(services, false)
+        if len(rest) == 1 and rest[0] == "--enabled-only":
+            return total_cost(services, true)
+    return usage()
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) < 3 or arguments[0] != "--config":
+        return usage()
+    match load_services(arguments[1]):
+        Ok(services):
+            return run_command(services, arguments[2], args_from(3))
+        Err(message):
+            eprint(message)
+            return 1

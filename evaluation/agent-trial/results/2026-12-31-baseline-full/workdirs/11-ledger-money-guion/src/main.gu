@@ -1,0 +1,107 @@
+import "std:csv"
+import "std:regex"
+import "std:text"
+
+# An exact decimal: coefficient / 10^scale.
+record Number:
+    coefficient: Int
+    scale: Int
+
+fn pow10(n: Int) -> Int:
+    return unwrap(text_parse_int_radix("1" + text_repeat("0", n), 10))
+
+fn parse_number(text: Text) -> Number:
+    let found = regex_find("^([+-]?)([0-9]*)(?:\\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$", text_trim(text))
+    let parts = unwrap(unwrap(found))
+    let digits = unwrap(text_parse_int_radix(parts[2] + parts[3], 10))
+    var coefficient = digits
+    if parts[1] == "-":
+        set coefficient = -digits
+    var scale = len(parts[3])
+    if parts[4] != "":
+        set scale = scale - unwrap(text_parse_int_radix(text_replace(parts[4], "+", ""), 10))
+    if scale < 0:
+        return Number(coefficient * pow10(-scale), 0)
+    return Number(coefficient, scale)
+
+# amount * rate in whole cents, ties going to the even cent.
+fn product_cents(amount: Number, rate: Number) -> Int:
+    let product = amount.coefficient * rate.coefficient
+    let scale = amount.scale + rate.scale
+    if scale <= 2:
+        return product * pow10(2 - scale)
+    let divisor = pow10(scale - 2)
+    let quotient = product // divisor
+    let twice = 2 * (product % divisor)
+    if twice > divisor or (twice == divisor and quotient % 2 != 0):
+        return quotient + 1
+    return quotient
+
+fn format_cents(cents: Int) -> Text:
+    var sign = ""
+    var value = cents
+    if cents < 0:
+        set sign = "-"
+        set value = -cents
+    var fraction = to_text(value % 100)
+    if len(fraction) == 1:
+        set fraction = "0" + fraction
+    return sign + to_text(value // 100) + "." + fraction
+
+fn column(header: List[Text], name: Text) -> Int:
+    var index = 0
+    while index < len(header):
+        # A UTF-8 byte-order mark may precede the first name.
+        if text_ends_with(text_trim(header[index]), name):
+            return index
+        set index = index + 1
+    assert(false)
+    return -1
+
+fn main() -> Int:
+    let reader = unwrap(csv_open_reader(args()[0]))
+    let header = unwrap(unwrap(csv_next_row(reader))).fields
+    let account_at = column(header, "account")
+    let amount_at = column(header, "amount")
+    let rate_at = column(header, "rate")
+
+    var totals: Map[Text, Int] = {}
+    var reading = true
+    while reading:
+        let next = unwrap(csv_next_row(reader))
+        if is_some(next):
+            let fields = unwrap(next).fields
+            # Skip blank lines.
+            if len(fields) > 1:
+                let account = fields[account_at]
+                let cents = product_cents(parse_number(fields[amount_at]), parse_number(fields[rate_at]))
+                var previous = 0
+                if map_has(totals, account):
+                    set previous = unwrap(map_get(totals, account))
+                set totals = map_set(totals, account, previous + cents)
+        else:
+            set reading = false
+
+    var grand = 0
+    for account in sort(map_keys(totals)):
+        let total = unwrap(map_get(totals, account))
+        print(account + " " + format_cents(total))
+        set grand = grand + total
+    print("TOTAL " + format_cents(grand))
+    return 0
+
+fn test_ties_go_to_even() -> Unit:
+    let one = parse_number("1")
+    assert(product_cents(parse_number("0.125"), one) == 12)
+    assert(product_cents(parse_number("0.135"), one) == 14)
+    assert(product_cents(parse_number("-0.125"), one) == -12)
+    assert(product_cents(parse_number("-0.135"), one) == -14)
+
+fn test_exact_beyond_34_digits() -> Unit:
+    let amount = parse_number("1000000000000000000000000000000000000.005")
+    let rate = parse_number("1.0000000000000000000000000000000000000001")
+    assert(format_cents(product_cents(amount, rate)) == "1000000000000000000000000000000000000.01")
+
+fn test_format() -> Unit:
+    assert(format_cents(0) == "0.00")
+    assert(format_cents(-5) == "-0.05")

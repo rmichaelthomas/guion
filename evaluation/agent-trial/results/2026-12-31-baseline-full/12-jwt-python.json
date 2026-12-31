@@ -1,0 +1,33 @@
+{
+ "task": "12-jwt",
+ "language": "python",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:crypto",
+  "std:encoding",
+  "std:json",
+  "std:text"
+ ],
+ "wall_seconds": 19.6,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "12-jwt-python.agent.jsonl",
+ "turns": 5,
+ "tokens": {
+  "input": 8,
+  "output": 2841,
+  "cache_read": 34393,
+  "cache_creation": 5136
+ },
+ "cost_usd": 0.0524093,
+ "duration_ms": 19063,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 0,
+ "cases": 7,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

@@ -1,0 +1,11 @@
+[project]
+name = "summary"
+version = "0.1.0"
+entry = "src/main.gu"
+
+# The defaults are too small for a large workbook.
+[runtime]
+max_file_bytes = 268435456
+max_text_bytes = 134217728
+max_collection_items = 20000000
+allocation_limit_bytes = 4294967296

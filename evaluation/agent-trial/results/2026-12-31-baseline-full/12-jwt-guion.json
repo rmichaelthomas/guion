@@ -1,0 +1,42 @@
+{
+ "task": "12-jwt",
+ "language": "guion",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:crypto",
+  "std:encoding",
+  "std:json",
+  "std:text"
+ ],
+ "wall_seconds": 74.1,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "12-jwt-guion.agent.jsonl",
+ "turns": 22,
+ "tokens": {
+  "input": 34,
+  "output": 9441,
+  "cache_read": 390420,
+  "cache_creation": 26423
+ },
+ "cost_usd": 0.23921199999999998,
+ "duration_ms": 73677,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 4,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 7,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:15:14: error[E_STRING_ESCAPE]: Unicode escapes must use braces with hexadecimal digits",
+  "src/main.gu:8:29: error[E_NAME_UNKNOWN]: unknown function `str`",
+  "src/main.gu:94:42: error[E_STRING_ESCAPE]: unsupported string escape",
+  "src/main.gu:10:9: error[E_STMT_EXPR]: to change a value write `set` first: `set end = ...`"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

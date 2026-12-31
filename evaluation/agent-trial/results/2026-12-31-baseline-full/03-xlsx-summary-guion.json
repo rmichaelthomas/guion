@@ -1,0 +1,51 @@
+{
+ "task": "03-xlsx-summary",
+ "language": "guion",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:workbook"
+ ],
+ "wall_seconds": 81.5,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "03-xlsx-summary-guion.agent.jsonl",
+ "turns": 20,
+ "tokens": {
+  "input": 40,
+  "output": 9016,
+  "cache_read": 650826,
+  "cache_creation": 40255
+ },
+ "cost_usd": 0.3163426000000001,
+ "duration_ms": 81094,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 4,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "/private/var/folders/r9/60ct76ks20z0_j2dznkytq940000gn/T/trial-work-1fzcpwkr/probe/src/main.gu:10:21: error[E_MATCH_PATTERN]: `Nope` is not a variant of any enum; expected Some(name), None, Ok(name), Err(name) or an enum variant",
+  "src/main.gu:6:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `nofield`",
+  "kind: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `kind`",
+  "number: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `number`",
+  "text: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `text`",
+  "boolean: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `boolean`",
+  "bool: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `bool`",
+  "flag: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `flag`",
+  "error: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `error`",
+  "formula: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `formula`",
+  "date: src/main.gu:3:11: error[E_FIELD_UNKNOWN]: record `CellValue` has no field `date`",
+  "src/main.gu:3:5: error[E_MATCH_MISSING_VARIANT]: match on `CellValue` does not handle `NumberCell`, `TextCell`, `BoolCell`, `DateCell`, `ErrorCell`",
+  "/private/var/folders/r9/60ct76ks20z0_j2dznkytq940000gn/T/trial-work-1fzcpwkr/src/main.gu:57:17: error[E_MATCH_PATTERN]: `_` is not a variant of any enum; expected Some(name), None, Ok(name), Err(name) or an enum variant",
+  "src/main.gu:28:23: error[E_NAME_UNKNOWN]: unknown function `int`",
+  "src/main.gu:30:16: error[E_NAME_UNKNOWN]: unknown function `trim`",
+  "src/main.gu:100:11: runtime error[R_FILE_LIMIT]: file `e.xlsx` exceeds the configured byte limit"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}
