@@ -1,8 +1,9 @@
+# std:formula_types: the values and error names of std:formula.
 import "std:decimal"
 import "std:types"
 import "std:formula2_registry"
 
-# std:formula_types: the values, records and error names of std:formula. formula.gu re-exports this
+# the values, records and error names of std:formula. formula.gu re-exports this
 # module; read formula.gu's header for the contract.
 
 pub record FValue:

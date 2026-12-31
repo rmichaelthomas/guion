@@ -1,4 +1,6 @@
+# std:http: HTTP requests (GET and others) and responses.
 pub import "std:http_types"
 
+# The response body parsed as JSON.
 pub fn http_response_json(response: HttpResponse) -> Result[Json, StdError]:
     return http_response_json_bytes(response)

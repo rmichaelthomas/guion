@@ -2,7 +2,7 @@
 
 This guide is for an agent that needs to build a small program in Guion without relying on this conversation. Guion is pre-release; the [current status](../status.md) describes what is and is not verified.
 
-For a compact, single-file syntax, signature, effect, error-code, and recipe reference, see the [Guion agent reference](guion-reference.md).
+Read the [core reference](guion-core.md) first: the whole language, the common built-ins and every standard-library module on one page. Everything else is one command away: `guion doc --list`, `guion doc std:MODULE` and `guion doc NAME`. The [full agent reference](guion-reference.md) has every signature, the error codes and the recipes in one file; search it rather than reading it through.
 
 ## Get the `guion` command
 

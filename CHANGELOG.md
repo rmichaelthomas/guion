@@ -4,12 +4,24 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- `guion doc --list` lists the standard-library modules with what each is for, and `guion doc NAME` prints one function or record. `guion doc std:MODULE` says what a function does where its source or the built-in table says, which covers every function of `std:csv`, `std:toml`, `std:json`, `std:sqlite` and `std:http`.
+- A one-page core reference for coding agents, `docs/agents/guion-core.md` (19 KB): the language, the common built-ins and every standard-library module. `guion mcp`'s `guion_reference` tool returns it unless a section or `full` is asked for.
+- `guion mcp`: a Model Context Protocol server over stdio with tools for the reference, standard-library documentation, `check`, `fmt` and `inspect`. It runs no program.
+- A Claude Code skill for writing Guion (`distribution/agents/claude-skill`).
+- Scripts that build pip and npm packages from a release's archives, and a workflow, started by hand, that would publish them and a container image. Nothing has been published and the workflow has not been run.
+- Static Linux (musl) builds, a minimal container image, and a `get-guion.sh` that picks the static archive on musl systems. The workflow that builds them has not been run.
+- Fixed: a `guion` started through a symbolic link, as `uv tool install` and pipx make, finds its standard library.
+- Fixed: `guion package` run from an installed release puts the Rust licence notices in the package.
+- Fixed: release archives made on macOS no longer carry `._` metadata files. Release 0.17.0's macOS archive has 140 of them.
+- Fixed: Guion links on musl Linux.
+- Fixed: `guion package` works with a statically linked `guion`, without `readelf` or `ldd`.
 - New module `std:postgres`: a PostgreSQL client written in Guion, with no outside library. It signs in with SCRAM-SHA-256 (with channel binding), MD5, a password in the clear or a client certificate, over TLS or not, from parts or a `postgres://` address; runs statements with parameters, prepared statements and several statements at once; reads booleans, numbers, `numeric`, text, `bytea`, dates and times, `uuid`, JSON and arrays, with NULL as `None`; and has transactions, results a batch at a time, COPY in both directions, LISTEN and NOTIFY, deadlines and cancelling. A refusal is a `PostgresError` with the SQLSTATE and everything else the server said. Reaching a server needs the same grant as `tcp_connect`. The package name `postgres` is reserved. See [the reference](docs/reference.md).
 - `std:net` starts TLS on a connection that is already open (artifact format 119): `tls_upgrade`, `tls_upgrade_unverified`, which accepts any certificate, and `tls_server_end_point`, the channel binding of RFC 5929.
 - Fixed: on macOS, reading from a connection the other end had reset gave `cannot configure socket` and lost what had arrived before the reset. It is read now.
 - `std:crypto` gains `crypto_pbkdf2_sha256(password, salt, iterations, length)` and `crypto_md5(data)`, for formats and protocols that ask for them.
-- A call that ends in `?` can stand on a line by itself when its `Ok` value is `Unit`: `save(record)?`. It was `E_STMT_EXPR`; with any other `Ok` value it still is, and the message shows the `let` form.
+- A call that ends in `?` can stand on a line by itself: `save(record)?` gives the error back and drops the value. It was `E_STMT_EXPR`.
 - A function returning `Unit` may use a bare `return`.
+- `let _ = value` throws the value away and may be written again in the same function, as may `for _ in`. `_` cannot be read; before, a single `let _` or `for _` could be. A second one was `E_NAME_DUPLICATE`.
 - `guion lint` does not report an unused local whose name starts with `_`.
 - A `match` on an enum may end with a `_` arm for the variants not named. A `_` arm after every variant is the lint warning `W_REDUNDANT_CATCH_ALL`.
 - New module `std:jwt`: signs compact JWS tokens with HS256, HS384, HS512 and EdDSA, and verifies those and RS256 and ES256, against a list of algorithms and a time that the caller gives. It does not sign with RS256 or ES256.

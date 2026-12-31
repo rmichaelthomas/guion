@@ -1,8 +1,9 @@
+# std:vcard: read and write vCard contacts.
 pub import "std:http_types"
 import "std:text"
 import "std:encoding"
 
-# std:vcard: contact cards (written in Guion). vCard 3.0 (RFC 2426), 4.0 (RFC 6350) and 2.1 as
+# contact cards (written in Guion). vCard 3.0 (RFC 2426), 4.0 (RFC 6350) and 2.1 as
 # Outlook and older telephones write it: quoted-printable values, a CHARSET on one property, types
 # written without TYPE=, and base64 pictures that end at an empty line.
 #

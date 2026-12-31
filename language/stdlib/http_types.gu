@@ -1,3 +1,4 @@
+# std:http_types: the record types std:http shares.
 # Shared record definitions used by std:http and the compatibility std:types facade.
 pub record StdError:
     code: Text

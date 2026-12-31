@@ -175,7 +175,13 @@ fn handshake_lists_the_tools() {
 #[test]
 fn reference_and_doc() {
     let mut server = Server::start("doc", &[]);
-    let (whole, is_error) = server.tool("guion_reference", json!({}));
+    let (core, is_error) = server.tool("guion_reference", json!({}));
+    assert!(
+        !is_error && core.starts_with("# Guion core reference"),
+        "{core}"
+    );
+    assert!(core.len() <= 32 * 1024);
+    let (whole, is_error) = server.tool("guion_reference", json!({"section": "full"}));
     assert!(!is_error);
     assert!(whole.contains("## Builtin signatures"));
     let (section, _) = server.tool("guion_reference", json!({"section": "effects and grants"}));

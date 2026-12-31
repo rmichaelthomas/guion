@@ -1,3 +1,4 @@
+# std:types: StdError and other shared records.
 import "std:time"
 pub import "std:http_types"
 
@@ -100,20 +101,26 @@ pub record CalendarEvent:
     all_day: Bool
     recurrence_rule: Option[Text]
 
+# A StdError with a code and a message.
 pub fn std_error(code: Text, message: Text) -> StdError:
     return StdError(code, message, "", 0, 0)
 
+# An SQL NULL for a `?` value.
 pub fn sql_null() -> SqlValue:
     return SqlValue("null", 0, 0.0, "", bytes_from_text(""))
 
+# An integer for a `?` value.
 pub fn sql_integer(value: Int) -> SqlValue:
     return SqlValue("integer", value, 0.0, "", bytes_from_text(""))
 
+# A float for a `?` value.
 pub fn sql_real(value: Float64) -> SqlValue:
     return SqlValue("real", 0, value, "", bytes_from_text(""))
 
+# Text for a `?` value.
 pub fn sql_text(value: Text) -> SqlValue:
     return SqlValue("text", 0, 0.0, value, bytes_from_text(""))
 
+# Bytes for a `?` value.
 pub fn sql_blob(value: Bytes) -> SqlValue:
     return SqlValue("blob", 0, 0.0, "", value)

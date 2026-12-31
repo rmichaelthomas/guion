@@ -47,12 +47,27 @@ CLAUDE_CMD = (
     f"--permission-mode acceptEdits --permission-prompts none --tools {TOOLS} --allowedTools {TOOLS}"
 )
 
+# What HOW-TO-RUN.md says about the file copied in as GUION-REFERENCE.md, by --reference.
+REFERENCES = {
+    "core": (
+        "guion-core.md",
+        """`GUION-REFERENCE.md`
+in this folder is the core language reference: read it. `guion doc --list` lists the
+standard-library modules, `guion doc std:MODULE` prints one module's functions and records,
+and `guion doc NAME` prints one function.""",
+    ),
+    "full": (
+        "guion-reference.md",
+        """`GUION-REFERENCE.md`
+in this folder is the language reference (it is long; search it). `guion doc std:MODULE`
+prints one standard-library module's functions and records.""",
+    ),
+}
+
 HOW_TO_RUN = {
     "guion": """# How your program is run
 
-You are writing it in Guion. The `guion` command is on your PATH. `GUION-REFERENCE.md`
-in this folder is the language reference (it is long; search it). `guion doc std:MODULE`
-prints one standard-library module's functions and records.
+You are writing it in Guion. The `guion` command is on your PATH. {reference_note}
 
     guion new DIR        # creates a project; DIR must not exist yet
     guion check .        # compile and report problems
@@ -440,7 +455,7 @@ def agent_environment(language, bin_dir):
     return env
 
 
-def prepare(task, language):
+def prepare(task, language, reference):
     workdir = Path(tempfile.mkdtemp(prefix="trial-work-"))
     shutil.copy(task["dir"] / "brief.md", workdir / "brief.md")
     shutil.copytree(task["dir"] / "public", workdir / "public")
@@ -453,8 +468,9 @@ def prepare(task, language):
     shown = "".join(g + " " for g in grants)
     text = HOW_TO_RUN[language]
     if language == "guion":
-        text = text.format(grants=shown, grant_note=note)
-        shutil.copy(REPO / "docs" / "agents" / "guion-reference.md", workdir / "GUION-REFERENCE.md")
+        source, reference_note = REFERENCES[reference]
+        text = text.format(grants=shown, grant_note=note, reference_note=reference_note)
+        shutil.copy(REPO / "docs" / "agents" / source, workdir / "GUION-REFERENCE.md")
     (workdir / "HOW-TO-RUN.md").write_text(text, encoding="utf-8")
     return workdir
 
@@ -464,13 +480,14 @@ def run_one(task, language, options, guion, bin_dir, out_dir, forbidden):
         "task": task["id"],
         "language": language,
         "model": options.model,
+        "reference": options.reference if language == "guion" else None,
         "stub": options.stub_mode if options.dry_run else None,
         "needs": task.get("needs", []),
     }
     if language == "guion" and task.get("guion_blocked_by"):
         record.update(passed=False, blocked_by=task["guion_blocked_by"])
         return record
-    workdir = prepare(task, language)
+    workdir = prepare(task, language, options.reference)
     try:
         if options.dry_run:
             template = f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'stub_agent.py'))} --task-dir {{task_dir}} --language {{language}} --mode {options.stub_mode}"
@@ -552,7 +569,7 @@ def summary(records, info):
     lines = [f"# Agent trial: {info['label']}", ""]
     if info["stub"]:
         lines += [f"**STUB RUN ({info['stub']}): no model ran. These numbers say nothing about agents.**", ""]
-    lines += [f"- model: {info['model']}", f"- guion: {info['guion_version']}", f"- date: {info['date']}", ""]
+    lines += [f"- model: {info['model']}", f"- Guion reference copied in: {info['reference']}", f"- guion: {info['guion_version']}", f"- date: {info['date']}", ""]
     lines += [
         "| task | language | pass | hidden cases passed | turns | tokens (all kinds) | output tokens | cost USD | wall s | notes |",
         "|---|---|---|---|---|---|---|---|---|---|",
@@ -630,6 +647,7 @@ def main():
     parser.add_argument("--tasks", help="comma-separated ids or numbers, default all")
     parser.add_argument("--languages", default="guion,python")
     parser.add_argument("--model", default="sonnet")
+    parser.add_argument("--reference", choices=tuple(REFERENCES), default="core", help="which Guion reference the agent is given")
     parser.add_argument("--label", default="run")
     parser.add_argument("--agent-cmd", default=CLAUDE_CMD, help="command template run in the working folder")
     parser.add_argument("--agent-timeout", type=int, default=1800, help="seconds per agent run")
@@ -670,6 +688,7 @@ def main():
             "label": options.label,
             "date": date,
             "model": options.model,
+            "reference": options.reference,
             "guion_version": version,
             "stub": options.stub_mode if options.dry_run else None,
         }

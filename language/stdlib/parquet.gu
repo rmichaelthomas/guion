@@ -1,6 +1,7 @@
+# std:parquet: read and write Parquet files.
 pub import "std:http_types"
 
-# std:parquet: Parquet files, read and written natively (artifact format 96; nested columns, bytes
+# Parquet files, read and written natively (artifact format 96; nested columns, bytes
 # columns and encryption at format 112).
 #
 # The reader decodes a file row group by row group straight into typed columns, the shape

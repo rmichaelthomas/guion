@@ -1,9 +1,10 @@
+# std:cms: sign and verify CMS SignedData with Ed25519.
 import "std:types"
 pub import "std:http_types"
 import "std:crypto"
 import "std:text"
 
-# std:cms: CMS SignedData (RFC 5652) signed with Ed25519 (RFC 8410, RFC 8419), detached content, the
+# CMS SignedData (RFC 5652) signed with Ed25519 (RFC 8410, RFC 8419), detached content, the
 # signer named by subjectKeyIdentifier. Written in Guion over std:crypto; no artifact format.
 #
 # cms_sign_detached(content, seed, signing_time_ms, certificate) signs `content` without carrying it:

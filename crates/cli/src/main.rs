@@ -714,11 +714,25 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         return Err(format!("unknown command `{command}`\n{USAGE}"));
     }
     if command == "doc"
-        && args[1..]
-            .iter()
-            .any(|arg| arg == "--all" || arg.starts_with("std:"))
+        && args[1..].iter().any(|arg| {
+            arg == "--all" || arg == "--list" || (arg.starts_with("std:") && !arg.contains('.'))
+        })
     {
         return doc_standard_library(&args[1..]);
+    }
+    // `guion doc NAME`: a word that names no file is a function or record to look up.
+    if command == "doc" {
+        if let [target] = &args[1..] {
+            let word = !target.is_empty()
+                && target
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_');
+            let symbol_in_a_module = target.starts_with("std:") && target.contains('.');
+            if symbol_in_a_module || (word && !Path::new(target).exists()) {
+                println!("{}", mcp::doc_text(target)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
     }
     let mut json_run = false;
     let mut no_source_cache = false;
@@ -4117,6 +4131,42 @@ fn parse_deprecation_comment(line: &str) -> Option<(String, String)> {
         .then(|| (since.to_owned(), replacement.to_owned()))
 }
 
+/// What each public function does: the first sentence of the block of `#` lines directly above its
+/// `pub fn`.
+fn function_summaries(source: &str) -> BTreeMap<String, String> {
+    let lines = logical_lines(source)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
+    let mut summaries = BTreeMap::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(signature) = line.trim_start().strip_prefix("pub fn ") else {
+            continue;
+        };
+        let name = signature
+            .split(['(', '['])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let mut block = lines[..index]
+            .iter()
+            .rev()
+            .map(|above| above.trim())
+            .take_while(|above| above.starts_with('#'))
+            .filter(|above| parse_deprecation_comment(above).is_none())
+            .map(|above| above.trim_start_matches('#').trim())
+            .collect::<Vec<_>>();
+        block.reverse();
+        let text = block.join(" ");
+        let text = text.trim();
+        let first = text.find(". ").map_or(text, |end| &text[..=end]);
+        if !first.is_empty() {
+            summaries.insert(name.to_owned(), first.to_owned());
+        }
+    }
+    summaries
+}
+
 /// The deprecation markers of a module's public functions: name to (since, replacement). The
 /// marker is a comment line in the block of `#` lines directly above `pub fn`.
 fn function_deprecations(source: &str) -> BTreeMap<String, (String, String)> {
@@ -4297,8 +4347,15 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         });
     }
     let deprecations = function_deprecations(&module_text);
+    let summaries = function_summaries(&module_text);
     if let Some(functions) = report["functions"].as_array_mut() {
         for function in functions {
+            if let Some(summary) = function["name"]
+                .as_str()
+                .and_then(|name| summaries.get(name))
+            {
+                function["summary"] = guion_json::json!(summary);
+            }
             let marker = function["name"]
                 .as_str()
                 .and_then(|name| deprecations.get(name))
@@ -4310,9 +4367,10 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
     }
     report["python_functions"] = guion_json::json!([]);
     report["builtins"] = guion_json::Value::Array(lsp::module_builtins(name));
-    // The module's one-line summary: a leading `# std:NAME: ...` comment line, if it has one.
+    // The module's summary: its leading `# std:NAME: ...` comment lines, the first being the
+    // one `guion doc --list` shows.
     let summary_prefix = format!("# std:{name}: ");
-    if let Some(summary) = module_text
+    let summary = module_text
         .lines()
         .take_while(|line| {
             line.starts_with('#')
@@ -4320,14 +4378,36 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
                 || line.starts_with("pub import ")
                 || line.is_empty()
         })
-        .find_map(|line| line.strip_prefix(summary_prefix.as_str()))
-    {
-        report["summary"] = guion_json::json!(summary.trim());
+        .filter_map(|line| line.strip_prefix(summary_prefix.as_str()))
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !summary.is_empty() {
+        report["summary"] = guion_json::json!(summary);
     }
     Ok(report)
 }
 
-/// `guion doc std:NAME [--json]` and `guion doc --all --json`.
+/// One line for each shipped module: its name and what it is for. The parts of `std:formula`,
+/// which have no summary of their own to list, share one line.
+fn std_module_list(known: &[String]) -> Result<String, String> {
+    let root = compiler_driver::standard_library_root()
+        .ok_or_else(|| "no standard-library root was found".to_owned())?;
+    let mut lines = Vec::new();
+    for name in known {
+        let text = fs::read_to_string(source_module_path(&root.join(name)))
+            .map_err(|error| format!("cannot read std:{name}: {error}"))?;
+        let prefix = format!("# std:{name}: ");
+        let summary = text
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .unwrap_or_default();
+        lines.push(format!("std:{name}  {summary}").trim_end().to_owned());
+    }
+    Ok(lines.join("\n"))
+}
+
+/// `guion doc std:NAME [--json]`, `guion doc --list` and `guion doc --all --json`.
 fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     let json = args.iter().any(|arg| arg == "--json");
     let all = args.iter().any(|arg| arg == "--all");
@@ -4336,6 +4416,13 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
         .filter(|arg| !arg.starts_with("--"))
         .collect::<Vec<_>>();
     let known = shipped_std_module_names()?;
+    if args.iter().any(|arg| arg == "--list") {
+        if json || all || !targets.is_empty() {
+            return Err("usage: guion doc --list".into());
+        }
+        println!("{}", std_module_list(&known)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if all {
         if !json || !targets.is_empty() {
             return Err("usage: guion doc --all --json".into());
@@ -4366,7 +4453,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     }
     let [target] = targets.as_slice() else {
         return Err(
-            "usage: guion doc [--json] <std:MODULE|source.gu> | guion doc --all --json".into(),
+            "usage: guion doc [--json] <std:MODULE|source.gu> | guion doc NAME | guion doc --list | guion doc --all --json".into(),
         );
     };
     let name = target.strip_prefix("std:").unwrap_or_default();
@@ -4400,9 +4487,18 @@ fn std_report_text(report: &guion_json::Value) -> String {
     }
     for function in report["functions"].as_array().into_iter().flatten() {
         lines.push(api_function_line(function));
+        if let Some(summary) = function["summary"].as_str() {
+            lines.push(format!("    {summary}"));
+        }
     }
     for builtin in report["builtins"].as_array().into_iter().flatten() {
-        println!("built in: {}", builtin["signature"].as_str().unwrap_or("?"));
+        lines.push(format!(
+            "built in: {}",
+            builtin["signature"].as_str().unwrap_or("?")
+        ));
+        if let Some(summary) = builtin["summary"].as_str() {
+            lines.push(format!("    {summary}"));
+        }
     }
     for record in report["records"].as_array().into_iter().flatten() {
         let fields = record["fields"]
@@ -4949,7 +5045,10 @@ pub(crate) fn declared_names(declaration: &str) -> Vec<&str> {
     } else {
         vec![first]
     };
-    names.into_iter().filter(|name| !name.is_empty()).collect()
+    names
+        .into_iter()
+        .filter(|name| !name.is_empty() && *name != "_")
+        .collect()
 }
 
 /// Adds the names used in the holes of f-text whose opening quote is at `cursor`, and returns

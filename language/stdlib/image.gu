@@ -1,3 +1,4 @@
+# std:image: decode, encode and resize still images.
 # Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded, WebP written
 # lossless and decoded (lossy, lossless, alpha and animated), with the header of all of those, HEIC
 # and AVIF read without decoding (artifact format 118; pure, and the same in the browser VM).

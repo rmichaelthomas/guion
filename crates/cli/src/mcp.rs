@@ -9,6 +9,8 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 const REFERENCE: &str = include_str!("../../../docs/agents/guion-reference.md");
+/// The short reference, returned when no section is asked for.
+const CORE: &str = include_str!("../../../docs/agents/guion-core.md");
 
 /// Protocol revisions this server answers to; a client asking for another is offered the last.
 const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -158,7 +160,7 @@ fn initialize(params: &Value) -> Result<Value, Refusal> {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": "guion", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "Guion is a typed programming language. Read guion_reference (one section at a time) and guion_doc before writing code, then use guion_check on it. This server does not run programs: use `guion test` and `guion run` in a shell."
+        "instructions": "Guion is a typed programming language. Read guion_reference (with no argument it is the short core) before writing code, look names up with guion_doc, then use guion_check on it. This server does not run programs: use `guion test` and `guion run` in a shell."
     }))
 }
 
@@ -182,7 +184,8 @@ fn tools() -> Value {
         .collect::<Vec<_>>()
         .join("; ");
     let reference = format!(
-        "The Guion agent reference: syntax, builtins, standard-library signatures, effects and grants, error codes and recipes. The whole text is about {} KB, so give `section` (a heading). Sections: {headings}.",
+        "The Guion reference. With no argument, the core: the whole language, the common built-ins and every module in one line each, about {} KB; read it first. `section` gives one section of the full reference (about {} KB), and `full` gives all of it. Sections: {headings}.",
+        CORE.len() / 1000,
         REFERENCE.len() / 1000
     );
     let mut inspect = tool(
@@ -201,7 +204,7 @@ fn tools() -> Value {
     );
     json!([
         tool("guion_reference", &reference, json!({
-            "section": {"type": "string", "description": "A heading of the reference; omit for the whole text."}
+            "section": {"type": "string", "description": "A heading of the full or the core reference, or `full`; omit for the core."}
         })),
         tool("guion_doc", "Signatures from the standard library, as `guion doc std:MODULE` prints them. With no argument, lists the modules.", json!({
             "name": {"type": "string", "description": "A module (`std:json`), a symbol in it (`std:json.json_parse`), or a symbol alone (`json_parse`, `len`)."}
@@ -453,10 +456,14 @@ fn inspect(path: &str) -> Output {
 
 /// The reference's headings outside code blocks: level, title and where the heading starts.
 fn headings() -> Vec<(usize, &'static str, usize)> {
+    headings_of(REFERENCE)
+}
+
+fn headings_of(text: &'static str) -> Vec<(usize, &'static str, usize)> {
     let mut found = Vec::new();
     let mut at = 0;
     let mut fenced = false;
-    for line in REFERENCE.split_inclusive('\n') {
+    for line in text.split_inclusive('\n') {
         if line.starts_with("```") {
             fenced = !fenced;
         } else if !fenced {
@@ -474,8 +481,12 @@ fn headings() -> Vec<(usize, &'static str, usize)> {
 
 /// The text under a heading, up to the next heading of the same or a higher level.
 fn section(wanted: &str) -> Option<&'static str> {
+    section_of(REFERENCE, wanted).or_else(|| section_of(CORE, wanted))
+}
+
+fn section_of(text: &'static str, wanted: &str) -> Option<&'static str> {
     let wanted = wanted.trim_start_matches('#').trim();
-    let headings = headings();
+    let headings = headings_of(text);
     let index = headings
         .iter()
         .position(|(_, title, _)| title.eq_ignore_ascii_case(wanted))?;
@@ -483,14 +494,17 @@ fn section(wanted: &str) -> Option<&'static str> {
     let end = headings[index + 1..]
         .iter()
         .find(|(other, _, _)| *other <= level)
-        .map_or(REFERENCE.len(), |(_, _, at)| *at);
-    Some(&REFERENCE[start..end])
+        .map_or(text.len(), |(_, _, at)| *at);
+    Some(&text[start..end])
 }
 
 fn reference(wanted: Option<&str>) -> Output {
     let Some(wanted) = wanted else {
-        return Output::done(REFERENCE);
+        return Output::done(CORE);
     };
+    if wanted == "full" {
+        return Output::done(REFERENCE);
+    }
     match section(wanted) {
         Some(text) => Output::done(text.trim_end()),
         None => Output::failed(format!(
@@ -502,6 +516,16 @@ fn reference(wanted: Option<&str>) -> Output {
                 .collect::<Vec<_>>()
                 .join("\n")
         )),
+    }
+}
+
+/// What `guion doc NAME` prints for a function or record that `guion_doc` can find.
+pub(crate) fn doc_text(wanted: &str) -> Result<String, String> {
+    let output = doc(Some(wanted));
+    if output.is_error {
+        Err(output.text)
+    } else {
+        Ok(output.text)
     }
 }
 
@@ -562,25 +586,31 @@ fn symbol_lines(modules: &[String], symbol: &str) -> Result<Vec<String>, String>
         let path = crate::source_module_path(&root.join(module));
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("cannot read std:{module}: {error}"))?;
-        if !text
+        let declared = text
             .lines()
-            .any(|line| line.starts_with("pub ") && line.contains(symbol))
+            .any(|line| line.starts_with("pub ") && line.contains(symbol));
+        if !declared
+            && !crate::lsp::module_builtins(module)
+                .iter()
+                .any(|builtin| builtin["name"] == symbol)
         {
             continue;
         }
         let mut report = crate::std_module_report(module)?;
-        for kind in ["functions", "records"] {
+        for kind in ["functions", "builtins", "records"] {
             if let Some(entries) = report[kind].as_array_mut() {
                 entries.retain(|entry| entry["name"] == symbol);
             }
         }
         let text = crate::std_report_text(&report);
         let summary = usize::from(report["summary"].is_string());
-        lines.extend(
-            text.lines()
-                .skip(1 + summary)
-                .map(|line| format!("std:{module}: {line}")),
-        );
+        lines.extend(text.lines().skip(1 + summary).map(|line| {
+            if line.starts_with(' ') {
+                line.to_owned()
+            } else {
+                format!("std:{module}: {line}")
+            }
+        }));
     }
     Ok(lines)
 }

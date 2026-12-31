@@ -1,3 +1,4 @@
+# std:diff: what changed between two lists, texts or lists of paragraphs.
 # What changed between two versions of something: items, words or blocks, in plain Guion. Capabilities
 # required: none. The same two inputs give the same answer every time.
 #
