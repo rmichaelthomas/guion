@@ -289,7 +289,7 @@ fn an_absolute_path_is_denied_with_the_same_fix_as_the_other_file_operations() {
     let folder = scratch.0.clone();
     let source = format!(
         "import \"std:fs\"\nimport \"std:text\"\nfn main() -> Int:\n    match fs_set_mode(\"{0}\", 0o600):\n        Ok(_):\n            print(\"ok\")\n        Err(problem):\n            print(file_error_code(problem))\n    return 0\n",
-        outside.display()
+        outside.display().to_string().replace('\\', "\\\\")
     );
     let program = scratch.0.join("main.gu");
     std::fs::write(&program, source).unwrap();

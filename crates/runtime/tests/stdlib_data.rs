@@ -496,6 +496,13 @@ fn json_safe_accessors_keep_missing_null_and_boolean_types_distinct() {
     );
 }
 
+fn symlink_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
 #[test]
 fn fs_walk_is_sorted_bounded_and_does_not_follow_symlink_directories() {
     let root = std::env::temp_dir().join(format!("guion-walk-{}", std::process::id()));
@@ -506,42 +513,30 @@ fn fs_walk_is_sorted_bounded_and_does_not_follow_symlink_directories() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(root.join("z-dir/a.txt"), "a").unwrap();
     std::fs::write(outside.join("secret.txt"), "secret").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, root.join("a-link")).unwrap();
+    symlink_dir(&outside, &root.join("a-link"));
     let entries = guion_runtime::stdlib_data::fs_walk(&root, 8).unwrap();
     assert_eq!(
         entries
             .iter()
             .map(|entry| (entry.relative_path.as_str(), entry.kind.as_str()))
             .collect::<Vec<_>>(),
-        {
-            #[cfg(unix)]
-            {
-                vec![
-                    ("a-link", "symlink"),
-                    ("z-dir", "directory"),
-                    ("z-dir/a.txt", "file"),
-                ]
-            }
-            #[cfg(not(unix))]
-            {
-                vec![("z-dir", "directory"), ("z-dir/a.txt", "file")]
-            }
-        }
+        vec![
+            ("a-link", "symlink"),
+            ("z-dir", "directory"),
+            ("z-dir/a.txt", "file"),
+        ]
     );
     assert!(guion_runtime::stdlib_data::fs_walk(&root, 1).is_err());
-    #[cfg(unix)]
-    {
-        let root_link = root.with_extension("link");
-        std::os::unix::fs::symlink(&root, &root_link).unwrap();
-        assert_eq!(
-            guion_runtime::stdlib_data::fs_walk(&root_link, 8)
-                .unwrap_err()
-                .code,
-            "E_FS_WALK_ROOT"
-        );
-        let _ = std::fs::remove_file(root_link);
-    }
+    let root_link = root.with_extension("link");
+    symlink_dir(&root, &root_link);
+    assert_eq!(
+        guion_runtime::stdlib_data::fs_walk(&root_link, 8)
+            .unwrap_err()
+            .code,
+        "E_FS_WALK_ROOT"
+    );
+    // Windows removes a link to a directory as a directory.
+    let _ = std::fs::remove_file(&root_link).or_else(|_| std::fs::remove_dir(&root_link));
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(outside);
 }
@@ -554,8 +549,7 @@ fn guion_line_and_csv_builtins_stream_records_through_owned_handles() {
     std::fs::write(root.join("rows.csv"), "a,,\n\"b,b\",\"two\nlines\"\n").unwrap();
     let outside = root.with_extension("outside");
     std::fs::create_dir_all(&outside).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, root.join("root-link")).unwrap();
+    symlink_dir(&outside, &root.join("root-link"));
     let source = r#"record FileReader:
     owner: Int
     id: Int
