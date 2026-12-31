@@ -1,3 +1,6 @@
+// This test samples the process's peak memory with getrusage, which Windows does not have.
+#![cfg(unix)]
+
 use guion_compiler::compile;
 use guion_model::{BigInt, Value};
 use guion_runtime::{HostPolicy, Runtime};
