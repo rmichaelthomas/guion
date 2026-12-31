@@ -4,7 +4,7 @@ import "std:text"
 import "std:json"
 pub import "std:http_types"
 
-# std:crypto: HMAC-SHA-256, SHA-256, SHA-512, SHA3-512 and SHA-1 digests, sealing, and byte XOR.
+# std:crypto: HMAC-SHA-256, PBKDF2, SHA-256, SHA-512, SHA3-512, SHA-1 and MD5 digests, sealing, and byte XOR.
 #
 # crypto_sha256 and crypto_sha256_text digest a value held in memory and return the 32-byte
 # digest. crypto_sha256_file reads the file in fixed-size blocks, so memory stays constant for
@@ -360,3 +360,92 @@ pub fn crypto_sha1(data: Bytes) -> Bytes:
 
 pub fn bytes_xor_key(data: Bytes, key: Bytes) -> Bytes:
     return native_bytes_xor(data, key)
+
+# PBKDF2 with HMAC-SHA-256 (RFC 8018, section 5.2; written in Guion): `length` bytes of key from a password. The
+# time it takes grows with `iterations`. For new passwords use crypto_argon2id; this is for formats and protocols that
+# ask for PBKDF2, such as SCRAM-SHA-256. No iterations, or a length outside 1 to 1024, is E_CRYPTO_INPUT.
+pub fn crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, length: Int) -> Result[Bytes, StdError]:
+    if iterations < 1:
+        return Err(std_error("E_CRYPTO_INPUT", "PBKDF2 takes at least one iteration"))
+    if length < 1 or length > 1024:
+        return Err(std_error("E_CRYPTO_INPUT", "a PBKDF2 key is 1 to 1024 bytes long"))
+    var blocks: List[Bytes] = []
+    var number = 0
+    while number * 32 < length:
+        set number = number + 1
+        let counter = bytes_from_ints([0, 0, number // 256, number % 256])
+        var last = crypto_hmac_sha256(password, bytes_join([salt, counter]))
+        var block = last
+        for _round in range(1, iterations):
+            set last = crypto_hmac_sha256(password, last)
+            set block = bytes_xor_key(block, last)
+        set blocks = list_push(blocks, block)
+    return Ok(bytes_slice(bytes_join(blocks), 0, length))
+
+let MD5_SINES: List[Int] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+]
+
+let MD5_TURNS: List[Int] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+
+# MD5 (RFC 1321; written in Guion), the 16-byte digest. It is broken: two inputs with one digest are easy to make. It
+# is here for old protocols and file formats that ask for it, never to keep anything safe.
+pub fn crypto_md5(data: Bytes) -> Bytes:
+    let size = len(data)
+    var ending: List[Int] = [128]
+    while (size + len(ending)) % 64 != 56:
+        set ending = list_push(ending, 0)
+    var bits = size * 8
+    for _byte in range(8):
+        set ending = list_push(ending, bits % 256)
+        set bits = bits // 256
+    let message = bytes_join([data, bytes_from_ints(ending)])
+    var a0 = 0x67452301
+    var b0 = 0xefcdab89
+    var c0 = 0x98badcfe
+    var d0 = 0x10325476
+    for start in range(0, len(message), 64):
+        var a = a0
+        var b = b0
+        var c = c0
+        var d = d0
+        for step in range(64):
+            var mix = 0
+            var word = 0
+            if step < 16:
+                set mix = int_or(int_and(b, c), int_and(0xffffffff - b, d))
+                set word = step
+            else if step < 32:
+                set mix = int_or(int_and(d, b), int_and(0xffffffff - d, c))
+                set word = (5 * step + 1) % 16
+            else if step < 48:
+                set mix = int_xor(int_xor(b, c), d)
+                set word = (3 * step + 5) % 16
+            else:
+                set mix = int_xor(c, int_or(b, 0xffffffff - d))
+                set word = 7 * step % 16
+            let at = start + word * 4
+            let value = message[at] + message[at + 1] * 256 + message[at + 2] * 65536 + message[at + 3] * 16777216
+            let sum = (a + mix + MD5_SINES[step] + value) % 4294967296
+            set a = d
+            set d = c
+            set c = b
+            set b = (b + int_rotate_left(sum, MD5_TURNS[step // 16 * 4 + step % 4], 32)) % 4294967296
+        set a0 = (a0 + a) % 4294967296
+        set b0 = (b0 + b) % 4294967296
+        set c0 = (c0 + c) % 4294967296
+        set d0 = (d0 + d) % 4294967296
+    var out: List[Int] = []
+    for part in [a0, b0, c0, d0]:
+        set out = list_push(out, part % 256)
+        set out = list_push(out, part // 256 % 256)
+        set out = list_push(out, part // 65536 % 256)
+        set out = list_push(out, part // 16777216)
+    return bytes_from_ints(out)
