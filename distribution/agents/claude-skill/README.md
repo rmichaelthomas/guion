@@ -15,7 +15,7 @@ That makes `~/.claude/skills/guion/SKILL.md`. Claude Code picks it up in new ses
 
 ## The MCP server
 
-`guion mcp` offers the reference, `doc`, `check`, `fmt` and `inspect` as tools ([details](../../../docs/agents/mcp.md)). The command is newer than release 0.17.0. To add it to Claude Code:
+`guion mcp` offers the reference, `doc`, `check`, `fmt` and `inspect` as tools ([details](../../../docs/agents/mcp.md)). The command is in release 0.18.0 and later. To add it to Claude Code:
 
 ```sh
 claude mcp add guion -- guion mcp

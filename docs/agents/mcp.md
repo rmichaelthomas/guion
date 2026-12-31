@@ -12,7 +12,7 @@
 
 The shape of the file around `command` and `args` depends on the host. If `guion` is not on the host's `PATH`, give the binary's full path.
 
-The command is newer than release 0.17.0; if `guion mcp` says `unknown command`, the installed binary does not have it yet.
+The command is in release 0.18.0 and later; if `guion mcp` says `unknown command`, the installed binary does not have it yet.
 
 ## Tools
 

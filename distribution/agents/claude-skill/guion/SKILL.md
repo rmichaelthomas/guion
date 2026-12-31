@@ -41,7 +41,7 @@ guion doc json_parse     # one function or record
 guion doc src/main.gu    # what a program declares
 ```
 
-Do not guess a function from another language. The core reference, `guion doc --list` and `guion doc NAME` are newer than release 0.17.0; with that release use `guion doc std:MODULE` and search `guion-reference.md`, the full reference, which is large.
+Do not guess a function from another language. The core reference, `guion doc --list` and `guion doc NAME` are in release 0.18.0 and later; with an older release use `guion doc std:MODULE` and search `guion-reference.md`, the full reference, which is large.
 
 ## Effects and grants
 
@@ -71,7 +71,7 @@ A project can also list exact hostnames under `[network].hosts` in `guion.toml`.
 
 ## MCP server
 
-If the installed `guion` has the `mcp` command (newer than release 0.17.0), an agent host can start `guion mcp` for `guion_reference` (the core reference unless a section is asked for), `guion_doc`, `guion_check`, `guion_fmt` and `guion_inspect` without a shell. It runs no program.
+If the installed `guion` has the `mcp` command (release 0.18.0 and later), an agent host can start `guion mcp` for `guion_reference` (the core reference unless a section is asked for), `guion_doc`, `guion_check`, `guion_fmt` and `guion_inspect` without a shell. It runs no program.
 
 ```json
 { "mcpServers": { "guion": { "command": "guion", "args": ["mcp"] } } }

@@ -24,5 +24,5 @@ The first tests the builders on a made-up archive. The second builds from a real
 
 ## Before publishing
 
-- Release 0.17.0's binary looks for its standard library beside the path it was started from. It works through `pip install` and `uvx`, but not through a link to it, which `uv tool install` and `pipx` make. Releases after 0.17.0 follow the link.
+- Release 0.17.0's binary looks for its standard library beside the path it was started from. It works through `pip install` and `uvx`, but not through a link to it, which `uv tool install` and `pipx` make. Releases from 0.18.0 follow the link.
 - Windows and Linux wheels have been built but not installed or run.
