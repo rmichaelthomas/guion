@@ -58,11 +58,39 @@ jobs:
           set -o pipefail
           cargo test --workspace --locked --no-fail-fast 2>&1 | tee windows-suite.log
 
+      # `guion test` with no path stops at the first tests file that fails, so the suite above
+      # shows one failing `frames` file at most. This runs each file on its own, on a copy, so
+      # one run shows them all. It never fails the job; the log is what is read.
+      - name: Run each frames tests file on its own
+        if: always()
+        run: |
+          guion="$PWD/target/debug/guion.exe"
+          log="$PWD/windows-frames-files.log"
+          : > "$log"
+          if [ ! -x "$guion" ]; then
+            echo "no guion.exe was built" | tee -a "$log"
+            exit 0
+          fi
+          copy="$RUNNER_TEMP/frames-each"
+          rm -rf "$copy"
+          cp -R packages/frames "$copy"
+          cd "$copy"
+          for file in tests.gu tests_*.gu; do
+            if "$guion" test "$file" > one.out 2>&1; then
+              echo "PASS $file: $(tail -n 1 one.out)" | tee -a "$log"
+            else
+              echo "FAIL $file" | tee -a "$log"
+              tail -n 60 one.out | tee -a "$log"
+            fi
+          done
+
       - name: Keep the log
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-suite-log
-          path: windows-suite.log
+          path: |
+            windows-suite.log
+            windows-frames-files.log
           if-no-files-found: error
           retention-days: 90
