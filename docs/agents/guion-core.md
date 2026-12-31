@@ -5,7 +5,8 @@ Read this first. It is the whole language on one page. Everything else is one co
 ```sh
 guion doc --list              # every standard-library module and what it is for
 guion doc std:MODULE          # a module's functions, each with its signature and what it does
-guion doc NAME                # one function or record, such as `guion doc json_parse`
+guion doc NAME                # one function, record or enum, such as `guion doc json_parse`
+guion doc --search WORD       # find a name across every module and built-in
 ```
 
 Guion is typed and compiled, with one command, `guion`. It looks a little like Python and is not Python: look a name up before using it.
@@ -57,8 +58,9 @@ fn test_label() -> Unit:
 - Locals take their type from the value. An empty list or map needs one written: `let names: List[Text] = []`, `var seen: Map[Text, Int] = {}`.
 - `Int` and `Float64` never convert by themselves: `int_to_float`, `float_to_int`.
 - `/` on `Int` truncates toward zero; `//` rounds down; `%` follows the divisor. `+` joins `Text` and lists.
-- `f"{name} {total:.2f}"` builds text; a hole takes no string literal. `to_text(value)` is what `print` shows.
-- A function that returns nothing is `-> Unit` and may `return` with no value.
+- `f"{name} {total:.2f}"` builds text; a hole takes no string literal (bind it with `let` first). `to_text(value)` is what `print` shows.
+- A function that returns nothing is `-> Unit` and may `return` with no value. The value of `Unit` is `()`: a `Result[Unit, E]` succeeds with `Ok(())`.
+- There are no methods: `len(xs)`, `text_trim(s)`, `set xs = list_push(xs, x)`. Only records and error values have `.field`.
 
 ## Statements
 
@@ -86,7 +88,7 @@ A statement goes on over several lines while a `(`, `[` or `{` is open.
 
 ## Option, Result, `?` and match
 
-`Option[T]` is `Some(x)` or `None`. `Result[T, E]` is `Ok(x)` or `Err(e)`. Errors from the standard library are records with `.code` and `.message`.
+`Option[T]` is `Some(x)` or `None`. `Result[T, E]` is `Ok(x)` or `Err(e)`. Every error has `.code` and `.message`: a module function fails with a `StdError`, a built-in with a `FileError` (files, text to number) or a `JsonError`.
 
 ```guion
 import "std:fs"
@@ -131,6 +133,93 @@ fn area(shape: Shape) -> Float64:
 
 fn main() -> Unit:
     print(area(Square(2.0)))
+```
+
+## Whole programs
+
+Arguments, a file read line by line, JSON, records, a map of totals and a file written:
+
+```guion
+import "std:text"
+
+record Event:
+    user: Text
+    ms: Int
+
+fn parse_event(line: Text) -> Result[Event, JsonError]:
+    let value = json_parse(line)?
+    return Ok(Event(json_try_get_text(value, "user")?, json_try_get_int(value, "ms")?))
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 2:
+        eprint("usage: PROGRAM events.jsonl totals.json")
+        return 2
+    match read_text(arguments[0]):
+        Err(problem):
+            eprint(f"cannot read the input: {problem.message}")
+            return 1
+        Ok(content):
+            var events: List[Event] = []
+            var bad = 0
+            for line in text_split(content, "\n"):
+                if text_trim(line) == "":
+                    continue
+                match parse_event(line):
+                    Ok(event):
+                        set events = list_push(events, event)
+                    Err(_):
+                        set bad += 1
+            var totals: Map[Text, Int] = {}
+            for event in events:
+                if event.user in totals:
+                    set totals[event.user] += event.ms
+                else:
+                    set totals[event.user] = event.ms
+            var out = json_object()
+            for user, total in totals:
+                set out = json_set(out, user, json_int(total))
+            match write_text(arguments[1], json_stringify(out)):
+                Err(problem):
+                    eprint(problem.message)
+                    return 1
+                Ok(_):
+                    print(f"events={len(events)} bad={bad}")
+                    return 0
+```
+
+A CSV file a row at a time, with columns found by name:
+
+```guion
+import "std:csv"
+
+fn total(path: Text, column: Text) -> Result[Int, FileError]:
+    let reader = csv_open_reader(path)?
+    var at = -1
+    var sum = 0
+    while true:
+        match csv_next_row(reader)?:
+            None:
+                break
+            Some(row):
+                if at < 0:
+                    match list_index_of(row.fields, column):
+                        Some(found):
+                            set at = found
+                        None:
+                            break            # no such column
+                else:
+                    set sum += text_parse_int(row.fields[at])?
+    return Ok(sum)
+
+fn main() -> Int:
+    match total("orders.csv", "quantity"):
+        Ok(sum):
+            print(sum)
+            return 0
+        Err(problem):
+            eprint(problem.message)
+            return 1
 ```
 
 ## Collections
@@ -332,7 +421,7 @@ The parts of `std:formula`, not imported by programs: `formula2_array`, `formula
 2. Assigning to a `let`. Use `var`, then `set name = value`.
 3. `[]` or `{}` with no type written.
 4. Mixing `Int` and `Float64`, or reading a JSON number without the typed JSON helpers (`json_as_int`, `json_get_int_safe`).
-5. Python spelling: `elif` (write `else if`), `xs.append(x)` (write `set xs = list_push(xs, x)`), `len` methods, `rf"..."`, single quotes for f-text. An unsupported form gives a diagnostic: read it.
+5. Python spelling: `elif` (write `else if`), `xs.append(x)` and `s.strip()` (there are no methods), `rf"..."`, single quotes for f-text, `return Ok(None)` for a `Unit` result (write `Ok(())`). An unsupported form gives a diagnostic: read it.
 6. Using `json_get`, `json_as_text` and the like on input you do not control: they stop the program. Use `json_get_text_safe` and the other `..._safe` or `json_try_...` forms.
 7. Ignoring that `args()` holds only what follows the program: `guion run . -- a b` gives `["a", "b"]`.
 8. Printing money through `Float64` or `decimal_to_text`, which drops trailing zeros. Use `std:decimal` and `decimal_to_text_places(value, 2, "half_even")`.
