@@ -4321,6 +4321,20 @@ fn compile_errors_name_what_was_meant() {
             &["this is Option[List[Int]]", "`match` or `unwrap`"],
         ),
         (
+            "array-len",
+            "fn f(a: Array[i64]) -> Int:\n    return len(a)\n",
+            &["help: for an Array", "`array_shape(value)`", "`array_to_list(value)`"],
+        ),
+        (
+            "std-error-arity",
+            "import \"std:http_types\"\n\nfn f() -> StdError:\n    return StdError(\"a\", \"b\")\n",
+            &[
+                "expects 5 fields, got 2",
+                "help: `std_error(code, message)`",
+                "import \"std:types\"",
+            ],
+        ),
+        (
             "brace-escape",
             "fn f() -> Text:\n    return \"\\{}\"\n",
             &["a brace is written as it is"],

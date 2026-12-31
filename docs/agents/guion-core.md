@@ -98,7 +98,7 @@ A statement goes on over several lines while a `(`, `[` or `{` is open.
 
 ## Option, Result, `?` and match
 
-`Option[T]` is `Some(x)` or `None`. `Result[T, E]` is `Ok(x)` or `Err(e)`. Every error has `.code` and `.message`: a module function fails with a `StdError`, a built-in with a `FileError` (files, text to number) or a `JsonError`.
+`Option[T]` is `Some(x)` or `None`. `Result[T, E]` is `Ok(x)` or `Err(e)`. Every error has `.code` and `.message`: a module function fails with a `StdError`, a built-in with a `FileError` (files, text to number) or a `JsonError`. To make a `StdError` of your own, `std_error(code, message)` from `std:types`.
 
 ```guion
 import "std:fs"
@@ -265,6 +265,17 @@ fn main() -> Unit:
 
 - `seen[key]` on a missing key stops the program: test with `in` or `map_has`, or use `map_get`, which gives an `Option`.
 - A helper that updates a collection stays fast when the caller writes the result back to the same variable: `set m = bump(m, key)`.
+
+### Arrays
+
+An `Array[i64]`, `Array[f64]` or `Array[bool]` is a block of numbers or Bools, not a `List`: the columns that `std:csv` and `std:parquet` read are Arrays. `array_i64([1, 2])`, `array_f64` and `array_bool` make one. `len` does not take one: `array_shape(a)` is the length of each dimension, `array_size(a)` the number of elements, `array_get_at(a, [i])` one element and `array_to_list(a)` a `List`. No import is needed.
+
+```guion
+fn main() -> Unit:
+    let amounts = array_i64([5, 7, 9])
+    print(array_shape(amounts)[0])               # the length: 3
+    print(fold_list(array_to_list(amounts), 0, fn(total: Int, x: Int) -> Int: total + x))
+```
 
 ## Functions as values
 

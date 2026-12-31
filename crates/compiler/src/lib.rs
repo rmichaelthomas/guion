@@ -4207,12 +4207,19 @@ fn order_record_arguments<'a>(
     keywords: &'a [(String, Expr, Span)],
     span: Span,
 ) -> Result<Vec<&'a Expr>, Diagnostic> {
+    // The standard library's own error record, which has a helper for the two fields most
+    // programs have to give.
+    let help = if name == "StdError" && fields == ["code", "message", "path", "line", "column"] {
+        "\nhelp: `std_error(code, message)` makes one from a code and a message; it needs `import \"std:types\"`"
+    } else {
+        ""
+    };
     if keywords.is_empty() {
         if args.len() != fields.len() {
             return Err(diagnostic(
                 "E_CALL_ARITY",
                 format!(
-                    "record `{name}` expects {} fields, got {}",
+                    "record `{name}` expects {} fields, got {}{help}",
                     fields.len(),
                     args.len()
                 ),
@@ -4225,7 +4232,7 @@ fn order_record_arguments<'a>(
         return Err(diagnostic(
             "E_CALL_ARITY",
             format!(
-                "record `{name}` has {} fields, got {} positional arguments",
+                "record `{name}` has {} fields, got {} positional arguments{help}",
                 fields.len(),
                 args.len()
             ),
@@ -7772,9 +7779,14 @@ impl<'a> FnCompiler<'a> {
                         counted,
                         Type::List(_) | Type::Map(_) | Type::IntMap(_) | Type::Bytes | Type::Text
                     ) {
+                        let help = if matches!(counted, Type::Array(_)) {
+                            "\nhelp: for an Array, `array_shape(value)` gives the length of each dimension and `array_to_list(value)` gives a List"
+                        } else {
+                            ""
+                        };
                         return Err(diagnostic(
                             "E_TYPE_ARGUMENT",
-                            "len expects a List, Map, Bytes, or Text",
+                            format!("len expects a List, Map, Bytes, or Text{help}"),
                             args[0].span(),
                         ));
                     }
