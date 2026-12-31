@@ -921,7 +921,8 @@ struct FunctionAst {
 enum Stmt {
     Let(String, bool, Option<Type>, Expr, Span),
     Set(String, Expr, Span),
-    Return(Expr, Span),
+    /// `return value`, or a bare `return` (no value) in a function that returns `Unit`.
+    Return(Option<Expr>, Span),
     If(Expr, Vec<Stmt>, Vec<Stmt>, Span),
     While(Expr, Vec<Stmt>, Span),
     For(String, Expr, Vec<Stmt>, Span),
@@ -2231,6 +2232,10 @@ impl Parser {
             }
             "return" => {
                 self.advance();
+                if matches!(self.cur().kind, Kind::Newline | Kind::Dedent | Kind::Eof) {
+                    self.expect_newline()?;
+                    return Ok(Stmt::Return(None, t.span));
+                }
                 let e = self.expr(0)?;
                 if self.cur().is(",") {
                     return Err(diagnostic(
@@ -2240,7 +2245,7 @@ impl Parser {
                     ));
                 }
                 self.expect_newline()?;
-                Ok(Stmt::Return(e, t.span))
+                Ok(Stmt::Return(Some(e), t.span))
             }
             "if" => {
                 self.advance();
@@ -2463,7 +2468,7 @@ impl Parser {
                 Expr::Lambda(
                     params,
                     result,
-                    vec![Stmt::Return(body, t.span)],
+                    vec![Stmt::Return(Some(body), t.span)],
                     t.span,
                     LambdaKind::Plain,
                 )
@@ -2940,7 +2945,9 @@ fn desugar_block(
                 body.push(Stmt::Set(name, value, span));
             }
             Stmt::Return(mut value, span) => {
-                desugar_expr(&mut value, enums, variants, counter)?;
+                if let Some(value) = &mut value {
+                    desugar_expr(value, enums, variants, counter)?;
+                }
                 body.push(Stmt::Return(value, span));
             }
             Stmt::Expr(mut value, span) => {
@@ -3036,6 +3043,10 @@ fn arm_pattern(pattern: MatchPattern, variants: &HashMap<String, (usize, usize)>
         }
     }
     let tree = match pattern {
+        // A bare `_` arm takes every other value; it is not a variant.
+        MatchPattern::Variant(name, names, span) if name == "_" && names.is_empty() => {
+            Pattern::Name(name, span)
+        }
         MatchPattern::Some(name, span) => {
             Pattern::Constructor("Some".into(), vec![Pattern::Name(name, span)], span)
         }
@@ -3105,7 +3116,12 @@ fn lower_pattern_rows(
         out.extend(arm_body);
         return Ok(());
     }
-    if let Some((Pattern::Name(name, name_span), _, _)) = rows
+    // A last `_` arm beside enum variants is the enum's catch-all, which
+    // `lower_enum_match` takes.
+    let enum_catch_all = matches!(rows.last(), Some((Pattern::Name(name, _), _, _)) if name == "_")
+        && matches!(&rows[0].0, Pattern::Constructor(name, _, _) if variants.contains_key(name));
+    let named_rows = rows.len() - usize::from(enum_catch_all);
+    if let Some((Pattern::Name(name, name_span), _, _)) = rows[..named_rows]
         .iter()
         .find(|(pattern, _, _)| matches!(pattern, Pattern::Name(..)))
     {
@@ -3140,8 +3156,10 @@ fn lower_pattern_rows(
         // and `lower_enum_match` checks the rest.
         let mut arms = Vec::new();
         for (pattern, arm_body, arm_span) in rows {
-            let Pattern::Constructor(name, parts, name_span) = pattern else {
-                unreachable!("checked above")
+            let (name, parts, name_span) = match pattern {
+                Pattern::Constructor(name, parts, name_span) => (name, parts, name_span),
+                Pattern::Name(name, name_span) => (name, Vec::new(), name_span),
+                Pattern::Literal(..) => unreachable!("checked above"),
             };
             if matches!(name.as_str(), "Some" | "None" | "Ok" | "Err") {
                 return Err(diagnostic(
@@ -3469,6 +3487,26 @@ fn lower_enum_match(
     variants: &HashMap<String, (usize, usize)>,
     counter: &mut usize,
 ) -> Result<(), Diagnostic> {
+    let mut arms = arms;
+    let is_catch_all = |arm: &MatchArm| matches!(&arm.pattern, MatchPattern::Variant(name, bindings, _) if name == "_" && bindings.is_empty());
+    let catch_all = match arms.iter().position(is_catch_all) {
+        Some(position) if position + 1 < arms.len() => {
+            return Err(diagnostic(
+                "E_MATCH_DUPLICATE",
+                "this arm can never match: the `_` arm before it takes every other value",
+                arms[position + 1].span,
+            ));
+        }
+        Some(0) => {
+            return Err(diagnostic(
+                "E_MATCH_PATTERN",
+                "`_` takes the variants the other arms leave; name at least one variant before it",
+                arms[0].span,
+            ));
+        }
+        Some(_) => arms.pop(),
+        None => None,
+    };
     let mut enum_index = None;
     let mut covered: Vec<Option<usize>> = Vec::new();
     for (arm_index, arm) in arms.iter().enumerate() {
@@ -3521,7 +3559,10 @@ fn lower_enum_match(
         .filter(|(_, arm)| arm.is_none())
         .map(|(variant, _)| variant.name.as_str())
         .collect();
-    let missing = if missing.is_empty() {
+    if let (Some(arm), true) = (&catch_all, missing.is_empty()) {
+        note_redundant_catch_all(arm.span, &declared.name);
+    }
+    let missing = if missing.is_empty() || catch_all.is_some() {
         String::new()
     } else {
         format!(
@@ -3559,7 +3600,7 @@ fn lower_enum_match(
         span,
     ));
     // Build the arms into a nested if / else chain, last arm as the final else.
-    let mut chain: Option<Vec<Stmt>> = None;
+    let mut chain: Option<Vec<Stmt>> = catch_all.map(|arm| arm.body);
     for arm in arms.into_iter().rev() {
         let MatchPattern::Variant(name, bindings, arm_span) = arm.pattern else {
             unreachable!("checked above")
@@ -3616,6 +3657,39 @@ fn lower_enum_match(
     }
     out.extend(chain.expect("at least one arm"));
     Ok(())
+}
+
+/// A `_` arm on an enum match whose other arms already name every variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedundantCatchAll {
+    pub span: Span,
+    pub enum_name: String,
+}
+
+thread_local! {
+    static REDUNDANT_CATCH_ALLS: std::cell::RefCell<Vec<RedundantCatchAll>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The most this thread keeps between calls of [`take_redundant_catch_alls`].
+const REDUNDANT_CATCH_ALL_LIMIT: usize = 256;
+
+fn note_redundant_catch_all(span: Span, enum_name: &str) {
+    REDUNDANT_CATCH_ALLS.with(|noted| {
+        let mut noted = noted.borrow_mut();
+        if noted.len() < REDUNDANT_CATCH_ALL_LIMIT {
+            noted.push(RedundantCatchAll {
+                span,
+                enum_name: enum_name.to_owned(),
+            });
+        }
+    });
+}
+
+/// The redundant `_` arms found by the compilations on this thread since the last call. A warning,
+/// not an error: `guion lint` reports the ones in the file it lints.
+pub fn take_redundant_catch_alls() -> Vec<RedundantCatchAll> {
+    REDUNDANT_CATCH_ALLS.with(|noted| std::mem::take(&mut *noted.borrow_mut()))
 }
 
 /// The dotted path an expression of names and field reads spells (`a`, `a.b`), if it is one.
@@ -3710,7 +3784,8 @@ fn mentioned_in_block(body: &[Stmt], out: &mut Vec<String>, bound: &mut Vec<Stri
                 }
                 mentioned_names(value, out);
             }
-            Stmt::Return(value, _) | Stmt::Expr(value, _) => mentioned_names(value, out),
+            Stmt::Return(Some(value), _) | Stmt::Expr(value, _) => mentioned_names(value, out),
+            Stmt::Return(None, _) => {}
             Stmt::If(condition, yes, no, _) => {
                 mentioned_names(condition, out);
                 mentioned_in_block(yes, out, bound);
@@ -4034,9 +4109,10 @@ fn substitute_block(body: &mut [Stmt], bindings: &HashMap<String, Type>) {
                 }
                 substitute_expr(value, bindings);
             }
-            Stmt::Set(_, value, _) | Stmt::Return(value, _) | Stmt::Expr(value, _) => {
+            Stmt::Set(_, value, _) | Stmt::Return(Some(value), _) | Stmt::Expr(value, _) => {
                 substitute_expr(value, bindings)
             }
+            Stmt::Return(None, _) => {}
             Stmt::If(condition, yes, no, _) => {
                 substitute_expr(condition, bindings);
                 substitute_block(yes, bindings);
@@ -4384,9 +4460,10 @@ impl RecordResolver<'_> {
                     }
                     self.expr(value);
                 }
-                Stmt::Set(_, value, _) | Stmt::Return(value, _) | Stmt::Expr(value, _) => {
+                Stmt::Set(_, value, _) | Stmt::Return(Some(value), _) | Stmt::Expr(value, _) => {
                     self.expr(value)
                 }
+                Stmt::Return(None, _) => {}
                 Stmt::If(condition, yes, no, _) => {
                     self.expr(condition);
                     self.block(yes);
@@ -6185,11 +6262,13 @@ impl<'a> FnCompiler<'a> {
                         self.emit(Op::MakeFn(index), *s);
                         return Ok(Type::Fn(parameters, Box::new(result)));
                     }
-                    return Err(diagnostic(
-                        "E_NAME_UNKNOWN",
-                        format!("unknown name `{n}`"),
-                        *s,
-                    ));
+                    // `Unit` names a type; there is no value to write for it.
+                    let message = if n == "Unit" {
+                        "`Unit` is a type, not a value: a `-> Unit` function ends with a bare `return`, and `Ok` of a `Unit` takes a call to such a function, as in `Ok(done())`".to_owned()
+                    } else {
+                        format!("unknown name `{n}`")
+                    };
+                    return Err(diagnostic("E_NAME_UNKNOWN", message, *s));
                 };
                 if let Some(record_index) = l.split {
                     self.materialize_record(n, record_index, *s);
@@ -8084,7 +8163,7 @@ impl<'a> FnCompiler<'a> {
                             params,
                             defaults: Vec::new(),
                             result: ty.clone(),
-                            body: vec![Stmt::Return(value, span)],
+                            body: vec![Stmt::Return(Some(value), span)],
                             span,
                             public: false,
                             module_id,
@@ -9028,6 +9107,21 @@ impl<'a> FnCompiler<'a> {
                             *span,
                         ));
                     }
+                    let Some(value) = value else {
+                        if self.ast.result != Type::Unit {
+                            return Err(diagnostic(
+                                "E_TYPE_RETURN",
+                                format!(
+                                    "function returns {}, so `return` needs a value",
+                                    type_label(&self.ast.result)
+                                ),
+                                *span,
+                            ));
+                        }
+                        self.emit(Op::Const(Value::Unit), *span);
+                        self.emit(Op::Return, *span);
+                        continue;
+                    };
                     let ty = self.expr_with_expected(value, Some(&self.ast.result))?;
                     if self.type_has_task(&ty) {
                         return Err(diagnostic(
@@ -9150,7 +9244,17 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 Stmt::Expr(e, span) => {
-                    self.expr(e)?;
+                    let ty = self.expr(e)?;
+                    if matches!(e, Expr::Try(..)) && ty != Type::Unit {
+                        return Err(diagnostic(
+                            "E_STMT_EXPR",
+                            format!(
+                                "the {} that `?` unwraps here is not used: write `let value = ...?` to keep it",
+                                type_label(&ty)
+                            ),
+                            e.span(),
+                        ));
+                    }
                     self.emit(Op::Pop, *span);
                 }
                 Stmt::If(cond, yes, no, span) => {

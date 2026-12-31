@@ -324,11 +324,16 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             return Err("usage: guion new <directory> | guion new --lib <directory>".into());
         };
         let root = std::path::Path::new(name);
-        if root.exists() {
-            return Err(format!("project path already exists: {}", root.display()));
-        }
+        refuse_unless_new_or_empty(root)?;
         fs::create_dir_all(root.join("src")).map_err(|e| format!("cannot create project: {e}"))?;
-        let project_name = project_name(root);
+        // `guion new .` has no name in the path as written.
+        let named = match root.file_name() {
+            Some(_) => root.to_path_buf(),
+            None => root
+                .canonicalize()
+                .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?,
+        };
+        let project_name = project_name(&named);
         let source = "fn main() -> Int:\n    print(\"Hello, Guion!\")\n    return 0\n\nfn test_starter() -> Unit:\n    assert(1 + 1 == 2)\n";
         fs::write(root.join("src/main.gu"), source)
             .map_err(|e| format!("cannot write starter source: {e}"))?;
@@ -931,6 +936,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
+        guion_compiler::take_redundant_catch_alls();
         if let Err(error) = compile_module(&source_path, &project_root) {
             if json_lint {
                 println!("{}", render_diagnostic_json(&path, &error));
@@ -938,7 +944,27 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
             return Err(render_diagnostic(&path, &error));
         }
-        let diagnostics = lint_source(&source, &source_path, &project_root);
+        let mut diagnostics = lint_source(&source, &source_path, &project_root);
+        // The compiler sees which `_` arms of an enum match take nothing; source 0 is this file.
+        for arm in guion_compiler::take_redundant_catch_alls() {
+            if arm.span.source_id == 0 {
+                diagnostics.push(lint_diagnostic(
+                    "W_REDUNDANT_CATCH_ALL",
+                    format!(
+                        "this `_` arm takes nothing: the other arms name every variant of `{}`",
+                        arm.enum_name
+                    ),
+                    arm.span.line,
+                    arm.span.column,
+                ));
+            }
+        }
+        diagnostics.sort_by_key(|diagnostic| {
+            (
+                diagnostic["line"].as_u64().unwrap_or(0),
+                diagnostic["column"].as_u64().unwrap_or(0),
+            )
+        });
         if json_lint {
             println!(
                 "{}",
@@ -1355,7 +1381,13 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 (_, Some(file)) => runtime.with_tape(guion_runtime::TapeMode::Replay(file.into())),
                 _ => runtime,
             };
-            let program_args = args.iter().skip(path_index + 1).cloned().collect();
+            // A `--` right after the path separates the program's arguments and is not one of
+            // them; any later one is the program's.
+            let after_path = args.get(path_index + 1..).unwrap_or_default();
+            let program_args = after_path
+                .strip_prefix(&["--".to_owned()])
+                .unwrap_or(after_path)
+                .to_vec();
             if sealed
                 && (!http_host_overrides.is_empty()
                     || clock_override
@@ -1832,7 +1864,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             }));
         }
         let native_report_sha256 = native_dependencies::write_report(&stage)?;
-        let launcher = "#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nif [ \"${GUION_VERIFY_PACKAGE:-0}\" = \"1\" ]; then\n  \"$HERE/guion\" verify-package \"$HERE\" >/dev/null\nfi\nif [ -x \"$HERE/toolchains/uv\" ]; then\n  export GUION_UV=\"$HERE/toolchains/uv\"\n  export UV_PYTHON_INSTALL_DIR=\"$HERE/python\"\n  if [ -w \"$HERE/.uv-cache\" ]; then\n    export UV_CACHE_DIR=\"$HERE/.uv-cache\"\n  else\n    UV_CACHE_DIR=$(mktemp -d \"${TMPDIR:-/tmp}/guion-uv-cache.XXXXXX\")\n    export UV_CACHE_DIR\n    trap 'rm -rf \"$UV_CACHE_DIR\"' EXIT\n  fi\n  export UV_OFFLINE=1\nfi\n\"$HERE/guion\" run --file-root \"${GUION_FILE_ROOT:-$PWD}\" \"$HERE/app.gub\" \"$@\"\n";
+        let launcher = "#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nif [ \"${GUION_VERIFY_PACKAGE:-0}\" = \"1\" ]; then\n  \"$HERE/guion\" verify-package \"$HERE\" >/dev/null\nfi\nif [ -x \"$HERE/toolchains/uv\" ]; then\n  export GUION_UV=\"$HERE/toolchains/uv\"\n  export UV_PYTHON_INSTALL_DIR=\"$HERE/python\"\n  if [ -w \"$HERE/.uv-cache\" ]; then\n    export UV_CACHE_DIR=\"$HERE/.uv-cache\"\n  else\n    UV_CACHE_DIR=$(mktemp -d \"${TMPDIR:-/tmp}/guion-uv-cache.XXXXXX\")\n    export UV_CACHE_DIR\n    trap 'rm -rf \"$UV_CACHE_DIR\"' EXIT\n  fi\n  export UV_OFFLINE=1\nfi\n\"$HERE/guion\" run --file-root \"${GUION_FILE_ROOT:-$PWD}\" \"$HERE/app.gub\" -- \"$@\"\n";
         fs::write(stage.join("run"), launcher)
             .map_err(|error| format!("cannot write package launcher: {error}"))?;
         #[cfg(unix)]
@@ -5504,6 +5536,28 @@ fn resolve_target(input: &str) -> Result<(std::path::PathBuf, std::path::PathBuf
         ));
     }
     Ok((source, root))
+}
+
+/// `guion new` writes into a folder it makes or into an empty one, never over anything.
+pub(crate) fn refuse_unless_new_or_empty(root: &Path) -> Result<(), String> {
+    if !root.exists() {
+        return Ok(());
+    }
+    if !root.is_dir() {
+        return Err(format!(
+            "project path already exists and is not a folder: {}",
+            root.display()
+        ));
+    }
+    let mut entries = fs::read_dir(root)
+        .map_err(|error| format!("cannot read {}: {error}", root.display()))?;
+    if entries.next().is_some() {
+        return Err(format!(
+            "folder is not empty: {}; `guion new` needs a new folder or an empty one",
+            root.display()
+        ));
+    }
+    Ok(())
 }
 
 fn project_name(path: &std::path::Path) -> String {

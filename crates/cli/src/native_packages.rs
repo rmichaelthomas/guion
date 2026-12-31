@@ -82,15 +82,19 @@ struct LockState {
 /// `guion new --lib DIRECTORY`: a library skeleton whose name is the directory name, checked
 /// against the full package-name rules.
 pub fn create_library(root: &Path) -> Result<String, String> {
-    let name = root
+    let named = match root.file_name() {
+        Some(_) => root.to_path_buf(),
+        None => root
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve {}: {error}", root.display()))?,
+    };
+    let name = named
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("cannot read a library name from that directory")?
         .to_owned();
     crate::package_name::validate_new_package_name(&name)?;
-    if root.exists() {
-        return Err(format!("project path already exists: {}", root.display()));
-    }
+    crate::refuse_unless_new_or_empty(root)?;
     fs::create_dir_all(root.join("src"))
         .map_err(|error| format!("cannot create library: {error}"))?;
     let source = "# The public surface of this library: only `pub` items can be used by other packages.\npub fn greet(who: Text) -> Text:\n    return \"Hello, \" + who + \"!\"\n";
