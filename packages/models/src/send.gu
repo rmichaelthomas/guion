@@ -1,0 +1,95 @@
+import "std:types"
+import "std:text"
+import "std:json"
+import "types.gu"
+import "wire.gu"
+import "http1.gu"
+
+# Sending: headers, the key check, and the non-streaming call over std:http with its retries.
+
+fn visible(value: Text) -> Bool:
+    for c in text_chars(value):
+        if c < " " and c != "\t":
+            return false
+        if c == "\u{7F}":
+            return false
+    return true
+
+# The request headers. The key goes in Authorization, which tapes leave out.
+pub fn mdl_headers(client: ModelClient) -> Result[Map[Text, Text], ModelError]:
+    let key_of = client.key_source
+    let key = key_of()
+    if not visible(key) or text_contains(key, " "):
+        return Err(mdl_error("E_MODEL_KEY", "the key holds a space or a control character (a trailing newline from a file?)"))
+    var headers: Map[Text, Text] = {"content-type": "application/json"}
+    if client.format == "anthropic":
+        set headers["anthropic-version"] = client.api_version
+    if key != "":
+        set headers["authorization"] = "Bearer " + key
+    for name, value in client.headers:
+        if not visible(value) or not visible(name):
+            return Err(mdl_error("E_MODEL_REQUEST", "an extra header holds a control character"))
+        set headers[text_lower(name)] = value
+    return Ok(headers)
+
+pub fn mdl_url(client: ModelClient) -> Text:
+    var base = client.base_url
+    while text_ends_with(base, "/"):
+        set base = text_slice(base, 0, len(base) - 1)
+    if client.format == "anthropic":
+        return base + "/v1/messages"
+    return base + "/chat/completions"
+
+# Refuses to put a key on the wire in the clear to another machine.
+pub fn mdl_check_plain(client: ModelClient, secure: Bool, loopback: Bool) -> Result[Bool, ModelError]:
+    let key_of = client.key_source
+    if not secure and not loopback and key_of() != "" and not client.allow_plain_http:
+        return Err(mdl_error("E_MODEL_REQUEST", "the base URL is plain http to another machine, so the key would travel unprotected: use https, or set client.allow_plain_http"))
+    return Ok(true)
+
+fn mdl_check_url(client: ModelClient, url: Text) -> Result[Bool, ModelError]:
+    let target = mdl_target(url)?
+    return mdl_check_plain(client, target.secure, mdl_loopback(target.host))
+
+fn transport_error(code: Text, message: Text) -> ModelError:
+    if code == "R_HTTP_TIMEOUT":
+        return mdl_error("E_MODEL_TIMEOUT", message)
+    if code == "R_HTTP_LIMIT":
+        return mdl_error("E_MODEL_TOO_LARGE", message)
+    if code == "R_NETWORK_DENIED":
+        return mdl_error("E_MODEL_DENIED", message)
+    return mdl_error("E_MODEL_NETWORK", f"{code}: {message}")
+
+fn complete_once(client: ModelClient, url: Text, headers: Map[Text, Text], body: Bytes) -> Result[ModelResponse, ModelError]:
+    var attempt = 0
+    while true:
+        match http_request_bytes("POST", url, headers, body, client.timeout_ms):
+            Ok(answer):
+                let text = text_from_bytes_lossy(answer.body)
+                if answer.status >= 200 and answer.status < 300:
+                    return model_parse_response(client.format, text)
+                let failure = model_parse_error(answer.status, answer.headers, text)
+                if attempt >= client.max_retries or not mdl_may_retry(answer.status, answer.headers, text):
+                    return Err(failure)
+                let delay = model_retry_delay(client, attempt, failure.retry_after_ms)
+                if delay < 0:
+                    return Err(failure)
+                sleep_ms(delay)
+                set attempt = attempt + 1
+            Err(problem):
+                return Err(transport_error(http_error_code(problem), http_error_message(problem)))
+    return Err(mdl_error("E_MODEL_NETWORK", "no answer"))
+
+# One request, one answer. Error answers that may pass (429, 5xx, overloaded) are retried up to
+# client.max_retries times; a request that got no answer at all is not sent again.
+pub fn model_complete(client: ModelClient, request: ModelRequest) -> Result[ModelResponse, ModelError]:
+    let key_of = client.key_source
+    let body = model_request_body(client, request, false)?
+    let headers = mdl_headers(client)?
+    let url = mdl_url(client)
+    let checked = mdl_check_url(client, url)?
+    match complete_once(client, url, headers, bytes_from_text(json_stringify(body))):
+        Ok(response):
+            return Ok(response)
+        Err(failure):
+            return Err(mdl_scrub(failure, key_of()))

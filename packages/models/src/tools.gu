@@ -1,0 +1,56 @@
+import "std:types"
+import "std:text"
+import "std:json"
+import "types.gu"
+import "send.gu"
+
+# The tool loop: call the model, run what it asks for, send the results, until it stops.
+
+# `request` holds the whole conversation, the last reply included. `finished` is false when the
+# step limit was reached while the model still wanted to go on. `steps` counts the model calls.
+pub record ModelRun:
+    response: ModelResponse
+    request: ModelRequest
+    steps: Int
+    finished: Bool
+
+fn result_of(call: ModelToolCall, handlers: Map[Text, fn(Json) -> Result[Text, Text]]) -> ModelToolResult:
+    if not call.valid:
+        return ModelToolResult(call.id, "the arguments were not a JSON object", true)
+    match map_get(handlers, call.name):
+        Some(handler):
+            match handler(call.input):
+                Ok(content):
+                    return ModelToolResult(call.id, content, false)
+                Err(problem):
+                    return ModelToolResult(call.id, problem, true)
+        None:
+            return ModelToolResult(call.id, f"there is no tool named {call.name}", true)
+
+# Runs the handlers for the calls of one reply.
+pub fn model_tool_results(response: ModelResponse, handlers: Map[Text, fn(Json) -> Result[Text, Text]]) -> List[ModelToolResult]:
+    var results: List[ModelToolResult] = []
+    for call in response.tool_calls:
+        set results = list_push(results, result_of(call, handlers))
+    return results
+
+# A handler gets the call's arguments and returns what the model should read; Err tells the model
+# the call failed. Tools run only when the answer stopped for them, never from a cut-off or refused
+# answer. `max_steps` bounds the number of model calls.
+pub fn model_run_tools(client: ModelClient, request: ModelRequest, handlers: Map[Text, fn(Json) -> Result[Text, Text]], max_steps: Int) -> Result[ModelRun, ModelError]:
+    if max_steps < 1:
+        return Err(mdl_error("E_MODEL_STEPS", "max_steps must be at least 1"))
+    var conversation = request
+    var steps = 0
+    while true:
+        let response = model_complete(client, conversation)?
+        set steps = steps + 1
+        set conversation = request_reply(conversation, response)
+        let wants_tools = response.stop == "tool_use" and len(response.tool_calls) > 0
+        if not wants_tools and response.stop != "pause":
+            return Ok(ModelRun(response, conversation, steps, true))
+        if steps >= max_steps:
+            return Ok(ModelRun(response, conversation, steps, false))
+        if wants_tools:
+            set conversation = request_tool_results(conversation, model_tool_results(response, handlers))
+    return Err(mdl_error("E_MODEL_STEPS", "no answer"))

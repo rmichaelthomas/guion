@@ -1,0 +1,293 @@
+import "std:json"
+import "std:types"
+import "std:text"
+import "types.gu"
+import "json.gu"
+import "wire.gu"
+import "sse.gu"
+
+# Puts a streamed answer together from its events. Pure: no network, so a test can feed it bytes.
+
+# One content block (anthropic) or one tool call (openai) as it grows.
+record Part:
+    block: Json
+    id: Text
+    name: Text
+    text: List[Text]
+    input: List[Text]
+    thinking: List[Text]
+    signature: List[Text]
+    citations: List[Json]
+
+# `events` holds what has been read and not yet taken. `finished` is set by the last event of the
+# stream. `failure` holds the error event of the stream, if one came.
+pub record MdlAssembly:
+    format: Text
+    sse: SseState
+    events: List[ModelEvent]
+    finished: Bool
+    failed: Bool
+    failure: ModelError
+    head: Json
+    parts: List[Part]
+    text: List[Text]
+    refusal: List[Text]
+    stop_raw: Text
+    stop_sequence: Json
+    usage: Json
+
+pub fn mdl_assembly(format: Text) -> MdlAssembly:
+    return MdlAssembly(format, sse_new(), [], false, false, mdl_error("", ""), json_object(), [], [], [], "", json_null(), json_object())
+
+fn event(kind: Text, text: Text, index: Int) -> ModelEvent:
+    return ModelEvent(kind, text, index, "", "")
+
+fn emit(state: MdlAssembly, item: ModelEvent) -> MdlAssembly:
+    var next = state
+    set next.events = list_push(next.events, item)
+    return next
+
+fn fail(state: MdlAssembly, error: ModelError) -> MdlAssembly:
+    var next = state
+    set next.failed = true
+    set next.failure = error
+    return next
+
+fn stream_error(state: MdlAssembly, detail: Json) -> MdlAssembly:
+    var error_type = mdl_text(detail, "type")
+    var message = mdl_text(detail, "message")
+    if message == "":
+        set message = "the stream reported an error"
+    return fail(state, ModelError(mdl_code_of(0, error_type), 0, error_type, message, -1, ""))
+
+fn new_part(block: Json) -> Part:
+    return Part(block, mdl_text(block, "id"), mdl_text(block, "name"), [], [], [], [], [])
+
+fn anthropic_start(state: MdlAssembly, data: Json) -> MdlAssembly:
+    var next = state
+    let index = mdl_int(data, "index")
+    if index != len(next.parts):
+        return fail(next, mdl_error("E_MODEL_MALFORMED", "a content block started out of order"))
+    let block = mdl_get(data, "content_block")
+    set next.parts = list_push(next.parts, new_part(block))
+    let kind = mdl_text(block, "type")
+    if kind == "tool_use":
+        return emit(next, ModelEvent("tool_start", "", index, mdl_text(block, "id"), mdl_text(block, "name")))
+    if kind == "text" and mdl_text(block, "text") != "":
+        set next.parts[index].text = [mdl_text(block, "text")]
+        return emit(next, event("text", mdl_text(block, "text"), index))
+    return next
+
+fn anthropic_delta(state: MdlAssembly, data: Json) -> MdlAssembly:
+    var next = state
+    let index = mdl_int(data, "index")
+    if index < 0 or index >= len(next.parts):
+        return fail(next, mdl_error("E_MODEL_MALFORMED", "a delta names a block that never started"))
+    let delta = mdl_get(data, "delta")
+    let kind = mdl_text(delta, "type")
+    var part = next.parts[index]
+    if kind == "text_delta":
+        let piece = mdl_text(delta, "text")
+        set part.text = list_push(part.text, piece)
+        set next = emit(next, event("text", piece, index))
+    else if kind == "input_json_delta":
+        let piece = mdl_text(delta, "partial_json")
+        set part.input = list_push(part.input, piece)
+        if mdl_text(part.block, "type") == "tool_use" and piece != "":
+            set next = emit(next, event("tool_input", piece, index))
+    else if kind == "thinking_delta":
+        let piece = mdl_text(delta, "thinking")
+        set part.thinking = list_push(part.thinking, piece)
+        if piece != "":
+            set next = emit(next, event("thinking", piece, index))
+    else if kind == "signature_delta":
+        set part.signature = list_push(part.signature, mdl_text(delta, "signature"))
+    else if kind == "citations_delta":
+        set part.citations = list_push(part.citations, mdl_get(delta, "citation"))
+    set next.parts[index] = part
+    return next
+
+fn overlay(base: Json, over: Json) -> Json:
+    if not mdl_is_object(over):
+        return base
+    return mdl_merge(base, over)
+
+fn anthropic_event(state: MdlAssembly, name: Text, data: Json) -> MdlAssembly:
+    var next = state
+    let kind = mdl_text(data, "type")
+    if kind == "message_start":
+        set next.head = mdl_get(data, "message")
+        set next.usage = overlay(next.usage, mdl_get(next.head, "usage"))
+    else if kind == "content_block_start":
+        return anthropic_start(next, data)
+    else if kind == "content_block_delta":
+        return anthropic_delta(next, data)
+    else if kind == "message_delta":
+        let delta = mdl_get(data, "delta")
+        if mdl_text(delta, "stop_reason") != "":
+            set next.stop_raw = mdl_text(delta, "stop_reason")
+        set next.stop_sequence = mdl_get(delta, "stop_sequence")
+        set next.usage = overlay(next.usage, mdl_get(data, "usage"))
+    else if kind == "message_stop":
+        set next.finished = true
+    else if kind == "error" or name == "error":
+        return stream_error(next, mdl_get(data, "error"))
+    # ping, content_block_stop and event types added later need nothing.
+    return next
+
+fn openai_call(state: MdlAssembly, call: Json) -> MdlAssembly:
+    var next = state
+    let index = mdl_int(call, "index")
+    if index < 0 or index > 1000:
+        return fail(next, mdl_error("E_MODEL_MALFORMED", "a tool call has an impossible index"))
+    while len(next.parts) <= index:
+        set next.parts = list_push(next.parts, new_part(json_object()))
+    var part = next.parts[index]
+    let function = mdl_get(call, "function")
+    let fresh = part.id == "" and part.name == ""
+    if mdl_text(call, "id") != "":
+        set part.id = mdl_text(call, "id")
+    if mdl_text(function, "name") != "":
+        set part.name = mdl_text(function, "name")
+    if fresh and (part.id != "" or part.name != ""):
+        set next = emit(next, ModelEvent("tool_start", "", index, part.id, part.name))
+    let piece = mdl_text(function, "arguments")
+    if piece != "":
+        set part.input = list_push(part.input, piece)
+        set next = emit(next, event("tool_input", piece, index))
+    set next.parts[index] = part
+    return next
+
+fn openai_chunk(state: MdlAssembly, data: Json) -> MdlAssembly:
+    var next = state
+    let problem = mdl_get(data, "error")
+    if mdl_is_object(problem):
+        return stream_error(next, problem)
+    if mdl_text(next.head, "id") == "":
+        set next.head = data
+    let usage = mdl_get(data, "usage")
+    if mdl_is_object(usage):
+        set next.usage = usage
+    let choices = mdl_items(mdl_get(data, "choices"))
+    if len(choices) == 0:
+        return next
+    let delta = mdl_get(choices[0], "delta")
+    let content = mdl_text(delta, "content")
+    if content != "":
+        set next.text = list_push(next.text, content)
+        set next = emit(next, event("text", content, 0))
+    let refusal = mdl_text(delta, "refusal")
+    if refusal != "":
+        set next.refusal = list_push(next.refusal, refusal)
+    for call in mdl_items(mdl_get(delta, "tool_calls")):
+        set next = openai_call(next, call)
+    let finish = mdl_text(choices[0], "finish_reason")
+    if finish != "":
+        set next.stop_raw = finish
+    return next
+
+fn take(state: MdlAssembly, item: SseEvent) -> MdlAssembly:
+    var next = state
+    if next.finished or next.failed:
+        return next
+    if next.format == "openai" and item.data == "[DONE]":
+        set next.finished = true
+        return next
+    match mdl_parse(item.data):
+        Some(data):
+            if next.format == "anthropic":
+                return anthropic_event(next, item.event, data)
+            return openai_chunk(next, data)
+        None:
+            return fail(next, mdl_error("E_MODEL_MALFORMED", "an event's data is not JSON"))
+
+# Feeds bytes of the response body in.
+pub fn mdl_assemble(state: MdlAssembly, bytes: Bytes) -> MdlAssembly:
+    var next = state
+    let step = sse_feed(next.sse, bytes)
+    set next.sse = step.state
+    for item in step.events:
+        set next = take(next, item)
+    return next
+
+fn anthropic_block(part: Part) -> Json:
+    var block = part.block
+    let kind = mdl_text(block, "type")
+    if len(part.text) > 0:
+        set block = json_set(block, "text", json_text(text_join(part.text, "")))
+    if len(part.thinking) > 0:
+        set block = json_set(block, "thinking", json_text(text_join(part.thinking, "")))
+    if len(part.signature) > 0:
+        set block = json_set(block, "signature", json_text(text_join(part.signature, "")))
+    if len(part.citations) > 0:
+        set block = json_set(block, "citations", mdl_array(part.citations))
+    if kind == "tool_use" or kind == "server_tool_use":
+        let joined = text_join(part.input, "")
+        if joined != "":
+            match mdl_parse(joined):
+                Some(input):
+                    set block = json_set(block, "input", input)
+                None:
+                    set block = block
+    return block
+
+# The finished answer.
+pub fn mdl_assembled(state: MdlAssembly) -> ModelResponse:
+    let id = mdl_text(state.head, "id")
+    let model = mdl_text(state.head, "model")
+    var calls: List[ModelToolCall] = []
+    if state.format == "anthropic":
+        var blocks: List[Json] = []
+        var pieces: List[Text] = []
+        for part in state.parts:
+            let block = anthropic_block(part)
+            set blocks = list_push(blocks, block)
+            let kind = mdl_text(block, "type")
+            if kind == "text":
+                set pieces = list_push(pieces, mdl_text(block, "text"))
+            else if kind == "tool_use":
+                var sent = text_join(part.input, "")
+                if sent == "":
+                    set sent = json_stringify(mdl_get(block, "input"))
+                set calls = list_push(calls, mdl_tool_call(part.id, part.name, sent))
+        let content = mdl_array(blocks)
+        var raw = state.head
+        set raw = json_set(raw, "content", content)
+        set raw = json_set(raw, "stop_reason", json_text(state.stop_raw))
+        set raw = json_set(raw, "stop_sequence", state.stop_sequence)
+        set raw = json_set(raw, "usage", state.usage)
+        return ModelResponse(id, model, text_join(pieces, ""), "", calls, mdl_stop(state.stop_raw), state.stop_raw, mdl_usage("anthropic", state.usage), content, raw)
+    var sent: List[Json] = []
+    for part in state.parts:
+        if part.id != "" or part.name != "":
+            let call = mdl_tool_call(part.id, part.name, text_join(part.input, ""))
+            set calls = list_push(calls, call)
+            var function = json_object()
+            set function = json_set(function, "name", json_text(part.name))
+            set function = json_set(function, "arguments", json_text(call.input_text))
+            var entry = json_object()
+            set entry = json_set(entry, "id", json_text(part.id))
+            set entry = json_set(entry, "type", json_text("function"))
+            set entry = json_set(entry, "function", function)
+            set sent = list_push(sent, entry)
+    let text = text_join(state.text, "")
+    let refusal = text_join(state.refusal, "")
+    var stop = mdl_stop(state.stop_raw)
+    if stop == "end" and len(calls) > 0:
+        set stop = "tool_use"
+    if refusal != "":
+        set stop = "refusal"
+    var content = json_null()
+    if text != "":
+        set content = json_text(text)
+    let message = mdl_openai_message(content, sent)
+    var choice = json_object()
+    set choice = json_set(choice, "index", json_int(0))
+    set choice = json_set(choice, "message", message)
+    set choice = json_set(choice, "finish_reason", json_text(state.stop_raw))
+    var raw = json_object()
+    set raw = json_set(raw, "id", json_text(id))
+    set raw = json_set(raw, "model", json_text(model))
+    set raw = json_set(raw, "choices", mdl_array([choice]))
+    set raw = json_set(raw, "usage", state.usage)
+    return ModelResponse(id, model, text, refusal, calls, stop, state.stop_raw, mdl_usage("openai", state.usage), message, raw)

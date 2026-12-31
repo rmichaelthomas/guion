@@ -1,0 +1,186 @@
+import "std:types"
+import "std:json"
+import "std:text"
+import "src/lib.gu"
+import "src/http1.gu"
+import "src/assemble.gu"
+
+fn main() -> Int:
+    return 0
+
+# The two streams fixtures/server.py sends.
+fn anthropic_stream() -> Text:
+    return "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_stream\", \"type\": \"message\", \"role\": \"assistant\", \"content\": [], \"model\": \"fixture-model\", \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 472, \"output_tokens\": 2}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"thinking\", \"thinking\": \"\", \"signature\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"thinking_delta\", \"thinking\": \"Weather, then.\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"signature_delta\", \"signature\": \"EqQBCgIYAhIM\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: ping\ndata: {\"type\": \"ping\"}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"text_delta\", \"text\": \"Okay, \"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"text_delta\", \"text\": \"checking \\u00e9\\u2603.\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"citations_delta\", \"citation\": {\"type\": \"char_location\", \"cited_text\": \"x\"}}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 1}\n\nevent: an_event_added_later\ndata: {\"type\": \"an_event_added_later\", \"surprise\": true}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 2, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_01T\", \"name\": \"get_weather\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 2, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 2, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"location\\\":\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 2, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \" \\\"San Francisco, CA\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 2}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 89}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+
+fn openai_stream() -> Text:
+    return "data: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Okay, \"}, \"finish_reason\": null}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"checking \\u00e9\\u2603.\"}, \"finish_reason\": null}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_a\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"\"}}]}, \"finish_reason\": null}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"{\\\"location\\\":\"}}]}, \"finish_reason\": null}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_b\", \"type\": \"function\", \"function\": {\"name\": \"get_time\", \"arguments\": \"{}\"}}]}, \"finish_reason\": null}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \" \\\"Paris\\\"}\"}}]}, \"finish_reason\": null}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}], \"usage\": null}\n\ndata: {\"id\": \"chatcmpl-stream\", \"object\": \"chat.completion.chunk\", \"created\": 1, \"model\": \"fixture-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9, \"completion_tokens\": 12, \"total_tokens\": 21}}\n\ndata: [DONE]\n\n"
+
+fn feed_cut(text: Bytes, at: Int) -> List[SseEvent]:
+    let first = sse_feed(sse_new(), bytes_slice(text, 0, at))
+    let second = sse_feed(first.state, bytes_slice(text, at, len(text)))
+    return list_concat(first.events, second.events)
+
+fn feed_bytes(text: Bytes) -> List[SseEvent]:
+    var state = sse_new()
+    var events: List[SseEvent] = []
+    for index in range(0, len(text)):
+        let step = sse_feed(state, bytes_slice(text, index, index + 1))
+        set state = step.state
+        set events = list_concat(events, step.events)
+    return events
+
+fn check_every_cut(source: Text, expected: List[SseEvent]) -> Unit:
+    let text = bytes_from_text(source)
+    for at in range(0, len(text) + 1):
+        assert(feed_cut(text, at) == expected, f"cut at {at}")
+    assert(feed_bytes(text) == expected, "one byte at a time")
+
+fn test_sse_fields_comments_and_line_endings() -> Unit:
+    let expected = [SseEvent("message", "one"), SseEvent("greet", "a\nb\n\nc é☃"), SseEvent("message", " two spaces"), SseEvent("message", "")]
+    let body = ": comment\ndata: one\n\nevent: greet\nid: 7\nretry: 10\ndata: a\ndata:b\ndata:\n: another\ndata: c é☃\n\nevent: nothing\n\ndata:  two spaces\n\ndata\n\ndata: never ends\n"
+    check_every_cut(body, expected)
+    check_every_cut(text_replace(body, "\n", "\r\n"), expected)
+    check_every_cut(text_replace(body, "\n", "\r"), expected)
+    check_every_cut("\u{FEFF}data: x\n\n", [SseEvent("message", "x")])
+
+fn assembled(format: Text, text: Text, step: Int) -> ModelResponse:
+    let bytes = bytes_from_text(text)
+    var state = mdl_assembly(format)
+    var at = 0
+    while at < len(bytes):
+        var end = at + step
+        if end > len(bytes):
+            set end = len(bytes)
+        set state = mdl_assemble(state, bytes_slice(bytes, at, end))
+        set at = end
+    assert(state.finished and not state.failed)
+    return mdl_assembled(state)
+
+fn test_anthropic_stream_is_put_together() -> Unit:
+    let whole = assembled("anthropic", anthropic_stream(), 1000000)
+    assert(whole.text == "Okay, checking é☃.")
+    assert(whole.stop == "tool_use")
+    assert(whole.usage == ModelUsage(472, 89, 0, 0))
+    assert(len(whole.tool_calls) == 1)
+    assert(whole.tool_calls[0].name == "get_weather" and whole.tool_calls[0].valid)
+    assert(json_as_text(json_get(whole.tool_calls[0].input, "location")) == "San Francisco, CA")
+    let thinking = json_index(whole.message, 0)
+    assert(json_as_text(json_get(thinking, "thinking")) == "Weather, then.")
+    assert(json_as_text(json_get(thinking, "signature")) == "EqQBCgIYAhIM")
+    assert(json_len(json_get(json_index(whole.message, 1), "citations")) == 1)
+    for step in [1, 2, 3, 7, 64]:
+        assert(assembled("anthropic", anthropic_stream(), step) == whole, f"step {step}")
+
+fn test_openai_stream_is_put_together() -> Unit:
+    let whole = assembled("openai", openai_stream(), 1000000)
+    assert(whole.text == "Okay, checking é☃.")
+    assert(whole.stop == "tool_use")
+    assert(whole.usage == ModelUsage(9, 12, 0, 0))
+    assert(len(whole.tool_calls) == 2)
+    assert(whole.tool_calls[0].name == "get_weather")
+    assert(json_as_text(json_get(whole.tool_calls[0].input, "location")) == "Paris")
+    assert(whole.tool_calls[1].name == "get_time" and whole.tool_calls[1].valid)
+    for step in [1, 2, 3, 7, 64]:
+        assert(assembled("openai", openai_stream(), step) == whole, f"step {step}")
+
+fn chunked_response() -> Text:
+    return "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n5;x=1\r\nhello\r\n07\r\n, world\r\n0\r\ntrailer: 1\r\n\r\n"
+
+fn read_cut(text: Bytes, at: Int) -> Text:
+    let first = unwrap(mdl_read(mdl_reader(), bytes_slice(text, 0, at)))
+    let second = unwrap(mdl_read(first.reader, bytes_slice(text, at, len(text))))
+    assert(second.reader.status == 200)
+    assert(second.reader.stage == "done", second.reader.stage)
+    return text_from_bytes_lossy(bytes_join([first.body, second.body]))
+
+fn test_http_response_cut_anywhere() -> Unit:
+    let chunked = bytes_from_text(chunked_response())
+    for at in range(0, len(chunked) + 1):
+        assert(read_cut(chunked, at) == "hello, world", f"chunked cut at {at}")
+    let sized = bytes_from_text("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello")
+    for at in range(0, len(sized) + 1):
+        assert(read_cut(sized, at) == "hello", f"sized cut at {at}")
+
+fn read_fails(text: Text) -> Bool:
+    return not is_ok(mdl_read(mdl_reader(), bytes_from_text(text)))
+
+fn test_http_response_refusals() -> Unit:
+    assert(read_fails("SSH-2.0\r\n\r\n"))
+    assert(read_fails("HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\n\r\n"))
+    assert(read_fails("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n"))
+    assert(read_fails("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1\r\nabc"))
+    let cut = unwrap(mdl_read(mdl_reader(), bytes_from_text("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhel")))
+    assert(not mdl_complete(cut.reader))
+
+fn test_target_addresses() -> Unit:
+    let a = unwrap(mdl_target("https://api.example.com/v1/messages"))
+    assert(a.secure and a.host == "api.example.com" and a.port == 443 and a.host_header == "api.example.com")
+    let b = unwrap(mdl_target("http://127.0.0.1:8080/x/chat/completions"))
+    assert(not b.secure and b.port == 8080 and b.host_header == "127.0.0.1:8080" and b.path == "/x/chat/completions")
+    assert(not is_ok(mdl_target("ftp://example.com/")))
+    assert(not is_ok(mdl_target("https://user:pw@example.com/")))
+
+fn schema() -> Json:
+    return unwrap(json_parse("{\"type\":\"object\"}"))
+
+fn full_request() -> ModelRequest:
+    var request = request_system(model_request("some-model", 64), "sys")
+    set request = request_user_parts(request, [text_part("look"), image_part("image/png", bytes_from_ints([1, 2, 3])), image_url_part("https://example.com/a.png")])
+    set request = request_assistant(request, "ok")
+    set request = request_tool_results(request, [ModelToolResult("t1", "bad", true)])
+    set request = request_tool(request, "f", "does f", schema())
+    set request.stop_sequences = ["END"]
+    set request.tool_choice = "tool"
+    set request.tool_name = "f"
+    set request.output_schema = schema()
+    set request.extra = unwrap(json_parse("{\"output_config\":{\"effort\":\"low\"}}"))
+    return request
+
+fn expect_body(client: ModelClient, request: ModelRequest, stream: Bool, expected: Text) -> Unit:
+    let body = unwrap(model_request_body(client, request, stream))
+    assert(body == unwrap(json_parse(expected)), json_stringify(body))
+
+fn test_anthropic_request_body() -> Unit:
+    expect_body(anthropic_client("k-not-used"), full_request(), true, "{\"model\": \"some-model\", \"max_tokens\": 64, \"system\": \"sys\", \"messages\": [{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"look\"}, {\"type\": \"image\", \"source\": {\"type\": \"base64\", \"media_type\": \"image/png\", \"data\": \"AQID\"}}, {\"type\": \"image\", \"source\": {\"type\": \"url\", \"url\": \"https://example.com/a.png\"}}]}, {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"ok\"}]}, {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"t1\", \"content\": \"bad\", \"is_error\": true}]}], \"stop_sequences\": [\"END\"], \"tools\": [{\"name\": \"f\", \"description\": \"does f\", \"input_schema\": {\"type\": \"object\"}}], \"tool_choice\": {\"type\": \"tool\", \"name\": \"f\"}, \"output_config\": {\"format\": {\"type\": \"json_schema\", \"schema\": {\"type\": \"object\"}}, \"effort\": \"low\"}, \"stream\": true}")
+
+fn test_openai_request_body() -> Unit:
+    var request = full_request()
+    set request.temperature = Some(0.5)
+    set request.extra = json_object()
+    expect_body(openai_client("k-not-used"), request, true, "{\"model\": \"some-model\", \"max_completion_tokens\": 64, \"messages\": [{\"role\": \"system\", \"content\": \"sys\"}, {\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"look\"}, {\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AQID\"}}, {\"type\": \"image_url\", \"image_url\": {\"url\": \"https://example.com/a.png\"}}]}, {\"role\": \"assistant\", \"content\": \"ok\"}, {\"role\": \"tool\", \"content\": \"Error: bad\", \"tool_call_id\": \"t1\"}], \"temperature\": 0.5, \"stop\": [\"END\"], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"does f\", \"parameters\": {\"type\": \"object\"}}}], \"tool_choice\": {\"type\": \"function\", \"function\": {\"name\": \"f\"}}, \"response_format\": {\"type\": \"json_schema\", \"json_schema\": {\"name\": \"answer\", \"schema\": {\"type\": \"object\"}, \"strict\": true}}, \"stream\": true, \"stream_options\": {\"include_usage\": true}}")
+
+fn test_temperature_and_format_are_checked() -> Unit:
+    var request = request_user(model_request("m", 1), "x")
+    set request.temperature = Some(0.0)
+    var client = anthropic_client("k-not-used")
+    assert(not is_ok(model_request_body(client, request, false)))
+    set client.api_version = "2023-06-01"
+    assert(is_ok(model_request_body(client, request, false)))
+    assert(not is_ok(model_request_body(model_client("other", "https://x", ""), request, false)))
+
+fn test_answers_that_are_not_answers() -> Unit:
+    for body in ["", "not json", "[]", "{}", "{\"content\": \"text\"}", "{\"choices\": []}"]:
+        assert(not is_ok(model_parse_response("anthropic", body)), body)
+        assert(not is_ok(model_parse_response("openai", body)), body)
+
+fn test_stop_words() -> Unit:
+    let paused = unwrap(model_parse_response("anthropic", "{\"content\":[],\"stop_reason\":\"pause_turn\"}"))
+    assert(paused.stop == "pause")
+    let new_word = unwrap(model_parse_response("anthropic", "{\"content\":[],\"stop_reason\":\"brand_new\"}"))
+    assert(new_word.stop == "other" and new_word.stop_raw == "brand_new")
+    let refused = unwrap(model_parse_response("openai", "{\"choices\":[{\"message\":{\"content\":null,\"refusal\":\"no\"},\"finish_reason\":\"stop\"}]}"))
+    assert(refused.stop == "refusal" and refused.refusal == "no")
+
+fn test_retry_rules() -> Unit:
+    let none: Map[Text, Text] = {}
+    assert(mdl_may_retry(429, none, "") and mdl_may_retry(529, none, "") and mdl_may_retry(500, none, ""))
+    assert(not mdl_may_retry(400, none, "") and not mdl_may_retry(401, none, ""))
+    assert(not mdl_may_retry(500, {"x-should-retry": "false"}, ""))
+    assert(mdl_may_retry(409, {"x-should-retry": "true"}, ""))
+    assert(mdl_retry_after({"retry-after": "2"}) == 2000)
+    assert(mdl_retry_after({"retry-after": "2", "retry-after-ms": "150"}) == 150)
+    assert(mdl_retry_after({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}) == -1)
+    let client = anthropic_client("")
+    assert(model_retry_delay(client, 0, -1) == 500 and model_retry_delay(client, 2, -1) == 2000)
+    assert(model_retry_delay(client, 30, -1) == 60000)
+    assert(model_retry_delay(client, 0, 1000) == 1000 and model_retry_delay(client, 0, 60001) == -1)
