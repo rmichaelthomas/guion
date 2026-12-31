@@ -126,16 +126,16 @@ fn values(db: Postgres) -> Result[Unit, PostgresError]:
     show("j", postgres_json(row, "j"))
     show("jb", postgres_json(row, "jb"))
     for zone in ["Asia/Kolkata", "America/New_York", "UTC"]:
-        postgres_run(db, "set timezone = '" + zone + "'")?
+        let _ran1 = postgres_run(db, "set timezone = '" + zone + "'")?
         let moment = postgres_query(db, "select '1883-01-01 00:00:00.25+00'::timestamptz as old, '2026-07-01 12:00:00+00'::timestamptz as new")?.rows[0]
         show(zone, postgres_instant(moment, "old"))
         show(zone, postgres_instant(moment, "new"))
-    postgres_run(db, "set bytea_output = 'escape'")?
+    let _ran2 = postgres_run(db, "set bytea_output = 'escape'")?
     show("escaped", postgres_bytes(postgres_query(db, "select '\\x00ff105c61'::bytea as b")?.rows[0], "b"))
     print(hex_encode(unwrap(unwrap(postgres_bytes(postgres_query(db, "select '\\x00ff105c61'::bytea as b")?.rows[0], "b")))))
-    postgres_run(db, "reset bytea_output; set datestyle = 'German'")?
+    let _ran3 = postgres_run(db, "reset bytea_output; set datestyle = 'German'")?
     show("German", postgres_date(postgres_query(db, "select '2026-02-28'::date as d")?.rows[0], "d"))
-    postgres_run(db, "set datestyle = 'ISO'")?
+    let _ran4 = postgres_run(db, "set datestyle = 'ISO'")?
     let lists = postgres_query(db, "select '{t,NULL,f}'::bool[] as b, '{1,2,NULL}'::int4[] as i, '{}'::int8[] as none, null::int4[] as gone, '{0.5,-1}'::float8[] as f, '{1.10}'::numeric[] as n, array['a,b', 'c\"d', 'e\\f', '', 'NULL', null, '{x}', ' é '] as t, '{{1,2},{3,4}}'::int4[] as square, '[0:1]={5,6}'::int2[] as shifted, array['\\x01'::bytea] as y, '{2026-01-02}'::date[] as d, '{2026-01-02 03:04:05}'::timestamp[] as ts, '{2026-01-02 03:04:05+00}'::timestamptz[] as tz, '{7d444840-9dc0-11d1-b245-5ffdce74fad2}'::uuid[] as u, array['{\"a\":\"b\"}'::jsonb] as j, 7 as plain")?.rows[0]
     show("b", postgres_bool_list(lists, "b"))
     for name in ["i", "none", "gone", "square", "shifted", "plain", "t"]:
@@ -161,7 +161,7 @@ fn nothing() -> Unit:
 
 # Every kind of value given as a parameter, kept in a table and read again; psql reads the same table afterwards.
 fn kept(db: Postgres) -> Result[Unit, PostgresError]:
-    postgres_run(db, "drop table if exists kept; create table kept (id int primary key, b bool, i int8, f float8, n numeric, t text, y bytea, d date, ts timestamp, tz timestamptz, u uuid, j jsonb, l text[], il int[])")?
+    let _ran5 = postgres_run(db, "drop table if exists kept; create table kept (id int primary key, b bool, i int8, f float8, n numeric, t text, y bytea, d date, ts timestamp, tz timestamptz, u uuid, j jsonb, l text[], il int[])")?
     let insert = postgres_prepare(db, "insert into kept values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)")?
     print(len(insert.parameters))
     let amount = unwrap(decimal_parse("-1234567890.000000000000000000001"))
@@ -248,7 +248,7 @@ fn several(db: Postgres) -> Result[Unit, PostgresError]:
     return Ok(nothing())
 
 fn transactions(db: Postgres) -> Result[Unit, PostgresError]:
-    postgres_run(db, "drop table if exists tx; create table tx (x int)")?
+    let _ran6 = postgres_run(db, "drop table if exists tx; create table tx (x int)")?
     print(postgres_begin(db)?.transaction)
     print(postgres_execute(db, "insert into tx values ($1)", [sql_integer(1)])?)
     print(postgres_rollback(db)?.transaction)
@@ -273,7 +273,7 @@ fn transactions(db: Postgres) -> Result[Unit, PostgresError]:
     return Ok(nothing())
 
 fn two_then_fail(db: Postgres) -> Result[Int, PostgresError]:
-    postgres_execute(db, "insert into tx values (8)")?
+    let _ran7 = postgres_execute(db, "insert into tx values (8)")?
     return postgres_execute(db, "insert into tx values ('eight')")
 
 fn streams(db: Postgres) -> Result[Unit, PostgresError]:
@@ -290,13 +290,13 @@ fn streams(db: Postgres) -> Result[Unit, PostgresError]:
         set done = batch.done
     print(f"{total} in {batches} batches")
     # Two at once, with another statement between, in a transaction.
-    postgres_begin(db)?
+    let _ran8 = postgres_begin(db)?
     let a = postgres_rows_open(db, "select generate_series(1, 5) as n", [], 2)?
     let b = postgres_rows_open(db, "select generate_series(11, 15) as n", [], 2)?
     print(f"{len(postgres_rows_next(a)?.rows)} {len(postgres_rows_next(b)?.rows)} {first(db, count_sql())} {unwrap(postgres_int(postgres_rows_next(a)?.rows[1], n_name())?)}")
     postgres_rows_close(a)?
     print(is_ok(postgres_rows_next(b)))
-    postgres_commit(db)?
+    let _ran9 = postgres_commit(db)?
     # Outside one, another statement ends it.
     let c = postgres_rows_open(db, "select generate_series(1, 5) as n", [], 2)?
     print(first(db, "select 'other' as x"))
@@ -335,7 +335,7 @@ fn n_name() -> Text:
     return "n"
 
 fn copies(db: Postgres) -> Result[Unit, PostgresError]:
-    postgres_run(db, "drop table if exists copied; create table copied (id int, t text, y bytea)")?
+    let _ran10 = postgres_run(db, "drop table if exists copied; create table copied (id int, t text, y bytea)")?
     var parts: List[Bytes] = []
     for n in range(20000):
         set parts = list_push(parts, postgres_copy_row([sql_integer(n), sql_text(f"line {n}\t\\ \n\r é"), sql_blob(bytes_from_ints([n % 256, 92]))])?)
@@ -353,7 +353,7 @@ fn copies(db: Postgres) -> Result[Unit, PostgresError]:
             None:
                 set reading = false
     # A remark in the middle of a COPY.
-    postgres_run(db, "create or replace function pg_temp.loud(n int) returns int language plpgsql as $$ begin raise notice 'row %', n; return n; end $$")?
+    let _ran11 = postgres_run(db, "create or replace function pg_temp.loud(n int) returns int language plpgsql as $$ begin raise notice 'row %', n; return n; end $$")?
     print(len(postgres_copy_out(db, "copy (select pg_temp.loud(n) from generate_series(1, 5) as n) to stdout")?))
     for text in ["1\tone\t\\\\x00\n", "x\tone\t\\N\n", "1\tone\n"]:
         match postgres_copy_in(db, "copy copied from stdin", bytes_from_text(text)):
@@ -382,22 +382,22 @@ fn copies(db: Postgres) -> Result[Unit, PostgresError]:
 
 fn channels(port: Int, db: Postgres) -> Result[Unit, PostgresError]:
     let other = postgres_connect(options(port, "postgres"))?
-    postgres_listen(db, "news \"of the day\"")?
+    let _ran12 = postgres_listen(db, "news \"of the day\"")?
     print(postgres_wait_notification(db, 50)?)
-    postgres_notify(other, "news \"of the day\"", "é 1")?
+    let _ran13 = postgres_notify(other, "news \"of the day\"", "é 1")?
     match postgres_wait_notification(db, 5000)?:
         Some(told):
             print(f"{told.channel} {told.payload} {told.process_id == other.process_id}")
         None:
             print("nothing came")
-    postgres_notify(other, "news \"of the day\"", "2")?
-    postgres_run(other, "select pg_sleep(0.1)")?
+    let _ran14 = postgres_notify(other, "news \"of the day\"", "2")?
+    let _ran15 = postgres_run(other, "select pg_sleep(0.1)")?
     print(len(postgres_query(db, "select pg_sleep(0.1)")?.notifications))
-    postgres_unlisten(db, "news \"of the day\"")?
-    postgres_notify(other, "news \"of the day\"", "3")?
+    let _ran16 = postgres_unlisten(db, "news \"of the day\"")?
+    let _ran17 = postgres_notify(other, "news \"of the day\"", "3")?
     print(postgres_wait_notification(db, 100)?)
     # The server ends the connection while it waits.
-    postgres_query(other, "select pg_terminate_backend($1)", [sql_integer(db.process_id)])?
+    let _ran18 = postgres_query(other, "select pg_terminate_backend($1)", [sql_integer(db.process_id)])?
     match postgres_wait_notification(db, 5000):
         Ok(_told):
             print("still there")

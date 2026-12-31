@@ -1426,6 +1426,90 @@
       }
     },
     {
+      "id": "syntax-bare-return-in-a-unit-function",
+      "kind": "syntax",
+      "name": "bare return in a Unit function",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.bare-return-in-a-unit-function.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.bare-return-in-a-unit-function.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.bare-return-in-a-unit-function.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-question-mark-call-statement",
+      "kind": "syntax",
+      "name": "a call followed by ? as a statement",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.question-mark-call-statement.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.question-mark-call-statement.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.question-mark-call-statement.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-enum-match-catch-all",
+      "kind": "syntax",
+      "name": "catch-all arm in an enum match",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.enum-match-catch-all.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.enum-match-catch-all.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.enum-match-catch-all.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
       "id": "syntax-return-statements-and-call-statements",
       "kind": "syntax",
       "name": "return statements and call statements",

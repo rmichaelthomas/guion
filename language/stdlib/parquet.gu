@@ -249,6 +249,81 @@ pub fn parquet_rows_with(path: Text, keys: ParquetKeys) -> Result[Int, StdError]
         Err(problem):
             return Err(parquet_problem(problem, path))
 
+# Building columns to write. Each function takes the values of one kind and fills the rest of a
+# ParquetColumn, so a program that builds columns this way keeps working when the record gains a
+# field. `valid` says which rows have a value: leave it out when every row does. A missing row
+# still takes a place in `values` (anything of the right type).
+
+fn parquet_presence(rows: Int, valid: List[Bool]) -> Array[bool]:
+    if len(valid) > 0 or rows == 0:
+        return array_bool(valid)
+    var present: List[Bool] = []
+    for row in range(rows):
+        set present = list_push(present, true)
+    return array_bool(present)
+
+pub fn parquet_int_column(name: Text, values: List[Int], valid: List[Bool] = []) -> ParquetColumn:
+    let present = parquet_presence(len(values), valid)
+    return ParquetColumn(name, "i64", array_i64(values), array_f64([]), array_bool([]), array_i64([]), [], present, array_i64([]), bytes_from_text(""), [])
+
+pub fn parquet_float_column(name: Text, values: List[Float64], valid: List[Bool] = []) -> ParquetColumn:
+    let present = parquet_presence(len(values), valid)
+    return ParquetColumn(name, "f64", array_i64([]), array_f64(values), array_bool([]), array_i64([]), [], present, array_i64([]), bytes_from_text(""), [])
+
+pub fn parquet_bool_column(name: Text, values: List[Bool], valid: List[Bool] = []) -> ParquetColumn:
+    let present = parquet_presence(len(values), valid)
+    return ParquetColumn(name, "bool", array_i64([]), array_f64([]), array_bool(values), array_i64([]), [], present, array_i64([]), bytes_from_text(""), [])
+
+# The dictionary and the codes are made here, the entries in order of first appearance.
+pub fn parquet_text_column(name: Text, values: List[Text], valid: List[Bool] = []) -> ParquetColumn:
+    var dictionary: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    var codes: List[Int] = []
+    var row = 0
+    for value in values:
+        if len(valid) > row and not valid[row]:
+            set codes = list_push(codes, 0)
+        else:
+            if not map_has(seen, value):
+                set seen = map_set(seen, value, len(dictionary))
+                set dictionary = list_push(dictionary, value)
+            set codes = list_push(codes, seen[value])
+        set row += 1
+    let present = parquet_presence(len(values), valid)
+    return ParquetColumn(name, "text", array_i64([]), array_f64([]), array_bool([]), array_i64(codes), dictionary, present, array_i64([]), bytes_from_text(""), [])
+
+# Times as microseconds since the Unix epoch. With a `zone` ("UTC", "Europe/Paris") the column is
+# written adjusted to UTC and the zone recorded; without one it is written as local (naive) time.
+pub fn parquet_timestamp_column(name: Text, micros: List[Int], zone: Text = "", valid: List[Bool] = []) -> ParquetColumn:
+    var zones: List[Text] = []
+    if zone != "":
+        set zones = [zone]
+    let present = parquet_presence(len(micros), valid)
+    return ParquetColumn(name, "timestamp", array_i64(micros), array_f64([]), array_bool([]), array_i64([]), zones, present, array_i64([]), bytes_from_text(""), [])
+
+pub fn parquet_bytes_column(name: Text, values: List[Bytes], valid: List[Bool] = []) -> ParquetColumn:
+    var offsets: List[Int] = [0]
+    var total = 0
+    for value in values:
+        set total += len(value)
+        set offsets = list_push(offsets, total)
+    let present = parquet_presence(len(values), valid)
+    return ParquetColumn(name, "bytes", array_i64([]), array_f64([]), array_bool([]), array_i64([]), [], present, array_i64(offsets), bytes_join(values), [])
+
+# Row `i` holds `items` from `offsets[i]` to `offsets[i + 1]`: one more offset than rows, the first 0.
+pub fn parquet_list_column(name: Text, offsets: List[Int], items: ParquetColumn, valid: List[Bool] = []) -> ParquetColumn:
+    let present = parquet_presence(len(offsets) - 1, valid)
+    return ParquetColumn(name, "list", array_i64([]), array_f64([]), array_bool([]), array_i64([]), [], present, array_i64(offsets), bytes_from_text(""), [items])
+
+pub fn parquet_map_column(name: Text, offsets: List[Int], keys: ParquetColumn, values: ParquetColumn, valid: List[Bool] = []) -> ParquetColumn:
+    let present = parquet_presence(len(offsets) - 1, valid)
+    return ParquetColumn(name, "map", array_i64([]), array_f64([]), array_bool([]), array_i64([]), [], present, array_i64(offsets), bytes_from_text(""), [keys, values])
+
+# One child column per field, each with a row for every row of the struct. `rows` counts them.
+pub fn parquet_struct_column(name: Text, fields: List[ParquetColumn], rows: Int, valid: List[Bool] = []) -> ParquetColumn:
+    let present = parquet_presence(rows, valid)
+    return ParquetColumn(name, "struct", array_i64([]), array_f64([]), array_bool([]), array_i64([]), [], present, array_i64([]), bytes_from_text(""), fields)
+
 pub fn parquet_read_columns(path: Text, columns: List[Text]) -> Result[List[ParquetColumn], StdError]:
     return parquet_read_columns_with(path, columns, parquet_keys_none())
 

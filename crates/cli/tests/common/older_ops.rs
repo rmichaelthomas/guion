@@ -21,7 +21,7 @@ pub fn replace_newer_ops(artifact: &mut Artifact) {
                     | Op::AssertFail { .. }
                     | Op::AssertValues
                     | Op::Constant(_)
-                    | Op::Codec(CodecFunction::IntRotateLeft)
+                    | Op::Codec(CodecFunction::IntRotateLeft | CodecFunction::IntRotateRight)
                     | Op::UnicodeBidiLevels
                     | Op::UnicodeBidiReorder
                     | Op::Tls(TlsFunction::Upgrade | TlsFunction::ServerEndPoint)

@@ -599,21 +599,20 @@ impl TomlDocument {
     }
 
     pub fn has(&self, path: &[&str]) -> bool {
-        self.document.contains(path, Paths::Tables)
+        self.document.contains(path, Paths::Indexed)
     }
 
     pub fn get_text(&self, path: &[&str]) -> Result<String, ServiceError> {
-        self.document
-            .at(path, Paths::Tables)
-            .and_then(|view| view.as_str().map(str::to_owned))
+        self.older_view(path)?
+            .as_str()
+            .map(str::to_owned)
             .ok_or_else(|| wrong_toml_type("text", path))
     }
     /// The strings of the array at `path`, in order. Every element must be a string.
     pub fn get_text_list(&self, path: &[&str]) -> Result<Vec<String>, ServiceError> {
         let strings = self
-            .document
-            .at(path, Paths::Tables)
-            .and_then(|view| view.strings())
+            .older_view(path)?
+            .strings()
             .ok_or_else(|| wrong_toml_type("an array of text", path))?;
         strings.map_err(|index| {
             ServiceError::new(
@@ -624,21 +623,18 @@ impl TomlDocument {
     }
     /// The keys of the table at `path` (the root when empty), in document order.
     pub fn keys(&self, path: &[&str]) -> Result<Vec<String>, ServiceError> {
-        self.document
-            .at(path, Paths::Tables)
-            .and_then(|view| view.keys())
+        self.older_view(path)?
+            .keys()
             .ok_or_else(|| wrong_toml_type("a table", path))
     }
     pub fn get_integer(&self, path: &[&str]) -> Result<i64, ServiceError> {
-        self.document
-            .at(path, Paths::Tables)
-            .and_then(|view| view.as_integer())
+        self.older_view(path)?
+            .as_integer()
             .ok_or_else(|| wrong_toml_type("integer", path))
     }
     pub fn get_bool(&self, path: &[&str]) -> Result<bool, ServiceError> {
-        self.document
-            .at(path, Paths::Tables)
-            .and_then(|view| view.as_bool())
+        self.older_view(path)?
+            .as_bool()
             .ok_or_else(|| wrong_toml_type("boolean", path))
     }
     pub fn put_text(&mut self, path: &[&str], value: &str) -> Result<(), ServiceError> {
@@ -655,7 +651,7 @@ impl TomlDocument {
     /// is made (tables on the way as needed).
     fn put(&mut self, path: &[&str], value: Value, kind: Kind) -> Result<(), ServiceError> {
         check_key_path(path)?;
-        match self.document.at(path, Paths::Tables) {
+        match self.document.at(path, Paths::Indexed) {
             Some(existing) => {
                 if matches!(existing.kind(), Kind::Table | Kind::ArrayOfTables) {
                     return Err(wrong_toml_type("scalar", path));
@@ -681,14 +677,56 @@ impl TomlDocument {
             .map_err(|error| ServiceError::new("E_TOML_EDIT", error.to_string()))
     }
 
-    /// What the path names, for the new reads: array positions are decimal segments.
+    /// `view` for the getters of formats before 102 (text, text lists, keys, integers, booleans),
+    /// whose documented code for a path with no value is `E_TOML_TYPE`.
+    fn older_view(&self, path: &[&str]) -> Result<guion_toml::View<'_>, ServiceError> {
+        self.view(path).map_err(|mut problem| {
+            problem.code = "E_TOML_TYPE".into();
+            problem
+        })
+    }
+    /// What the path names: in an array, a decimal segment is a position.
     fn view(&self, path: &[&str]) -> Result<guion_toml::View<'_>, ServiceError> {
-        self.document.at(path, Paths::Indexed).ok_or_else(|| {
-            ServiceError::new(
+        self.document
+            .at(path, Paths::Indexed)
+            .ok_or_else(|| self.missing(path))
+    }
+    /// Says which segment of a path leads nowhere, and why.
+    fn missing(&self, path: &[&str]) -> ServiceError {
+        let mut depth = 0;
+        while depth < path.len() && self.document.contains(&path[..=depth], Paths::Indexed) {
+            depth += 1;
+        }
+        let (Some(segment), Some(parent)) = (
+            path.get(depth),
+            self.document.at(&path[..depth], Paths::Indexed),
+        ) else {
+            return ServiceError::new(
                 "E_TOML_MISSING",
                 format!("there is no value at {}", path_text(path)),
-            )
-        })
+            );
+        };
+        let parent_name = path_text(&path[..depth]);
+        let position = !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit());
+        let why = match parent.kind() {
+            Kind::Table | Kind::InlineTable => format!("{parent_name} has no key `{segment}`"),
+            Kind::Array | Kind::ArrayOfTables if position => {
+                let count = parent.len().unwrap_or(0);
+                let noun = if count == 1 { "item" } else { "items" };
+                format!("{parent_name} has {count} {noun}, counted from 0")
+            }
+            Kind::Array | Kind::ArrayOfTables => {
+                format!("{parent_name} is an array, so `{segment}` must be a position such as `0`")
+            }
+            other => format!(
+                "{parent_name} is a {}, which holds no other values",
+                other.name()
+            ),
+        };
+        ServiceError::new(
+            "E_TOML_MISSING",
+            format!("there is no value at {}: {why}", path_text(path)),
+        )
     }
     pub fn kind(&self, path: &[&str]) -> Result<&'static str, ServiceError> {
         Ok(self.view(path)?.kind().name())
@@ -776,11 +814,19 @@ impl TomlDocument {
             .map_err(|error| ServiceError::new("E_TOML_EDIT", error.to_string()))
     }
 
-    /// Every table on the way to a new key must be a table (or not there yet).
+    /// Every value on the way to a new key must be a table (written with a header or inline), an
+    /// array entered by a position, or not there yet.
     pub fn check_parents(&self, path: &[&str]) -> Result<(), ServiceError> {
         for end in 1..path.len() {
-            if let Some(view) = self.document.at(&path[..end], Paths::Tables) {
-                if view.kind() != Kind::Table {
+            if let Some(view) = self.document.at(&path[..end], Paths::Indexed) {
+                let entered = match view.kind() {
+                    Kind::Table | Kind::InlineTable => true,
+                    Kind::Array | Kind::ArrayOfTables => {
+                        path[end].bytes().all(|byte| byte.is_ascii_digit())
+                    }
+                    _ => false,
+                };
+                if !entered {
                     return Err(ServiceError::new(
                         "E_TOML_TYPE",
                         format!("{} is not a table", path[end - 1]),

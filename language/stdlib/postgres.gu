@@ -847,7 +847,7 @@ pub fn postgres_cancel(db: Postgres) -> Result[Unit, PostgresError]:
         var mode = db.tls
         if mode == "prefer":
             set mode = "require"
-        pg_secure(conn, db.host, mode, db.ca_pem, db.certificate_pem, db.key_pem, db.connect_ms)?
+        let _secured = pg_secure(conn, db.host, mode, db.ca_pem, db.certificate_pem, db.key_pem, db.connect_ms)?
     pg_send(conn, bytes_join([pg_i32(12 + len(db.secret)), pg_i32(80877102), pg_i32(db.process_id), db.secret]))?
     # The server closes the connection once it has passed the request on.
     let gone = tcp_recv(conn, 1, pg_step_ms(db.connect_ms))
@@ -1133,7 +1133,7 @@ pub fn postgres_query_prepared(db: Postgres, statement: PostgresStatement, value
 
 pub fn postgres_statement_close(db: Postgres, statement: PostgresStatement) -> Result[Unit, PostgresError]:
     pg_send(db.conn, bytes_join([pg_message("C", [bytes_from_text("S"), pg_string(statement.name)]), pg_message("S", [])]))?
-    pg_finish(db, pg_talk(db), true)?
+    let _ran1 = pg_finish(db, pg_talk(db), true)?
     return Ok(pg_done())
 
 # ---- rows as they are wanted ---------------------------------------------------------------------
@@ -1156,7 +1156,7 @@ fn pg_until(db: Postgres, start: PgTalk, ends: List[Int]) -> Result[PgMessage, P
                 None:
                     return pg_protocol[PgMessage](db.conn, "an error cannot be read")
             pg_send(db.conn, pg_message("S", []))?
-            pg_finish(db, talk, true)?
+            let _ran2 = pg_finish(db, talk, true)?
         else if message.kind == 71 or message.kind == 72:
             # A COPY: pg_finish knows how to end it, and the Sync brings the server back.
             return pg_copy_refused(db, message)
@@ -1169,7 +1169,7 @@ fn pg_copy_refused(db: Postgres, message: PgMessage) -> Result[PgMessage, Postgr
     set talk.problem = Some(pg_error("E_POSTGRES_STATE", "the statement is a COPY: use postgres_copy_in or postgres_copy_out"))
     if message.kind == 71:
         pg_send(db.conn, bytes_join([pg_message("f", [pg_string("no data is sent this way")]), pg_message("S", [])]))?
-        pg_finish(db, talk, true)?
+        let _ran3 = pg_finish(db, talk, true)?
     pg_send(db.conn, pg_message("S", []))?
     while true:
         let next = pg_next(db.conn, talk)?
@@ -1236,7 +1236,7 @@ pub fn postgres_rows_next(rows: PostgresRows) -> Result[PostgresBatch, PostgresE
 pub fn postgres_rows_close(rows: PostgresRows) -> Result[Unit, PostgresError]:
     let db = rows.db
     pg_send(db.conn, bytes_join([pg_message("C", [bytes_from_text("P"), pg_string(rows.portal)]), pg_message("S", [])]))?
-    pg_finish(db, pg_talk(db), true)?
+    let _ran4 = pg_finish(db, pg_talk(db), true)?
     return Ok(pg_done())
 
 # ---- transactions --------------------------------------------------------------------------------
@@ -1261,10 +1261,10 @@ pub fn postgres_rollback(db: Postgres) -> Result[PostgresResult, PostgresError]:
 
 # Runs `work` in a transaction: commits when it gives Ok, rolls back when it gives Err, and gives what it gave.
 pub fn postgres_transaction[T](db: Postgres, work: fn(Postgres) -> Result[T, PostgresError], mode: Text = "") -> Result[T, PostgresError]:
-    postgres_begin(db, mode)?
+    let _ran7 = postgres_begin(db, mode)?
     match work(db):
         Ok(value):
-            postgres_commit(db)?
+            let _ran8 = postgres_commit(db)?
             return Ok(value)
         Err(problem):
             let undone = postgres_rollback(db)
@@ -1353,12 +1353,12 @@ pub fn postgres_copy_out_next(db: Postgres) -> Result[Option[Bytes], PostgresErr
             Some(problem):
                 set talk = message.talk
                 set talk.problem = Some(problem)
-                pg_finish(db, talk, false)?
+                let _ran5 = pg_finish(db, talk, false)?
             None:
                 return pg_protocol[Option[Bytes]](db.conn, "an error cannot be read")
     if message.kind != 99:
         return pg_drop[Option[Bytes]](db.conn, pg_error("E_POSTGRES_STATE", "no COPY is under way; the connection is closed"))
-    pg_finish(db, message.talk, false)?
+    let _ran6 = pg_finish(db, message.talk, false)?
     return Ok(None)
 
 # A whole `copy ... to stdout`.

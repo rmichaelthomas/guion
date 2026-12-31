@@ -63,6 +63,7 @@
     "io",
     "json",
     "jsonl",
+    "jwt",
     "log",
     "math",
     "mbox",

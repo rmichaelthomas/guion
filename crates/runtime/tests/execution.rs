@@ -6564,7 +6564,7 @@ fn result_constructors_and_try_propagate_file_errors() {
 
 #[test]
 fn a_call_with_a_question_mark_is_a_statement() {
-    let source = "fn check(n: Int) -> Result[Int, Text]:\n    if n > 2:\n        return Err(\"over\")\n    print(n)\n    return Ok(n)\n\nfn same[T](value: Result[T, Text]) -> Result[T, Text]:\n    return value\n\nfn all(last: Int) -> Result[Text, Text]:\n    for n in range(1, last + 1):\n        check(n)?\n        same[Int](check(n))?\n    return Ok(\"done\")\n\nfn main() -> Int:\n    print(all(2))\n    print(all(3))\n    return 0\n";
+    let source = "fn done() -> Unit:\n    return\n\nfn check(n: Int) -> Result[Unit, Text]:\n    if n > 2:\n        return Err(\"over\")\n    print(n)\n    return Ok(done())\n\nfn same[T](value: Result[T, Text]) -> Result[T, Text]:\n    return value\n\nfn all(last: Int) -> Result[Text, Text]:\n    for n in range(1, last + 1):\n        check(n)?\n        same[Unit](check(n))?\n    return Ok(\"done\")\n\nfn main() -> Int:\n    print(all(2))\n    print(all(3))\n    return 0\n";
     let artifact = compile("try-statement.gu", source).unwrap();
     let mut instance = Runtime::new()
         .load(artifact, HostPolicy::default())
@@ -6578,9 +6578,17 @@ fn a_call_with_a_question_mark_is_a_statement() {
         ("check(1)?", "E_RESULT_TRY_FUNCTION"),
         ("held?", "E_STMT_EXPR"),
     ] {
-        let source = format!("fn check(n: Int) -> Result[Int, Text]:\n    return Ok(n)\n\nfn main() -> Int:\n    let held = check(1)\n    {statement}\n    return 0\n");
+        let source = format!("fn check(n: Int) -> Result[Int, Text]:\n    return Ok(n)\n\nfn number() -> Result[Int, Text]:\n    return Ok(1)\n\nfn main() -> Int:\n    let held = check(1)\n    {statement}\n    return 0\n");
         assert_eq!(compile("try-statement.gu", &source).unwrap_err().code, code);
     }
+    let unused = "fn number() -> Result[Int, Text]:\n    return Ok(1)\n\nfn use() -> Result[Int, Text]:\n    number()?\n    return Ok(0)\n\nfn main() -> Int:\n    return 0\n";
+    let error = compile("try-statement.gu", unused).unwrap_err();
+    assert_eq!(error.code, "E_STMT_EXPR");
+    assert!(
+        error.message.contains("let value = ...?"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]

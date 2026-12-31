@@ -801,6 +801,7 @@ fn check_or_record(name: &str, rows: &[String]) {
     let (mut failures, mut compared, mut skipped, mut fixed, mut moved, mut kept_line_ends) =
         (0, 0, 0, 0, 0, 0);
     let (mut kept_lines, mut moved_errors, mut same_line) = (0, 0, 0);
+    let mut fixed_inline = 0;
     for (case, group) in &wanted {
         if changed.contains(*case) {
             skipped += group.len();
@@ -837,6 +838,19 @@ fn check_or_record(name: &str, rows: &[String]) {
                 && now[2] == "ok"
             {
                 fixed += 1;
+                healed = true;
+                continue;
+            }
+            // A scalar put through an inline table (`a = { }`) was refused as "a is not a table";
+            // it is a table, so the put now succeeds, as `toml_put_json` always did.
+            if name == "baseline-registry.tsv"
+                && fields.len() >= 3
+                && now.len() >= 3
+                && fields[2].starts_with("err:E_TOML_TYPE:")
+                && fields[2].ends_with(" is not a table")
+                && now[2] == "ok"
+            {
+                fixed_inline += 1;
                 healed = true;
                 continue;
             }
@@ -888,7 +902,7 @@ fn check_or_record(name: &str, rows: &[String]) {
             }
         }
     }
-    eprintln!("{name}: {compared} rows compared, {fixed} recorded editor failures now succeed, {moved} new top-level keys placed before the first table instead of after the first line, {moved_errors} rejections reported at another place ({same_line} on the same line), {kept_lines} edits leaving untouched keys as written, {kept_line_ends} edits keeping CRLF or the byte order mark, {skipped} rows of files changed by this build skipped");
+    eprintln!("{name}: {compared} rows compared, {fixed} recorded editor failures now succeed, {moved} new top-level keys placed before the first table instead of after the first line, {moved_errors} rejections reported at another place ({same_line} on the same line), {kept_lines} edits leaving untouched keys as written, {kept_line_ends} edits keeping CRLF or the byte order mark, {skipped} rows of files changed by this build skipped, {fixed_inline} puts into an inline table now succeed");
     assert_eq!(failures, 0, "{name}: {failures} rows differ");
 }
 

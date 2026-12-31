@@ -37,6 +37,63 @@ fn read(root: &Path, path: &str) -> Result<String, String> {
     fs::read_to_string(root.join(path)).map_err(|error| format!("read {path}: {error}"))
 }
 
+/// Modules that are the inside of `std:formula`: a program imports `std:formula`, never these.
+fn internal_module(module: &str) -> bool {
+    const PART_OF_THE_API: &[&str] = &[
+        "formula_types",
+        "formula_sheet",
+        "formula2_file",
+        "formula2_format",
+        "formula2_help",
+    ];
+    (module.starts_with("formula_") || module.starts_with("formula2_"))
+        && !PART_OF_THE_API.contains(&module)
+}
+
+/// The paragraphs of the contract's "Runtime rules" that say how the language behaves, by the way
+/// each one starts. The rest of that section describes one library module each and stays in the
+/// contract; `render` fails when a paragraph named here is no longer there.
+const CORE_RULES: &[&str] = &[
+    "- `Int` is arbitrary precision",
+    "- Integers compare by mathematical value.",
+    "- Locals are frame-owned values.",
+    "- `print(value)` writes its display form",
+    "The list toolkit",
+    "Collections (artifact format 117)",
+    "`parallel_map(items, worker, limit)`",
+    "Numeric conversion and math",
+    "Bytes, encodings and URLs",
+    "Background work",
+    "General sorting",
+    "Function values",
+    "Maps keyed by `Int`",
+    "Generic records",
+    "Named record arguments",
+    "Effects of function values",
+    "Serialization boundaries",
+    "Higher-order builtins",
+    "Bit operations and visible errors",
+    "Showing values",
+    "Runtime and compile errors preserve source spans.",
+];
+
+fn core_rules(section: &str) -> Result<String, String> {
+    let mut found = Vec::new();
+    for start in CORE_RULES {
+        let paragraph = section
+            .lines()
+            .find(|line| {
+                line.starts_with(start)
+                    || line
+                        .strip_prefix("- ")
+                        .is_some_and(|rest| rest.starts_with(start))
+            })
+            .ok_or_else(|| format!("no runtime rule starts with `{start}`"))?;
+        found.push(paragraph);
+    }
+    Ok(found.join("\n\n"))
+}
+
 fn markdown_section(document: &str, title: &str) -> Result<String, String> {
     let heading = format!("## {title}");
     let start = document
@@ -163,6 +220,10 @@ pub fn render(root: &Path) -> Result<String, String> {
     let mut builtins = Vec::new();
     for entry in entries {
         let name = entry["name"].as_str().ok_or("builtin without name")?;
+        // Internals that the standard library and first-party packages are written over.
+        if name.contains("native") {
+            continue;
+        }
         let parameters = entry["parameters"]
             .as_array()
             .ok_or("builtin without parameters")?
@@ -189,10 +250,19 @@ pub fn render(root: &Path) -> Result<String, String> {
                 .file_stem()
                 .and_then(|name| name.to_str())
                 .ok_or("non-UTF-8 standard library filename")?;
+            if internal_module(module) {
+                continue;
+            }
             let source = fs::read_to_string(&path)
                 .map_err(|error| format!("read {}: {error}", path.display()))?;
-            for signature in pub_signatures(&source) {
-                standard_library.push(format!("std:{module} — {signature}"));
+            let signatures = pub_signatures(&source);
+            if signatures.is_empty() {
+                continue;
+            }
+            standard_library.push(format!("# std:{module}"));
+            for signature in signatures {
+                let short = signature.strip_prefix("pub fn ").unwrap_or(&signature);
+                standard_library.push(short.to_owned());
             }
         }
     }
@@ -201,21 +271,20 @@ pub fn render(root: &Path) -> Result<String, String> {
         "# Guion reference for agents\n\nGenerated from the current Guion language contract, builtin signature catalog, standard library, host API, diagnostics, and runnable examples. Use this file as a compact entry point; the linked contracts remain authoritative.\n\n",
     );
     output.push_str("## Syntax summary\n\n");
-    for title in [
-        "Source and declarations",
-        "Statements and expressions",
-        "Runtime rules",
-    ] {
+    for title in ["Source and declarations", "Statements and expressions"] {
         output.push_str(&markdown_section(&spec, title)?);
         output.push_str("\n\n");
     }
+    output.push_str("## Runtime rules\n\nHow the language behaves. The behaviour of each library module (its limits, error codes and formats) is under \"Runtime rules\" in the [language contract](../../language/spec.md), and `guion doc std:NAME` prints a module's functions and records.\n\n");
+    output.push_str(&core_rules(&markdown_section(&spec, "Runtime rules")?)?);
+    output.push_str("\n\n");
 
     output.push_str("## Builtin signatures\n\n```text\n");
     for signature in builtins {
         output.push_str(&signature);
         output.push('\n');
     }
-    output.push_str("```\n\n`sort(List[T])` orders a list of `Text` (Unicode scalar order, the order of sorted map keys), `Int` or `Float64` (`-0.0` before `0.0`, NaN last), and `sort_by(List[T], key)` orders any list by a named pure `(T) -> K` key function with `K` in `Text`, `Int` or `Float64`; both are stable, `sort_by` runs the key once per item, and a key returning another type is `E_SORT_KEY`. A named `(T, T) -> Int` function passed to `sort_by` is still a comparator. `sort_by_int_key` requires a named pure `(T) -> Int` function, evaluates that key once per item, uses a stable sort, and preserves the input and its aliases. `merge_sorted_by_int_key` stably merges sorted `List[List[T]]` feeds using the same key contract and returns `R_SORT_ORDER` if any feed is not already sorted by key. Native comparisons count against the guest instruction budget. Function values (`fn(Int) -> Int`) are named functions or closures (`fn(x: Int) -> Int: x + n`), cannot be compared (`E_FN_COMPARE`) and cannot reach JSON, CSV, TOML, SQLite, process, HTTP, file or print boundaries (`E_FN_NOT_SERIALIZABLE`); list builtins, sorts and `parallel_map` take either; `parallel_map` and `start` cannot capture a native resource, task or channel (`E_FN_CLOSURE`; `R_FN_CLOSURE` from a variable). Also `enum`, `match`, generics `fn f[T]`.\n\n## Standard-library public signatures\n\n```text\n");
+    output.push_str("```\n\n`sort(List[T])` orders a list of `Text` (Unicode scalar order, the order of sorted map keys), `Int` or `Float64` (`-0.0` before `0.0`, NaN last), and `sort_by(List[T], key)` orders any list by a named pure `(T) -> K` key function with `K` in `Text`, `Int` or `Float64`; both are stable, `sort_by` runs the key once per item, and a key returning another type is `E_SORT_KEY`. A named `(T, T) -> Int` function passed to `sort_by` is still a comparator. `sort_by_int_key` requires a named pure `(T) -> Int` function, evaluates that key once per item, uses a stable sort, and preserves the input and its aliases. `merge_sorted_by_int_key` stably merges sorted `List[List[T]]` feeds using the same key contract and returns `R_SORT_ORDER` if any feed is not already sorted by key. Native comparisons count against the guest instruction budget. Function values (`fn(Int) -> Int`) are named functions or closures (`fn(x: Int) -> Int: x + n`), cannot be compared (`E_FN_COMPARE`) and cannot reach JSON, CSV, TOML, SQLite, process, HTTP, file or print boundaries (`E_FN_NOT_SERIALIZABLE`); list builtins, sorts and `parallel_map` take either; `parallel_map` and `start` cannot capture a native resource, task or channel (`E_FN_CLOSURE`; `R_FN_CLOSURE` from a variable). Also `enum`, `match`, generics `fn f[T]`.\n\n## Standard-library public signatures\n\nEach `# std:NAME` line is followed by what `import \"std:NAME\"` gives.\n\n```text\n");
     for signature in standard_library {
         output.push_str(&signature);
         output.push('\n');
@@ -267,10 +336,10 @@ pub fn render(root: &Path) -> Result<String, String> {
     let digest = Sha256::digest(output.as_bytes());
     output.push_str(&format!("<!-- Generated reference content digest: sha256:{digest:x}. Validated by `cargo xtask agent-reference --check`. -->\n"));
     let bytes = output.len();
-    // The cap was raised from 128 KiB when std:crypto gained the beacon primitives (signatures are embedded automatically), to 148 KiB for format 91, to 152 KiB for `parse_timestamp_with`, to 160 KiB for the file writer and the parallel limit rules, and to 164 KiB for the format 97 zstd functions (nine built-ins and nine wrappers), and to 176 KiB for the format 99 deflate levels, the checksums and the whole of `std:zip` (twenty built-ins and about forty wrappers), and to 184 KiB for the format 100 bzip2 and xz functions (twenty-three built-ins and as many wrappers), and to 192 KiB for the format 103 `std:unicode` (twelve built-ins and about forty wrappers), and to 196 KiB for the format 104 `std:regex` (eight built-ins and about thirty wrappers), and to 208 KiB for the format 105 `std:xml`, `std:mime` and text encodings (thirty-seven built-ins and about fifty wrappers), and to 240 KiB for `std:decimal`, `std:formula` and `std:currency_data` (seventeen modules and their public signatures), and to 256 KiB for frames round 2 at format 113 (twelve built-ins, their wrappers and the new records), and to 280 KiB for showing values at format 117, statements over several lines, constants, and default and named arguments, and to 340 KiB for version 2 of `std:formula` (fifteen modules).
-    if bytes > 340 * 1024 {
+    // A cap so that the file stays small enough to read whole. Raise it only for new public API.
+    if bytes > 176 * 1024 {
         return Err(format!(
-            "generated agent reference is {bytes} bytes; limit is 348160"
+            "generated agent reference is {bytes} bytes; limit is 180224"
         ));
     }
     Ok(output)

@@ -23,6 +23,28 @@ struct Builtin {
     result: String,
 }
 
+/// The built-ins that belong to `std:{module}` by name, for `guion doc`: the module's own source
+/// does not declare them, yet programs that import it call them. Internals (`native`) are left out.
+pub(crate) fn module_builtins(module: &str) -> Vec<Value> {
+    let prefix = format!("{module}_");
+    let mut found = builtins()
+        .iter()
+        .filter(|builtin| builtin.name.starts_with(&prefix) && !builtin.name.contains("native"))
+        .collect::<Vec<_>>();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+        .into_iter()
+        .map(|builtin| {
+            guion_json::json!({
+                "name": builtin.name.clone(),
+                "parameters": builtin.parameters.clone(),
+                "result": builtin.result.clone(),
+                "signature": builtin_signature(builtin),
+            })
+        })
+        .collect()
+}
+
 fn builtins() -> &'static Vec<Builtin> {
     static CATALOG: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
     CATALOG.get_or_init(|| {

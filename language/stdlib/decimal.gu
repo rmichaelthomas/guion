@@ -64,6 +64,13 @@ import "std:types"
 # `places` places is unchanged. A result out of range (rounding 9.99e6144 up, say) is
 # R_DECIMAL_OVERFLOW.
 #
+# decimal_to_text_places(value, places, mode) is the value rounded as decimal_round does and written
+# with exactly `places` digits after the point, in plain notation whatever its size ("12.50" for 12.5
+# at 2 places, "0.00" for -0.001 at 2 places: there is no negative zero). `places` of 0 or less writes
+# a whole number with no point. A `places` above 6176 (the smallest exponent) is E_DECIMAL_PLACES, and
+# the modes and errors are decimal_round's. Unlike General Decimal Arithmetic's quantize, the text is
+# not limited to 34 digits.
+#
 # decimal_pow_int(base, exponent) is base^exponent for an Int exponent: the exact power rounded once
 # (never an intermediate), and for a negative exponent the exact reciprocal of the exact power
 # rounded once. 0^0 is R_DIV_ZERO (it is indeterminate, as 0 / 0 is) and 0 to a negative power is
@@ -139,7 +146,8 @@ import "std:types"
 # ---- Errors ---------------------------------------------------------------------------------------
 #
 # E_DECIMAL_PARSE   decimal_parse: the text is not a decimal number in the form above.
-# E_DECIMAL_MODE    decimal_round: the mode is not one of the six names.
+# E_DECIMAL_MODE    decimal_round and decimal_to_text_places: the mode is not one of the six names.
+# E_DECIMAL_PLACES  decimal_to_text_places: more than 6176 places.
 # R_DECIMAL_OVERFLOW  a result outside the range above; a quotient for decimal_div_floor or
 #                   decimal_rem whose integer part has more than 34 digits.
 # R_DIV_ZERO        a zero divisor (0 / 0 included); 0^0; 0 to a negative power (decimal_pow_int
@@ -1064,6 +1072,45 @@ pub fn decimal_round(value: Decimal, places: Int, mode: Text) -> Result[Decimal,
     if q > -1000000000000000000 and q < 1000000000000000000 and t * t < 37000000 and q % 10 != 0:
         return Ok(Decimal(q, t))
     return dec_finish(q, t)
+
+fn dec_zeros(count: Int) -> Text:
+    var zeros = ""
+    var block = "0"
+    var left = count
+    while left > 0:
+        if left % 2 == 1:
+            set zeros = zeros + block
+        set left = left // 2
+        if left > 0:
+            set block = block + block
+    return zeros
+
+pub fn decimal_to_text_places(value: Decimal, places: Int, mode: Text) -> Result[Text, StdError]:
+    let rounded = decimal_round(value, places, mode)?
+    if places > 6176:
+        return Err(dec_error("E_DECIMAL_PLACES", f"at most 6176 places can be written, not {places}"))
+    var sign = ""
+    var m = rounded.coefficient
+    if m < 0:
+        set sign = "-"
+        set m = -m
+    var whole = int_to_text(m)
+    var fraction = ""
+    let count = len(whole)
+    if rounded.exponent >= 0:
+        if m != 0:
+            set whole = whole + dec_zeros(rounded.exponent)
+    else:
+        let k = -rounded.exponent
+        if count > k:
+            set fraction = text_slice(whole, count - k, count)
+            set whole = text_slice(whole, 0, count - k)
+        else:
+            set fraction = dec_zeros(k - count) + whole
+            set whole = "0"
+    if places <= 0:
+        return Ok(sign + whole)
+    return Ok(sign + whole + "." + fraction + dec_zeros(places - len(fraction)))
 
 pub fn decimal_pow_int(base: Decimal, exponent: Int) -> Result[Decimal, StdError]:
     let s = dec_strip(base.coefficient, base.exponent)

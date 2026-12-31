@@ -135,7 +135,7 @@ fn text_list_missing_key_error_code() {
     );
     assert_eq!(
         out,
-        "E_TOML_TYPE\nE_TOML_TYPE: keep must be an array of text\n"
+        "E_TOML_TYPE\nE_TOML_TYPE: there is no value at keep: the document has no key `keep`\n"
     );
 }
 
@@ -197,7 +197,7 @@ fn keys_rejects_non_table() {
     );
     assert_eq!(
         out,
-        "E_TOML_TYPE: a must be a table\nE_TOML_TYPE: nope must be a table\nE_TOML_TYPE: a must be a table\n"
+        "E_TOML_TYPE: a must be a table\nE_TOML_TYPE: there is no value at nope: the document has no key `nope`\nE_TOML_TYPE: a must be a table\n"
     );
 }
 

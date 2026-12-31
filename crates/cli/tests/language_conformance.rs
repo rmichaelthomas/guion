@@ -154,6 +154,33 @@ fn syntax_case(id: &str, class: &str) -> Option<&'static str> {
         ("syntax-return-statements-and-call-statements", "interaction") => {
             "fn value() -> Int:\n    return 42\n\nfn emit(number: Int) -> Unit:\n    print(number)\n\nfn main() -> Int:\n    emit(value())\n    return value()\n"
         }
+        ("syntax-bare-return-in-a-unit-function", "positive") => {
+            "fn report(n: Int) -> Unit:\n    if n > 0:\n        return\n    print(n)\n\nfn main() -> Int:\n    report(1)\n    report(0)\n    return 42\n"
+        }
+        ("syntax-bare-return-in-a-unit-function", "negative") => {
+            "fn value() -> Int:\n    return\n\nfn main() -> Int:\n    return 0\n"
+        }
+        ("syntax-bare-return-in-a-unit-function", "interaction") => {
+            "fn first_over(limit: Int) -> Unit:\n    for n in range(100):\n        match n > limit:\n            true:\n                print(n)\n                return\n            false:\n                pass\n\nfn done() -> Unit:\n    return\n\nfn check() -> Result[Unit, Text]:\n    return Ok(done())\n\nfn main() -> Int:\n    var at = 0\n    while at < 2000:\n        first_over(200)\n        set at += 1\n    first_over(41)\n    if is_ok(check()):\n        return 42\n    return 0\n"
+        }
+        ("syntax-question-mark-call-statement", "positive") => {
+            "fn done() -> Unit:\n    return\n\nfn step() -> Result[Unit, Text]:\n    return Ok(done())\n\nfn both() -> Result[Int, Text]:\n    step()?\n    step()?\n    return Ok(42)\n\nfn main() -> Int:\n    return unwrap(both())\n"
+        }
+        ("syntax-question-mark-call-statement", "negative") => {
+            "fn number() -> Result[Int, Text]:\n    return Ok(1)\n\nfn both() -> Result[Int, Text]:\n    number()?\n    return Ok(2)\n\nfn main() -> Int:\n    return 0\n"
+        }
+        ("syntax-question-mark-call-statement", "interaction") => {
+            "fn done() -> Unit:\n    return\n\nfn step(n: Int) -> Result[Unit, Text]:\n    if n > 3:\n        return Err(\"too far\")\n    return Ok(done())\n\nfn walk() -> Result[Unit, Text]:\n    for n in range(10):\n        print(n)\n        step(n)?\n    return Ok(done())\n\nfn main() -> Int:\n    match walk():\n        Ok(nothing):\n            return 0\n        Err(problem):\n            return 42\n"
+        }
+        ("syntax-enum-match-catch-all", "positive") => {
+            "enum Colour:\n    Red\n    Green\n    Blue\n\nfn warm(colour: Colour) -> Int:\n    match colour:\n        Red:\n            return 1\n        _:\n            return 0\n\nfn main() -> Int:\n    return warm(Red) * 40 + warm(Blue) + warm(Green) + 2\n"
+        }
+        ("syntax-enum-match-catch-all", "negative") => {
+            "enum Colour:\n    Red\n    Green\n    Blue\n\nfn warm(colour: Colour) -> Int:\n    match colour:\n        Red:\n            return 1\n\nfn main() -> Int:\n    return warm(Red)\n"
+        }
+        ("syntax-enum-match-catch-all", "interaction") => {
+            "enum Colour:\n    Red\n    Green\n    Blue\n\nfn rank(colour: Option[Colour]) -> Int:\n    match colour:\n        Some(Red):\n            return 1\n        Some(_):\n            return 2\n        None:\n            return 3\n\nfn all(colour: Colour) -> Int:\n    match colour:\n        Red:\n            return 1\n        Green:\n            return 2\n        Blue:\n            return 3\n        _:\n            return 99\n\nfn main() -> Int:\n    var total = 0\n    for n in range(1000):\n        set total += rank(Some(Green)) + all(Blue)\n    print(total)\n    return rank(Some(Blue)) * 20 + rank(None) - all(Red)\n"
+        }
         ("syntax-if-and-else-statements", "positive") => {
             "fn main() -> Int:\n    if true:\n        return 42\n    else:\n        return 0\n"
         }
@@ -660,7 +687,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         .collect();
     assert_eq!(
         task_two.len(),
-        67,
+        70,
         "Task 2 manifest feature count changed; update corpus classification"
     );
 
@@ -692,7 +719,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         }
     }
     assert_eq!(
-        ran, 201,
+        ran, 210,
         "every current positive, negative and interaction case must run"
     );
     assert!(
@@ -700,6 +727,40 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         "compiler corpus mismatches:\n{}",
         failures.join("\n")
     );
+}
+
+/// Bare `return`, `call()?` as a statement and the enum `_` arm give the same result in the
+/// interpreter and in machine code.
+#[test]
+fn new_statement_forms_agree_in_both_tiers() {
+    for id in [
+        "syntax-bare-return-in-a-unit-function",
+        "syntax-question-mark-call-statement",
+        "syntax-enum-match-catch-all",
+    ] {
+        for class in ["positive", "interaction"] {
+            let fixture = source_case(id, class).expect("a case");
+            let project = TempProject::new(id);
+            let (artifact, diagnostic) = compile_rust(&project, &fixture.source);
+            let artifact = artifact.unwrap_or_else(|| panic!("{id}.{class}: {diagnostic:?}"));
+            let interpreted = observe(artifact.clone(), &project.0).expect("loads");
+            let mut instance = Runtime::new()
+                .load(artifact, HostPolicy::default())
+                .expect("loads");
+            let result = instance
+                .invoke("main", Vec::new())
+                .map_err(|RuntimeError { code, message, .. }| (code, message));
+            assert_eq!(result, interpreted.result, "{id}.{class}");
+            assert_eq!(instance.take_output(), interpreted.stdout, "{id}.{class}");
+            if class == "positive" {
+                assert_eq!(
+                    result,
+                    Ok(RuntimeValue::Int(BigInt::from_usize(42))),
+                    "{id}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

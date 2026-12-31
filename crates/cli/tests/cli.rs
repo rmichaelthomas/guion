@@ -4688,3 +4688,28 @@ fn the_documented_host_function_examples_check_and_inspect() {
         "docs/host-functions.md must show the host_calls of `guion inspect --json`"
     );
 }
+
+#[test]
+fn doc_lists_the_built_ins_a_module_is_imported_for() {
+    let doc = |module: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(["doc", module])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let http = doc("std:http");
+    for name in [
+        "http_get(",
+        "http_request(",
+        "http_request_bytes(",
+        "http_request_with_timeout(",
+        "http_response_text(",
+    ] {
+        assert!(http.contains(&format!("built in: {name}")), "{http}");
+    }
+    assert!(doc("std:json").contains("built in: json_parse(Text) -> "));
+    assert!(doc("std:text").contains("built in: text_slice("));
+    assert!(!doc("std:fs").contains("native"));
+}

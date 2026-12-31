@@ -1,0 +1,382 @@
+import "std:crypto"
+import "std:encoding"
+import "std:json"
+import "std:types"
+pub import "std:http_types"
+
+# std:jwt: sign and verify JSON Web Tokens (compact JWS).
+#
+# RFC 7515, 7518 and 7519, and RFC 8037 for EdDSA, written in Guion on std:crypto, std:encoding and
+# std:json. Encrypted tokens (JWE) are not covered.
+#
+# Verification takes HS256, HS384, HS512, RS256, ES256 and EdDSA (Ed25519). Signing takes HS256,
+# HS384, HS512 and EdDSA. There is no RS256 or ES256 signing: Guion has no RSA or P-256 private-key
+# operation.
+#
+# A key is made by one of the jwt_..._key functions, or from a JWK with jwt_key_from_jwk, and serves
+# only the algorithms of its kind, so a token cannot choose to have a public key used as an HMAC
+# secret. The list of allowed algorithms comes from the caller and never from the token; "none" is
+# refused always.
+#
+# Nothing here reads a clock: jwt_checks takes the time, in Unix seconds, to judge `exp`, `nbf` and
+# `iat` against.
+#
+# Errors are StdError with these codes:
+#   E_JWT_MALFORMED  not three base64url parts, or a header or payload that is not a JSON object
+#                    (a repeated member name included)
+#   E_JWT_ALG        "none", an algorithm the caller did not allow or this module does not have, or
+#                    signing with one that only verifies
+#   E_JWT_KEY        a key of the wrong kind or size for the algorithm
+#   E_JWT_SIGNATURE  the signature does not verify
+#   E_JWT_CRIT       the header names extensions in `crit`; none is supported
+#   E_JWT_EXPIRED    `exp` has passed, or is missing while the checks require it
+#   E_JWT_NOT_YET    `nbf` or `iat` is later than now
+#   E_JWT_ISSUER     `iss` is not the expected issuer
+#   E_JWT_AUDIENCE   `aud` does not name the expected audience, or the token names an audience and
+#                    none was expected
+#   E_JWT_CLAIM      `exp`, `nbf`, `iat`, `iss` or `aud` has the wrong JSON type
+
+# `kind` is "oct", "RSA", "P-256", "Ed25519" (public) or "Ed25519-seed" (private).
+pub record JwtKey:
+    kind: Text
+    first: Bytes
+    second: Bytes
+
+pub record JwtChecks:
+    now: Int
+    issuer: Text
+    audience: Text
+    leeway: Int
+    require_expiry: Bool
+
+pub record JwtToken:
+    algorithm: Text
+    header: Json
+    claims: Json
+
+fn jwt_done() -> Unit:
+    return
+
+fn jwt_problem(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+# A shared secret for HS256, HS384 and HS512. RFC 7518 section 3.2 wants it at least as long as the
+# digest (32, 48 and 64 bytes); a shorter one is E_JWT_KEY when it is used.
+pub fn jwt_hmac_key(secret: Bytes) -> JwtKey:
+    return JwtKey("oct", secret, bytes_from_text(""))
+
+# An RSA public key for RS256: the big-endian modulus (2048 bits or more) and public exponent.
+pub fn jwt_rsa_key(modulus: Bytes, exponent: Bytes) -> JwtKey:
+    return JwtKey("RSA", modulus, exponent)
+
+# A P-256 public key for ES256, as the 65-byte uncompressed SEC1 point (0x04, x, y).
+pub fn jwt_es256_key(point: Bytes) -> JwtKey:
+    return JwtKey("P-256", point, bytes_from_text(""))
+
+# A 32-byte Ed25519 public key: verifies EdDSA.
+pub fn jwt_ed25519_public_key(public_key: Bytes) -> JwtKey:
+    return JwtKey("Ed25519", public_key, bytes_from_text(""))
+
+# A 32-byte Ed25519 seed: signs and verifies EdDSA.
+pub fn jwt_ed25519_private_key(seed: Bytes) -> JwtKey:
+    return JwtKey("Ed25519-seed", seed, bytes_from_text(""))
+
+# What jwt_verify holds the claims to. An empty `issuer` accepts any issuer; an empty `audience` means
+# the caller is no audience, so a token that names one is refused (RFC 7519 section 4.1.3). `leeway`
+# is the clock difference allowed, in seconds.
+pub fn jwt_checks(now: Int, issuer: Text = "", audience: Text = "", leeway: Int = 0, require_expiry: Bool = true) -> JwtChecks:
+    return JwtChecks(now, issuer, audience, leeway, require_expiry)
+
+fn jwk_bytes(jwk: Json, name: Text) -> Result[Bytes, StdError]:
+    match json_try_get_text(jwk, name):
+        Ok(text):
+            match base64url_decode_unpadded(text):
+                Ok(data):
+                    return Ok(data)
+                Err(problem):
+                    return Err(jwt_problem("E_JWT_KEY", f"the JWK member {name} is not unpadded base64url"))
+        Err(problem):
+            return Err(jwt_problem("E_JWT_KEY", f"the JWK has no text member {name}"))
+
+# A key from a JSON Web Key (RFC 7517): `oct`, `RSA` (public), `EC` on P-256 (public) or `OKP` on
+# Ed25519 (private when it has `d`). Members that name a use or an algorithm are not read.
+pub fn jwt_key_from_jwk(jwk: Json) -> Result[JwtKey, StdError]:
+    let kind = jwk_text(jwk, "kty")?
+    if kind == "oct":
+        let secret = jwk_bytes(jwk, "k")?
+        return Ok(jwt_hmac_key(secret))
+    if kind == "RSA":
+        let modulus = jwk_bytes(jwk, "n")?
+        let exponent = jwk_bytes(jwk, "e")?
+        return Ok(jwt_rsa_key(modulus, exponent))
+    if kind == "EC" and jwk_text(jwk, "crv")? == "P-256":
+        let x = jwk_bytes(jwk, "x")?
+        let y = jwk_bytes(jwk, "y")?
+        if len(x) != 32 or len(y) != 32:
+            return Err(jwt_problem("E_JWT_KEY", "a P-256 coordinate is 32 bytes"))
+        return Ok(jwt_es256_key(bytes_join([bytes_from_ints([4]), x, y])))
+    if kind == "OKP" and jwk_text(jwk, "crv")? == "Ed25519":
+        if json_has(jwk, "d"):
+            let seed = jwk_bytes(jwk, "d")?
+            return Ok(jwt_ed25519_private_key(seed))
+        let public_key = jwk_bytes(jwk, "x")?
+        return Ok(jwt_ed25519_public_key(public_key))
+    return Err(jwt_problem("E_JWT_KEY", "the JWK is not an oct, RSA, P-256 or Ed25519 key"))
+
+fn jwk_text(jwk: Json, name: Text) -> Result[Text, StdError]:
+    match json_try_get_text(jwk, name):
+        Ok(text):
+            return Ok(text)
+        Err(problem):
+            return Err(jwt_problem("E_JWT_KEY", f"the JWK has no text member {name}"))
+
+fn jwt_digest_size(algorithm: Text) -> Int:
+    if algorithm == "HS256":
+        return 32
+    if algorithm == "HS384":
+        return 48
+    if algorithm == "HS512":
+        return 64
+    return 0
+
+fn jwt_known(algorithm: Text) -> Bool:
+    return jwt_digest_size(algorithm) > 0 or algorithm == "RS256" or algorithm == "ES256" or algorithm == "EdDSA"
+
+fn jwt_modulus_size(modulus: Bytes) -> Int:
+    let bytes = bytes_to_ints(modulus)
+    var zeros = 0
+    while zeros < len(bytes) and bytes[zeros] == 0:
+        set zeros += 1
+    return len(bytes) - zeros
+
+# The key's kind and size fit the algorithm.
+fn jwt_key_fits(algorithm: Text, key: JwtKey) -> Result[Unit, StdError]:
+    let size = jwt_digest_size(algorithm)
+    if size > 0:
+        if key.kind != "oct":
+            return Err(jwt_problem("E_JWT_KEY", f"{algorithm} needs a shared secret, not a {key.kind} key"))
+        if len(key.first) < size:
+            return Err(jwt_problem("E_JWT_KEY", f"{algorithm} needs a secret of at least {size} bytes"))
+        return Ok(jwt_done())
+    if algorithm == "RS256":
+        if key.kind != "RSA":
+            return Err(jwt_problem("E_JWT_KEY", f"RS256 needs an RSA key, not a {key.kind} key"))
+        if jwt_modulus_size(key.first) < 256:
+            return Err(jwt_problem("E_JWT_KEY", "RS256 needs an RSA modulus of 2048 bits or more"))
+        return Ok(jwt_done())
+    if algorithm == "ES256":
+        if key.kind != "P-256" or len(key.first) != 65:
+            return Err(jwt_problem("E_JWT_KEY", "ES256 needs a 65-byte P-256 public key"))
+        return Ok(jwt_done())
+    if (key.kind != "Ed25519" and key.kind != "Ed25519-seed") or len(key.first) != 32:
+        return Err(jwt_problem("E_JWT_KEY", "EdDSA needs a 32-byte Ed25519 key"))
+    return Ok(jwt_done())
+
+fn jwt_mac(algorithm: Text, secret: Bytes, message: Bytes) -> Bytes:
+    if algorithm == "HS256":
+        return crypto_hmac_sha256(secret, message)
+    if algorithm == "HS384":
+        return crypto_hmac_sha384(secret, message)
+    return crypto_hmac_sha512(secret, message)
+
+# A signed token over `claims`, which must be a JSON object. The header is `alg`, `typ` "JWT" and the
+# members of `header` (a `kid`, say), which may replace `typ` but not set `alg` or `crit`.
+pub fn jwt_sign(claims: Json, algorithm: Text, key: JwtKey, header: Map[Text, Text] = {}) -> Result[Text, StdError]:
+    if not jwt_known(algorithm):
+        return Err(jwt_problem("E_JWT_ALG", f"`{algorithm}` is not an algorithm this module signs with"))
+    if algorithm == "RS256" or algorithm == "ES256":
+        return Err(jwt_problem("E_JWT_ALG", f"{algorithm} is verified, not signed: Guion has no private-key operation for it"))
+    jwt_key_fits(algorithm, key)?
+    match json_keys(claims):
+        Ok(names):
+            pass
+        Err(problem):
+            return Err(jwt_problem("E_JWT_MALFORMED", "the claims must be a JSON object"))
+    var fields = json_set(json_object(), "typ", json_text("JWT"))
+    for name in map_keys(header):
+        if name == "alg" or name == "crit":
+            return Err(jwt_problem("E_JWT_ALG", f"the header member `{name}` cannot be given"))
+        set fields = json_set(fields, name, json_text(header[name]))
+    set fields = json_set(fields, "alg", json_text(algorithm))
+    let head = base64url_encode_unpadded(bytes_from_text(json_stringify(fields)))
+    let body = base64url_encode_unpadded(bytes_from_text(json_stringify(claims)))
+    let signed = head + "." + body
+    let message = bytes_from_text(signed)
+    if algorithm == "EdDSA":
+        if key.kind != "Ed25519-seed":
+            return Err(jwt_problem("E_JWT_KEY", "signing with EdDSA needs the private seed"))
+        let signature = crypto_ed25519_sign(key.first, message)?
+        return Ok(signed + "." + base64url_encode_unpadded(signature))
+    return Ok(signed + "." + base64url_encode_unpadded(jwt_mac(algorithm, key.first, message)))
+
+fn jwt_split(token: Text) -> Result[List[Text], StdError]:
+    var parts: List[Text] = []
+    var start = 0
+    var at = text_find(token, ".", 0)
+    while at >= 0 and len(parts) < 3:
+        set parts = list_push(parts, text_slice(token, start, at))
+        set start = at + 1
+        set at = text_find(token, ".", start)
+    set parts = list_push(parts, text_slice(token, start, len(token)))
+    if len(parts) != 3:
+        return Err(jwt_problem("E_JWT_MALFORMED", "a signed token is three parts joined by `.`"))
+    return Ok(parts)
+
+fn jwt_part(text: Text, name: Text) -> Result[Bytes, StdError]:
+    match base64url_decode_unpadded(text):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return Err(jwt_problem("E_JWT_MALFORMED", f"the {name} is not unpadded base64url"))
+
+fn jwt_object(text: Text, name: Text) -> Result[Json, StdError]:
+    let data = jwt_part(text, name)?
+    match encoding_utf8_decode(data):
+        Ok(source):
+            match json_parse(source):
+                Ok(value):
+                    match json_keys(value):
+                        Ok(names):
+                            return Ok(value)
+                        Err(problem):
+                            return Err(jwt_problem("E_JWT_MALFORMED", f"the {name} is not a JSON object"))
+                Err(problem):
+                    return Err(jwt_problem("E_JWT_MALFORMED", f"the {name} is not JSON: {json_error_message(problem)}"))
+        Err(problem):
+            return Err(jwt_problem("E_JWT_MALFORMED", f"the {name} is not UTF-8"))
+
+# The header of a token WITHOUT checking anything about it: for reading `kid` to choose the key that
+# jwt_verify then checks the token with. Trust nothing in it.
+pub fn jwt_header(token: Text) -> Result[Json, StdError]:
+    let parts = jwt_split(token)?
+    return jwt_object(parts[0], "header")
+
+fn jwt_signature_holds(algorithm: Text, key: JwtKey, message: Bytes, signature: Bytes) -> Result[Bool, StdError]:
+    if jwt_digest_size(algorithm) > 0:
+        return Ok(crypto_bytes_equal(jwt_mac(algorithm, key.first, message), signature))
+    if algorithm == "RS256":
+        if len(signature) != jwt_modulus_size(key.first):
+            return Ok(false)
+        match crypto_rsa_verify(key.first, key.second, message, signature, "pkcs1v15-sha256"):
+            Ok(holds):
+                return Ok(holds)
+            Err(problem):
+                return Err(jwt_problem("E_JWT_KEY", problem.message))
+    if len(signature) != 64:
+        return Ok(false)
+    if algorithm == "ES256":
+        match crypto_ecdsa_p256_verify(key.first, message, signature):
+            Ok(holds):
+                return Ok(holds)
+            Err(problem):
+                return Err(jwt_problem("E_JWT_KEY", problem.message))
+    var public_key = key.first
+    if key.kind == "Ed25519-seed":
+        set public_key = crypto_ed25519_public_key(key.first)?
+    match crypto_ed25519_verify(public_key, message, signature):
+        Ok(holds):
+            return Ok(holds)
+        Err(problem):
+            return Err(jwt_problem("E_JWT_KEY", problem.message))
+
+# A NumericDate claim (seconds since 1970, which may have a fraction), if the token has it.
+fn jwt_date(claims: Json, name: Text) -> Result[Option[Float64], StdError]:
+    if not json_has(claims, name):
+        return Ok(None)
+    match json_try_float(json_get(claims, name)):
+        Ok(seconds):
+            return Ok(Some(seconds))
+        Err(problem):
+            return Err(jwt_problem("E_JWT_CLAIM", f"`{name}` must be a number of seconds"))
+
+fn jwt_text_claim(value: Json, name: Text) -> Result[Text, StdError]:
+    match json_try_text(value):
+        Ok(text):
+            return Ok(text)
+        Err(problem):
+            return Err(jwt_problem("E_JWT_CLAIM", f"`{name}` must be text"))
+
+# Whether `aud`, one name or an array of names, names the audience.
+fn jwt_audience_names(value: Json, audience: Text) -> Result[Bool, StdError]:
+    match json_try_text(value):
+        Ok(text):
+            return Ok(text == audience)
+        Err(problem):
+            pass
+    var index = 0
+    var found = false
+    while true:
+        match json_try_index(value, index):
+            Ok(element):
+                let name = jwt_text_claim(element, "aud")?
+                if name == audience:
+                    set found = true
+            Err(problem):
+                if json_error_code(problem) == "E_JSON_INDEX":
+                    return Ok(found)
+                return Err(jwt_problem("E_JWT_CLAIM", "`aud` must be text or an array of text"))
+        set index += 1
+    return Ok(found)
+
+fn jwt_check_claims(claims: Json, checks: JwtChecks) -> Result[Unit, StdError]:
+    let now = int_to_float(checks.now)
+    let leeway = int_to_float(checks.leeway)
+    let expires = jwt_date(claims, "exp")?
+    if is_some(expires):
+        if now >= unwrap(expires) + leeway:
+            return Err(jwt_problem("E_JWT_EXPIRED", "the token has expired"))
+    else if checks.require_expiry:
+        return Err(jwt_problem("E_JWT_EXPIRED", "the token has no `exp`, and the checks require one"))
+    let starts = jwt_date(claims, "nbf")?
+    if is_some(starts):
+        if now + leeway < unwrap(starts):
+            return Err(jwt_problem("E_JWT_NOT_YET", "the token is not valid yet (`nbf`)"))
+    let issued = jwt_date(claims, "iat")?
+    if is_some(issued):
+        if now + leeway < unwrap(issued):
+            return Err(jwt_problem("E_JWT_NOT_YET", "the token says it was issued in the future (`iat`)"))
+    if checks.issuer != "":
+        if not json_has(claims, "iss"):
+            return Err(jwt_problem("E_JWT_ISSUER", "the token names no issuer"))
+        let issuer = jwt_text_claim(json_get(claims, "iss"), "iss")?
+        if issuer != checks.issuer:
+            return Err(jwt_problem("E_JWT_ISSUER", "the token is from another issuer"))
+    if json_has(claims, "aud"):
+        if checks.audience == "":
+            return Err(jwt_problem("E_JWT_AUDIENCE", "the token names an audience and the checks name none"))
+        let named = jwt_audience_names(json_get(claims, "aud"), checks.audience)?
+        if not named:
+            return Err(jwt_problem("E_JWT_AUDIENCE", "the token is for another audience"))
+    else if checks.audience != "":
+        return Err(jwt_problem("E_JWT_AUDIENCE", "the token names no audience"))
+    return Ok(jwt_done())
+
+# The claims of `token`, after its signature has been checked with `key` under one of the `allowed`
+# algorithms and its claims have been held to `checks`.
+pub fn jwt_verify(token: Text, allowed: List[Text], key: JwtKey, checks: JwtChecks) -> Result[JwtToken, StdError]:
+    let parts = jwt_split(token)?
+    let header = jwt_object(parts[0], "header")?
+    var algorithm = ""
+    match json_try_get_text(header, "alg"):
+        Ok(name):
+            set algorithm = name
+        Err(problem):
+            return Err(jwt_problem("E_JWT_MALFORMED", "the header has no text `alg`"))
+    var listed = false
+    for name in allowed:
+        if name == algorithm:
+            set listed = true
+    if not listed or not jwt_known(algorithm):
+        return Err(jwt_problem("E_JWT_ALG", f"the algorithm `{algorithm}` is not allowed"))
+    if json_has(header, "crit"):
+        return Err(jwt_problem("E_JWT_CRIT", "the token requires extensions (`crit`) this module does not have"))
+    jwt_key_fits(algorithm, key)?
+    let signature = jwt_part(parts[2], "signature")?
+    let _payload = jwt_part(parts[1], "payload")?
+    let message = bytes_from_text(parts[0] + "." + parts[1])
+    let holds = jwt_signature_holds(algorithm, key, message, signature)?
+    if not holds:
+        return Err(jwt_problem("E_JWT_SIGNATURE", "the signature does not verify"))
+    let claims = jwt_object(parts[1], "payload")?
+    jwt_check_claims(claims, checks)?
+    return Ok(JwtToken(algorithm, header, claims))
