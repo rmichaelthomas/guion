@@ -83,6 +83,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "parquet",
     "path",
     "pdf",
+    "postgres",
     "process",
     "pst",
     "qr",
