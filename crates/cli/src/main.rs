@@ -58,7 +58,8 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|terms|doctor|install|publish|yank|token|lsp|mcp|repl|cache> [path]";
 
 const HELP: &str = "\
-new        create a project (guion new <dir>, or --lib for a library)
+new        create a project (guion new <dir>, or --lib for a library); `guion new .` in a
+           folder with files adds guion.toml and src/main.gu and changes nothing there
 check      compile a source file or project and report problems without running it
 fmt        format source (--check reports unformatted files)
 lint       report unused imports and locals and unreachable statements
@@ -77,7 +78,9 @@ add        add a dependency; sync and update resolve and refresh them
 inspect    print artifact and function metadata and the effects a program can have;
            --grants compares what a program needs with what guion.toml grants;
            --flows lists where labelled record fields can go
-doc        print function, record and external signatures; `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
+doc        print function, record and external signatures; `doc --search WORD` finds a name,
+           `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
+           (`doc --list` is the long full list of modules)
 terms      check what a program can do with data against terms its owner wrote
            (guion terms check|validate; `guion run --terms` holds a run to them;
            see docs/terms.md)
@@ -334,32 +337,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             return Err("usage: guion new <directory> | guion new --lib <directory>".into());
         };
         let root = std::path::Path::new(name);
-        refuse_unless_new_or_empty(root)?;
-        fs::create_dir_all(root.join("src")).map_err(|e| format!("cannot create project: {e}"))?;
-        // `guion new .` has no name in the path as written.
-        let named = match root.file_name() {
-            Some(_) => root.to_path_buf(),
-            None => root
-                .canonicalize()
-                .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?,
-        };
-        let project_name = project_name(&named);
-        let source = "fn main() -> Int:\n    print(\"Hello, Guion!\")\n    return 0\n\nfn test_starter() -> Unit:\n    assert(1 + 1 == 2)\n";
-        fs::write(root.join("src/main.gu"), source)
-            .map_err(|e| format!("cannot write starter source: {e}"))?;
-        fs::write(
-            root.join("guion.toml"),
-            format!("[project]\nname = \"{project_name}\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n"),
-        )
-        .map_err(|e| format!("cannot write project manifest: {e}"))?;
-        fs::write(
-            root.join("README.md"),
-            format!(
-                "# {project_name}\n\nA small Guion project. Start with `guion check`, `guion test`, and `guion run src/main.gu`. Generate API documentation with `guion doc src/main.gu`; the language reference is included with your Guion installation.\n"
-            ),
-        )
-        .map_err(|e| format!("cannot write project guide: {e}"))?;
-        println!("created {}", root.display());
+        println!("{}", create_project(root)?);
         return Ok(ExitCode::SUCCESS);
     }
     if command == "install" {
@@ -4204,6 +4182,88 @@ fn function_summaries(source: &str) -> BTreeMap<String, String> {
     summaries
 }
 
+/// What the source says about a public record and about its fields.
+#[derive(Default)]
+struct RecordComments {
+    summary: Option<String>,
+    fields: BTreeMap<String, String>,
+    /// `[T]` for a generic record, and its fields as written: a program that only imports the
+    /// module has no type for it to be compiled with.
+    generic: Option<(String, Vec<(String, String)>)>,
+}
+
+/// The comments of each `pub record`: the block of `#` lines directly above it (the block at the
+/// top of a file is the file's own), and for a field the `#` lines directly above it and the
+/// comment on its line.
+fn record_comments(source: &str) -> BTreeMap<String, RecordComments> {
+    fn text(comment: &str) -> &str {
+        comment.trim().trim_start_matches('#').trim()
+    }
+    let lines = source.lines().collect::<Vec<_>>();
+    let mut records = BTreeMap::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("pub record ") else {
+            continue;
+        };
+        let name = rest.split([':', '[']).next().unwrap_or_default().trim();
+        let generic = rest.find('[').map(|at| {
+            (
+                line_brackets(&rest[at..])
+                    .1
+                    .trim()
+                    .trim_end_matches(':')
+                    .to_owned(),
+                Vec::new(),
+            )
+        });
+        let mut found = RecordComments {
+            generic,
+            ..RecordComments::default()
+        };
+        let start = lines[..index]
+            .iter()
+            .rposition(|above| !above.starts_with('#'))
+            .map_or(0, |at| at + 1);
+        if start > 0 {
+            let block = lines[start..index]
+                .iter()
+                .map(|above| text(above))
+                .filter(|above| !above.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            found.summary = (!block.is_empty()).then_some(block);
+        }
+        let mut above: Vec<&str> = Vec::new();
+        for line in &lines[index + 1..] {
+            if line.trim().is_empty() {
+                above.clear();
+                continue;
+            }
+            if !line.starts_with([' ', '\t']) {
+                break;
+            }
+            let code = line_brackets(line).1;
+            let comment = text(&line[code.len()..]);
+            if !comment.is_empty() {
+                above.push(comment);
+            }
+            if let Some((field, ty)) = code.split_once(':') {
+                if let Some((_, declared)) = &mut found.generic {
+                    declared.push((field.trim().to_owned(), ty.trim().to_owned()));
+                }
+                if !above.is_empty() {
+                    found
+                        .fields
+                        .insert(field.trim().to_owned(), above.join(" "));
+                }
+                above.clear();
+            }
+        }
+        records.insert(name.to_owned(), found);
+    }
+    records
+}
+
 /// The deprecation markers of a module's public functions: name to (since, replacement). The
 /// marker is a comment line in the block of `#` lines directly above `pub fn`.
 fn function_deprecations(source: &str) -> BTreeMap<String, (String, String)> {
@@ -4341,7 +4401,9 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         .lines()
         .filter_map(|line| {
             let rest = line.strip_prefix("pub record ")?;
-            Some(rest.trim().trim_end_matches(':').trim().to_owned())
+            // `pub record Ready[T]:` declares `Ready`.
+            let name = rest.split([':', '[']).next().unwrap_or_default();
+            Some(name.trim().to_owned())
         })
         .collect::<BTreeSet<_>>();
     let scratch = env::temp_dir().join(format!(
@@ -4379,6 +4441,38 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
                 .as_str()
                 .is_some_and(|record| record_names.contains(record))
         });
+    }
+    let comments = record_comments(&module_text);
+    if let Some(records) = report["records"].as_array_mut() {
+        for (name, found) in &comments {
+            let Some((generics, fields)) = &found.generic else {
+                continue;
+            };
+            records.push(guion_json::json!({
+                "name": name,
+                "type_parameters": generics,
+                "fields": fields
+                    .iter()
+                    .map(|(name, ty)| guion_json::json!({ "name": name, "type": ty }))
+                    .collect::<Vec<_>>(),
+            }));
+        }
+    }
+    for record in report["records"].as_array_mut().into_iter().flatten() {
+        let Some(found) = record["name"].as_str().and_then(|name| comments.get(name)) else {
+            continue;
+        };
+        if let Some(summary) = &found.summary {
+            record["summary"] = guion_json::json!(summary);
+        }
+        for field in record["fields"].as_array_mut().into_iter().flatten() {
+            if let Some(summary) = field["name"]
+                .as_str()
+                .and_then(|name| found.fields.get(name))
+            {
+                field["summary"] = guion_json::json!(summary);
+            }
+        }
     }
     let deprecations = function_deprecations(&module_text);
     let summaries = function_summaries(&module_text);
@@ -4611,7 +4705,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     }
     let [target] = targets.as_slice() else {
         return Err(
-            "usage: guion doc [--json] <std:MODULE|source.gu> | guion doc NAME | guion doc --list | guion doc --search WORD | guion doc --all --json".into(),
+            "usage: guion doc --search WORD | guion doc NAME | guion doc [--json] <std:MODULE|source.gu> | guion doc --all --json | guion doc --list (every module, long)".into(),
         );
     };
     let name = target.strip_prefix("std:").unwrap_or_default();
@@ -4686,9 +4780,21 @@ fn std_report_text(report: &guion_json::Value) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "record {}({fields})",
-            record["name"].as_str().unwrap_or("?")
+            "record {}{}({fields})",
+            record["name"].as_str().unwrap_or("?"),
+            record["type_parameters"].as_str().unwrap_or_default()
         ));
+        if let Some(summary) = record["summary"].as_str() {
+            lines.push(format!("    {summary}"));
+        }
+        for field in record["fields"].as_array().into_iter().flatten() {
+            if let Some(summary) = field["summary"].as_str() {
+                lines.push(format!(
+                    "    {}: {summary}",
+                    field["name"].as_str().unwrap_or("?")
+                ));
+            }
+        }
     }
     lines.join("\n")
 }
@@ -5834,7 +5940,87 @@ fn resolve_target(input: &str) -> Result<(std::path::PathBuf, std::path::PathBuf
     Ok((source, root))
 }
 
-/// `guion new` writes into a folder it makes or into an empty one, never over anything.
+/// `guion new DIRECTORY`: a starter project in a folder it makes or in an empty one. A folder that
+/// already has files is set up in place: only `guion.toml` and `src/main.gu` are written, each only
+/// where there is none, and nothing there is changed.
+fn create_project(root: &Path) -> Result<String, String> {
+    if root.exists() && !root.is_dir() {
+        return Err(format!(
+            "project path already exists and is not a folder: {}",
+            root.display()
+        ));
+    }
+    let in_place = root.is_dir()
+        && fs::read_dir(root)
+            .map_err(|error| format!("cannot read {}: {error}", root.display()))?
+            .next()
+            .is_some();
+    let manifest = root.join("guion.toml");
+    // A link that leads nowhere is still something that is there.
+    if fs::symlink_metadata(&manifest).is_ok() {
+        return Err(format!(
+            "{} already has a guion.toml, so it is a project already; nothing was changed",
+            root.display()
+        ));
+    }
+    let sources = root.join("src");
+    if fs::symlink_metadata(&sources).is_ok() && !sources.is_dir() {
+        return Err(format!(
+            "{} is not a folder; nothing was changed",
+            sources.display()
+        ));
+    }
+    fs::create_dir_all(&sources).map_err(|e| format!("cannot create project: {e}"))?;
+    // `guion new .` has no name in the path as written.
+    let named = match root.file_name() {
+        Some(_) => root.to_path_buf(),
+        None => root
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?,
+    };
+    let project_name = project_name(&named);
+    let entry = sources.join("main.gu");
+    let kept_entry = fs::symlink_metadata(&entry).is_ok();
+    if !kept_entry {
+        let source = "fn main() -> Int:\n    print(\"Hello, Guion!\")\n    return 0\n\nfn test_starter() -> Unit:\n    assert(1 + 1 == 2)\n";
+        write_new_file(&entry, source).map_err(|e| format!("cannot write starter source: {e}"))?;
+    }
+    write_new_file(
+        &manifest,
+        &format!(
+            "[project]\nname = \"{project_name}\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n"
+        ),
+    )
+    .map_err(|e| format!("cannot write project manifest: {e}"))?;
+    if in_place {
+        let wrote = if kept_entry {
+            "wrote guion.toml and kept the src/main.gu that was there"
+        } else {
+            "wrote guion.toml and src/main.gu"
+        };
+        return Ok(format!("set up a project in {}: {wrote}", root.display()));
+    }
+    write_new_file(
+        &root.join("README.md"),
+        &format!(
+            "# {project_name}\n\nA small Guion project. Start with `guion check`, `guion test`, and `guion run src/main.gu`. Generate API documentation with `guion doc src/main.gu`; the language reference is included with your Guion installation.\n"
+        ),
+    )
+    .map_err(|e| format!("cannot write project guide: {e}"))?;
+    Ok(format!("created {}", root.display()))
+}
+
+/// Writes a file only where nothing is, a link included.
+fn write_new_file(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(text.as_bytes())
+}
+
+/// `guion new --lib` writes into a folder it makes or into an empty one, never over anything.
 pub(crate) fn refuse_unless_new_or_empty(root: &Path) -> Result<(), String> {
     if !root.exists() {
         return Ok(());
@@ -5849,7 +6035,7 @@ pub(crate) fn refuse_unless_new_or_empty(root: &Path) -> Result<(), String> {
         fs::read_dir(root).map_err(|error| format!("cannot read {}: {error}", root.display()))?;
     if entries.next().is_some() {
         return Err(format!(
-            "folder is not empty: {}; `guion new` needs a new folder or an empty one",
+            "folder is not empty: {}; `guion new --lib` needs a new folder or an empty one",
             root.display()
         ));
     }

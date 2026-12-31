@@ -3093,12 +3093,22 @@ fn new_refuses_to_overwrite_an_existing_project() {
     fs::create_dir_all(&dir).unwrap();
     let original = dir.join("keep.txt");
     fs::write(&original, "preserve").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
-        .args(["new", dir.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert_eq!(fs::read_to_string(original).unwrap(), "preserve");
+    let new = || {
+        Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(["new", dir.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    // The folder has files, so the project is set up beside them.
+    assert!(new().status.success());
+    assert_eq!(fs::read_to_string(&original).unwrap(), "preserve");
+    // It is a project now, and what was written is not written again.
+    fs::write(dir.join("src/main.gu"), "# mine\n").unwrap();
+    assert!(!new().status.success());
+    assert_eq!(
+        fs::read_to_string(dir.join("src/main.gu")).unwrap(),
+        "# mine\n"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -4321,6 +4331,20 @@ fn compile_errors_name_what_was_meant() {
             &["this is Option[List[Int]]", "`match` or `unwrap`"],
         ),
         (
+            "array-len",
+            "fn f(a: Array[i64]) -> Int:\n    return len(a)\n",
+            &["help: for an Array", "`array_shape(value)`", "`array_to_list(value)`"],
+        ),
+        (
+            "std-error-arity",
+            "import \"std:http_types\"\n\nfn f() -> StdError:\n    return StdError(\"a\", \"b\")\n",
+            &[
+                "expects 5 fields, got 2",
+                "help: `std_error(code, message)`",
+                "import \"std:types\"",
+            ],
+        ),
+        (
             "brace-escape",
             "fn f() -> Text:\n    return \"\\{}\"\n",
             &["a brace is written as it is"],
@@ -4828,4 +4852,49 @@ fn doc_lists_the_built_ins_a_module_is_imported_for() {
     assert!(doc("std:json").contains("built in: json_parse(Text) -> "));
     assert!(doc("std:text").contains("built in: text_slice("));
     assert!(!doc("std:fs").contains("native"));
+}
+
+#[test]
+fn doc_prints_what_the_source_says_about_a_record() {
+    let said = |args: &[&str]| {
+        let output = guion_doc(args);
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for text in [said(&["RegexMatch"]), said(&["std:regex"])] {
+        // The comment above the record, and the one beside a field.
+        assert!(
+            text.contains("\n    A match: the whole matched text"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n    groups: Capture groups only: `groups[0]` is group 1"),
+            "{text}"
+        );
+    }
+    // Comments above a field.
+    let limits = said(&["DocumentLimits"]);
+    assert!(
+        limits.contains(": All parts of a package decompressed."),
+        "{limits}"
+    );
+    // A generic record is listed, and a file's own heading is not a record's comment.
+    assert!(said(&["std:process"]).contains("record Ready[T]("));
+    assert!(said(&["Ready"]).contains("record Ready[T]("));
+    let error = said(&["std:http_types"]);
+    assert!(!error.contains("\n    std:http_types:"), "{error}");
+    let report: guion_json::Value =
+        guion_json::from_slice(&guion_doc(&["std:regex", "--json"]).stdout).unwrap();
+    let found = report["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["name"] == "RegexMatch")
+        .unwrap();
+    assert!(found["summary"].as_str().unwrap().contains("group 1 first"));
+    assert!(found["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field["name"] == "groups" && field["summary"].is_string()));
 }

@@ -116,3 +116,57 @@ fn a_name_or_a_word_is_found_in_one_command() {
     assert!(guion(&["doc", "std:workbook", "--all"]).contains("enum CellValue:"));
     assert!(guion(&["doc", "FileError"]).contains("`.code`, `.message`"));
 }
+
+#[test]
+fn the_manifest_it_shows_is_one_a_project_can_have() {
+    let manifest = CORE
+        .split("```toml\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .expect("a guion.toml is shown");
+    let dir = std::env::temp_dir().join(format!("guion-core-manifest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("guion.toml"), format!("{manifest}\n")).unwrap();
+    std::fs::write(
+        dir.join("src/main.gu"),
+        "fn main() -> Unit:\n    print(1)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["run", "."])
+        .current_dir(&dir)
+        .env("GUION_NO_PROMPT", "1")
+        .output()
+        .expect("guion starts");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
+}
+
+/// The list of modules is long and the core reference already has it, so what an agent is told to
+/// run first is a search or one module.
+#[test]
+fn agents_are_sent_to_a_search_before_the_full_list() {
+    for (name, text) in [
+        ("core", CORE),
+        (
+            "start-here",
+            include_str!("../../../docs/agents/start-here.md"),
+        ),
+        (
+            "skill",
+            include_str!("../../../distribution/agents/claude-skill/guion/SKILL.md"),
+        ),
+        (
+            "trial",
+            include_str!("../../../evaluation/agent-trial/run_trial.py")
+                .split("REFERENCES = {")
+                .nth(1)
+                .unwrap(),
+        ),
+    ] {
+        let search = text.find("guion doc --search").expect(name);
+        let list = text.find("guion doc --list").expect(name);
+        assert!(search < list, "{name}");
+    }
+}

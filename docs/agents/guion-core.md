@@ -3,11 +3,12 @@
 Read this first. It is the whole language on one page. Everything else is one command away:
 
 ```sh
-guion doc --list              # every standard-library module and what it is for
+guion doc --search WORD       # find a name across every module and built-in
 guion doc std:MODULE          # a module's functions, each with its signature and what it does
 guion doc NAME                # one function, record or enum, such as `guion doc json_parse`
-guion doc --search WORD       # find a name across every module and built-in
 ```
+
+The modules are listed at the end of this page (`guion doc --list` prints the same list in full, which is long).
 
 Guion is typed and compiled, with one command, `guion`. It looks a little like Python and is not Python: look a name up before using it.
 
@@ -15,11 +16,21 @@ Guion is typed and compiled, with one command, `guion`. It looks a little like P
 
 ```sh
 guion new DIR                 # guion.toml, README.md, src/main.gu with one test
+guion new .                   # the folder you are in, files and all: adds what is missing, overwrites nothing
 guion check                   # compile only; --json gives a stable code, line and column
 guion test                    # run the test_* functions
 guion run . [ARGS...]         # run main; args() gives ARGS
 guion fmt src/main.gu         # format
 guion lint src/main.gu        # unused imports and locals, unreachable statements
+```
+
+`guion.toml` can be written by hand; this is all it needs:
+
+```toml
+[project]
+name = "my-tool"
+version = "0.1.0"
+entry = "src/main.gu"
 ```
 
 A test is a zero-argument `Unit` function named `test_*` that uses `assert(condition)` or `assert(condition, "message")`.
@@ -88,7 +99,7 @@ A statement goes on over several lines while a `(`, `[` or `{` is open.
 
 ## Option, Result, `?` and match
 
-`Option[T]` is `Some(x)` or `None`. `Result[T, E]` is `Ok(x)` or `Err(e)`. Every error has `.code` and `.message`: a module function fails with a `StdError`, a built-in with a `FileError` (files, text to number) or a `JsonError`.
+`Option[T]` is `Some(x)` or `None`. `Result[T, E]` is `Ok(x)` or `Err(e)`. Every error has `.code` and `.message`: a module function fails with a `StdError`, a built-in with a `FileError` (files, text to number) or a `JsonError`. To make a `StdError` of your own, `std_error(code, message)` from `std:types`.
 
 ```guion
 import "std:fs"
@@ -255,6 +266,17 @@ fn main() -> Unit:
 
 - `seen[key]` on a missing key stops the program: test with `in` or `map_has`, or use `map_get`, which gives an `Option`.
 - A helper that updates a collection stays fast when the caller writes the result back to the same variable: `set m = bump(m, key)`.
+
+### Arrays
+
+An `Array[i64]`, `Array[f64]` or `Array[bool]` is a block of numbers or Bools, not a `List`: the columns that `std:csv` and `std:parquet` read are Arrays. `array_i64([1, 2])`, `array_f64` and `array_bool` make one. `len` does not take one: `array_shape(a)` is the length of each dimension, `array_size(a)` the number of elements, `array_get_at(a, [i])` one element and `array_to_list(a)` a `List`. No import is needed.
+
+```guion
+fn main() -> Unit:
+    let amounts = array_i64([5, 7, 9])
+    print(array_shape(amounts)[0])               # the length: 3
+    print(fold_list(array_to_list(amounts), 0, fn(total: Int, x: Int) -> Int: total + x))
+```
 
 ## Functions as values
 
