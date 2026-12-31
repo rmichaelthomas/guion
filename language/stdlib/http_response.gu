@@ -1,7 +1,8 @@
+# std:http_response: request and response values for servers.
 import "std:types"
 import "std:text"
 
-# std:http_response: request and response values for HTTP servers. Everything here is a plain value,
+# request and response values for HTTP servers. Everything here is a plain value,
 # so a handler `fn(Request) -> Result[Response, HttpFailure]` runs in a test without a socket, and a
 # response built in one function can be returned through others and compared with `==`.
 # `std:http_server` converts a connection-bound request into a Request (http_request_value) and sends

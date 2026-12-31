@@ -12,6 +12,8 @@ run per task and language is a single sample: read a difference as a lead to loo
     python3 evaluation/agent-trial/run_trial.py --dry-run --stub-mode bad --label bad   # must all fail
     python3 evaluation/agent-trial/run_trial.py --tasks 01,05 --model sonnet --label first
 
+`--reference core|full` chooses which Guion reference the agent is given (default `core`, the one-page
+file; `full` is every signature, several times longer); the choice is in each result and the summary.
 `--tasks` takes ids or their numbers; `--languages guion,python`; `--guion PATH` (default: the release
 build in the main checkout, else `guion` on PATH); `--agent-timeout SECONDS`; `--results-dir DIR`.
 Runs are sequential, one agent at a time. Needs `python3` and `uv`; some Python references and checks
@@ -25,7 +27,7 @@ filled in. The default command had not been run against a model when this was wr
 ## What an agent sees
 
 A new temporary folder holding `brief.md`, `public/` (sample cases) and `HOW-TO-RUN.md`; the Guion
-lane also gets `GUION-REFERENCE.md` and a copy of the `guion` binary, outside the repository, on PATH.
+lane also gets `GUION-REFERENCE.md` (the core or the full reference) and a copy of the `guion` binary, outside the repository, on PATH.
 `hidden/` and `reference/` are never copied in.
 
 ## Limits of the isolation

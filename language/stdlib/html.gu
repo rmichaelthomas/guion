@@ -1,8 +1,9 @@
+# std:html: parse, find, edit and clean HTML.
 import "std:types"
 pub import "std:http_types"
 import "std:text"
 
-# std:html: read, find, edit and write HTML; take its text; clean it (artifact format 118).
+# read, find, edit and write HTML; take its text; clean it (artifact format 118).
 #
 # What it reads. The HTML Standard's parser (13.2), tokenizer and tree construction, as a browser reads a
 # page: no input is refused for being wrong, unclosed tags are closed where a browser closes them, and a

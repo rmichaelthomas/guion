@@ -1,18 +1,24 @@
+# std:sqlite: SQLite databases; make `?` values with std:types (sql_text, sql_integer and the rest).
 import "std:types"
 pub import "std:http_types"
 
+# Opens or creates a database file.
 pub fn sqlite_open(path: Text) -> Result[Db, StdError]:
     return native_sqlite_open(path)
 
+# Starts a transaction that can write.
 pub fn sqlite_begin(database: Db) -> Result[Transaction, StdError]:
     return native_sqlite_begin(database)
 
+# Starts a read-only transaction.
 pub fn sqlite_begin_read(database: Db) -> Result[Transaction, StdError]:
     return native_sqlite_begin_read(database)
 
+# Runs a statement with `?` values and gives the number of rows changed.
 pub fn sqlite_execute(transaction: Transaction, sql: Text, values: List[SqlValue]) -> Result[Int, StdError]:
     return native_sqlite_execute(transaction, sql, values)
 
+# Runs a query with `?` values and gives its rows.
 pub fn sqlite_query(transaction: Transaction, sql: Text, values: List[SqlValue]) -> Result[List[SqlRow], StdError]:
     return native_sqlite_query(transaction, sql, values)
 
@@ -29,11 +35,14 @@ pub fn sqlite_query_columns(transaction: Transaction, sql: Text, values: List[Sq
 pub fn sqlite_insert_columns(transaction: Transaction, prefix: Text, columns: List[SqlColumn], per_statement: Int) -> Result[Int, StdError]:
     return native_sqlite_insert_columns(transaction, prefix, columns, per_statement)
 
+# Keeps what the transaction did.
 pub fn sqlite_commit(transaction: Transaction) -> Result[Unit, StdError]:
     return native_sqlite_commit(transaction)
 
+# Undoes what the transaction did.
 pub fn sqlite_rollback(transaction: Transaction) -> Result[Unit, StdError]:
     return native_sqlite_rollback(transaction)
 
+# Closes the database.
 pub fn sqlite_close(database: Db) -> Result[Unit, StdError]:
     return native_sqlite_close(database)

@@ -1,3 +1,4 @@
+# std:random: seeded pseudo-random numbers (not for secrets).
 pub record Rng:
     state: Int
 

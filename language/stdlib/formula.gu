@@ -1,3 +1,4 @@
+# std:formula: compile and evaluate spreadsheet-style formulas.
 pub import "std:formula_types"
 import "std:formula_syntax"
 import "std:decimal"
@@ -11,7 +12,7 @@ pub import "std:formula2_help"
 pub import "std:formula_sheet"
 pub import "std:formula2_file"
 
-# std:formula: spreadsheet-style formulas, compiled once and evaluated many times, in two versions of the
+# spreadsheet-style formulas, compiled once and evaluated many times, in two versions of the
 # language. Version 1 is OpenFormula's Small Group with strict kinds; version 2 is the spreadsheet
 # people know, with 417 functions, blocks of values and cells of other sheets. This header describes
 # version 1; "Version 2" at its end says what is different there. Written in Guion; no clock, no random numbers, no files and no network are used. The same

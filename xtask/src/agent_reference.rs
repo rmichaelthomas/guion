@@ -5,6 +5,257 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const OUTPUT: &str = "docs/agents/guion-reference.md";
+/// The short reference an agent reads first: hand-written prose about the language with the
+/// signatures and the module table filled in from the sources, so they cannot go stale.
+const CORE_TEMPLATE: &str = "docs/agents/guion-core.template.md";
+const CORE_OUTPUT: &str = "docs/agents/guion-core.md";
+const CORE_LIMIT: usize = 32 * 1024;
+
+/// The built-ins a typical program uses, a line of the core reference each group.
+const CORE_BUILTINS: &[&[&str]] = &[
+    &["print", "eprint", "to_text", "assert", "args"],
+    &["len", "unwrap", "is_ok", "is_some", "error"],
+    &[
+        "list_push",
+        "list_insert",
+        "list_remove",
+        "list_slice",
+        "list_concat",
+    ],
+    &[
+        "list_contains",
+        "list_index_of",
+        "list_count",
+        "list_reverse",
+        "list_take",
+    ],
+    &[
+        "list_range",
+        "list_sum",
+        "list_min",
+        "list_max",
+        "list_argsort",
+    ],
+    &[
+        "sort",
+        "sort_by",
+        "map_list",
+        "filter_list",
+        "fold_list",
+        "any_list",
+        "all_list",
+        "try_map_list",
+    ],
+    &[
+        "map_get",
+        "map_has",
+        "map_set",
+        "map_remove",
+        "map_keys",
+        "map_values",
+    ],
+    &[
+        "set_of",
+        "set_new",
+        "set_add",
+        "set_remove",
+        "set_has",
+        "set_union",
+        "set_difference",
+        "set_to_list",
+    ],
+    &[
+        "int_to_text",
+        "float_to_text",
+        "format_float",
+        "int_to_float",
+        "float_to_int",
+        "sqrt",
+    ],
+    &[
+        "text_chars",
+        "text_slice",
+        "text_find",
+        "text_parse_int",
+        "text_parse_float",
+    ],
+    &["text_repeat", "text_pad_left", "text_pad_right"],
+    &[
+        "bytes_from_text",
+        "text_from_bytes",
+        "bytes_to_ints",
+        "bytes_from_ints",
+        "bytes_slice",
+        "bytes_join",
+    ],
+    &[
+        "read_text",
+        "write_text",
+        "write_text_atomic",
+        "read_bytes",
+        "write_bytes",
+    ],
+    &["http_get", "http_request_bytes", "http_response_text"],
+    &[
+        "json_parse",
+        "json_stringify",
+        "json_object",
+        "json_array",
+        "json_set",
+        "json_push",
+    ],
+    &[
+        "json_text",
+        "json_int",
+        "json_float",
+        "json_bool",
+        "json_null",
+    ],
+    &[
+        "json_try_get",
+        "json_try_get_text",
+        "json_try_get_int",
+        "json_try_index",
+        "json_len",
+        "json_has",
+    ],
+    &["env", "unix_time_ms", "sleep_ms", "parallel_map"],
+];
+
+/// Module functions common enough to list: the module, then the names.
+const CORE_MODULE_FUNCTIONS: &[(&str, &[&str])] = &[
+    (
+        "text",
+        &[
+            "text_split",
+            "text_join",
+            "text_trim",
+            "text_replace",
+            "text_contains",
+            "text_starts_with",
+            "text_ends_with",
+            "text_index_of",
+            "text_lower",
+            "text_upper",
+        ],
+    ),
+    (
+        "fs",
+        &[
+            "fs_read_text",
+            "fs_exists",
+            "fs_list_dir",
+            "fs_make_dir",
+            "fs_remove",
+        ],
+    ),
+];
+
+fn render_core(root: &Path) -> Result<String, String> {
+    let template = read(root, CORE_TEMPLATE)?;
+    let catalog: Value = guion_json::from_str(&read(root, "language/builtin-signatures.json")?)
+        .map_err(|error| format!("parse language/builtin-signatures.json: {error}"))?;
+    let signature = |name: &str| -> Result<String, String> {
+        let entry = catalog["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["name"] == name)
+            .ok_or_else(|| format!("the core reference names no built-in `{name}`"))?;
+        let parameters = entry["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let result = entry["result"].as_str().ok_or("builtin without result")?;
+        let plain = |text: &str| text.replace("Record[HttpResponse]", "HttpResponse");
+        Ok(format!(
+            "{name}({}) -> {}",
+            plain(&parameters),
+            plain(result)
+        ))
+    };
+    let mut builtins = Vec::new();
+    for group in CORE_BUILTINS {
+        let line = group
+            .iter()
+            .map(|name| signature(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        builtins.push(line.join("; "));
+    }
+    let mut common = Vec::new();
+    for (module, names) in CORE_MODULE_FUNCTIONS {
+        let source = read(root, &format!("language/stdlib/{module}.gu"))?;
+        let signatures = pub_signatures(&source);
+        common.push(format!("# std:{module}"));
+        for name in *names {
+            let found = signatures
+                .iter()
+                .find_map(|signature| {
+                    let rest = signature.strip_prefix("pub fn ")?;
+                    rest.strip_prefix(name)?.starts_with('(').then_some(rest)
+                })
+                .ok_or_else(|| format!("std:{module} has no `{name}`"))?;
+            common.push(found.to_owned());
+        }
+    }
+    let mut files: Vec<_> = fs::read_dir(root.join("language/stdlib"))
+        .map_err(|error| format!("read language/stdlib: {error}"))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("read standard library entry: {error}"))?;
+    files.sort();
+    let mut modules = vec!["| Module | For |".to_owned(), "|---|---|".to_owned()];
+    let mut parts = Vec::new();
+    for path in files {
+        if path.extension().is_none_or(|extension| extension != "gu") {
+            continue;
+        }
+        let module = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or("non-UTF-8 standard library filename")?;
+        if internal_module(module) {
+            parts.push(format!("`{module}`"));
+            continue;
+        }
+        let source = read(root, &format!("language/stdlib/{module}.gu"))?;
+        let prefix = format!("# std:{module}: ");
+        let summary = source
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .filter(|summary| summary.len() <= 110)
+            .ok_or_else(|| {
+                format!("std:{module} needs a line `{prefix}...` of at most 110 bytes")
+            })?;
+        modules.push(format!("| `std:{module}` | {summary} |"));
+    }
+    modules.push(format!(
+        "\nThe parts of `std:formula`, not imported by programs: {}.",
+        parts.join(", ")
+    ));
+    let mut output = template;
+    for (marker, text) in [
+        ("<!-- builtins -->", builtins.join("\n")),
+        ("<!-- common -->", common.join("\n")),
+        ("<!-- modules -->", modules.join("\n")),
+    ] {
+        if !output.contains(marker) {
+            return Err(format!("{CORE_TEMPLATE} has no {marker}"));
+        }
+        output = output.replace(marker, &text);
+    }
+    if output.len() > CORE_LIMIT {
+        return Err(format!(
+            "the core reference is {} bytes; limit is {CORE_LIMIT}",
+            output.len()
+        ));
+    }
+    Ok(output)
+}
+
 const RECIPES: &[(&str, &str, &str)] = &[
     (
         "JSON file CLI",
@@ -346,16 +597,19 @@ pub fn render(root: &Path) -> Result<String, String> {
 }
 
 pub fn check(root: &Path) -> Result<(), String> {
-    let expected = render(root)?;
-    let actual = read(root, OUTPUT)?;
-    if actual != expected {
-        return Err(format!(
-            "{OUTPUT} is out of date; run `cargo xtask agent-reference --write`"
-        ));
+    for (output, expected) in [(OUTPUT, render(root)?), (CORE_OUTPUT, render_core(root)?)] {
+        if read(root, output)? != expected {
+            return Err(format!(
+                "{output} is out of date; run `cargo xtask agent-reference --write`"
+            ));
+        }
     }
     Ok(())
 }
 
 pub fn write(root: &Path) -> Result<(), String> {
-    fs::write(root.join(OUTPUT), render(root)?).map_err(|error| format!("write {OUTPUT}: {error}"))
+    for (output, text) in [(OUTPUT, render(root)?), (CORE_OUTPUT, render_core(root)?)] {
+        fs::write(root.join(output), text).map_err(|error| format!("write {output}: {error}"))?;
+    }
+    Ok(())
 }

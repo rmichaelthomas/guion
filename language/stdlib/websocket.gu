@@ -1,3 +1,4 @@
+# std:websocket: WebSocket connections.
 import "std:types"
 import "std:net"
 import "std:http_server"

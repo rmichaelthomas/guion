@@ -226,13 +226,13 @@ import "std:postgres"
 fn add(db: Postgres, city: Text, prices: List[Text]) -> Result[Int, PostgresError]:
     let insert = postgres_prepare(db, "insert into orders (city, price) values ($1, $2)")?
     for price in prices:
-        let _ran1 = postgres_query_prepared(db, insert, [sql_text(city), sql_text(price)])?
+        postgres_query_prepared(db, insert, [sql_text(city), sql_text(price)])?
     postgres_statement_close(db, insert)?
     return Ok(len(prices))
 
 fn orders(address: Text) -> Result[Unit, PostgresError]:
     let db = postgres_connect(postgres_options_from_url(address)?)?
-    let _ran2 = postgres_run(db, "create temp table orders (id serial primary key, city text, price numeric(10, 2) check (price > 0))")?
+    postgres_run(db, "create temp table orders (id serial primary key, city text, price numeric(10, 2) check (price > 0))")?
     let prices = ["12.50", "3.99"]
     # Both rows are kept, or neither.
     print(postgres_transaction(db, fn(open: Postgres) -> Result[Int, PostgresError]: add(open, "Oslo", prices))?)
@@ -501,6 +501,7 @@ Linux packages include `linux-dependencies.json`, which records ELF dependencies
 - `guion sync PROJECT_DIRECTORY` without `--locked --offline` is reserved for projects using the optional `python-interop` feature. In a core build, use `guion sync --locked --offline` to validate native packages and explicitly migrate a legacy Python-only lock while preserving its Python metadata.
 - `guion run FILE.gub` executes a compiled artifact without source.
 - `guion inspect FILE.gu` or `.gub` prints artifact and function metadata, including recorded build limits when present, plus statically reachable runtime effects, and the same `writes files:` line as `guion check`. `guion inspect --json FILE.gu` emits schema-versioned function call/effect data and opaque Python declarations. This is bytecode reachability analysis for known host operations, not a sandbox, a proof of Python behavior, or a complete observation of native code and operating-system effects.
+- `guion doc --list` prints every shipped module and what it is for, one line each. `guion doc NAME` (a word that names no file) or `guion doc std:MODULE.NAME` prints one function or record: its signature and, where there is one, what it does.
 - `guion doc std:NAME` prints a shipped standard-library module's public functions (with signatures and effects) and records in the same text format, and the built-in functions named `NAME_...` that a program imports the module for, as `built in:` lines with parameter types (`builtins` in the JSON); `guion doc std:NAME --json` emits the same `guion_api_report` envelope; an unknown module name exits non-zero and lists the valid ones. `guion doc --all --json` emits one `guion_std_surface` document with every shipped module's surface, modules and functions sorted by name.
 - A public function is marked deprecated by a doc comment in the block of `#` lines directly above it: `# deprecated(since 0.3.0): use NAME`. There is no syntax change; the marker is a comment, and a deprecated function behaves exactly as before. `guion doc` appends `deprecated since 0.3.0: use NAME` to the function's line, and `--json` adds `"deprecated": {"since": "0.3.0", "use": "NAME"}` to that function (the field is absent on unmarked functions). `guion lint` reports `W_DEPRECATED_CALL` ("`old` is deprecated since 0.3.0: use `new`") at each call of a marked function that the file imports, including through `pub import` re-exports; a function the file declares itself is not reported. Only calls are reported, not uses of the name as a function value. The marker is how [VERSIONING.md](../VERSIONING.md) section 7 announces a removal; the earliest release it may be removed in goes in the changelog line.
 - `guion doc FILE.gu` prints function, record, and optional external signatures. `guion doc --json FILE.gu` emits a versioned `guion_api_report` with source parameter names and checked types, reachable effects, standard-library availability, native package identities, and optional profile requirements.
@@ -741,7 +742,8 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 - `else if condition:` chains any number of times; the final `else:` is optional. Python's `elif` is `E_PYTHON_ELIF` and says to write `else if`.
 - `for i in range(end):`, `range(start, end)` and `range(start, end, step)` count `Int`s without building a list. The bounds are evaluated once, before the loop; `i` is immutable in the body; `step` is a non-zero integer written in the source (`2`, `-1`; anything else is `E_RANGE_STEP`); a negative step counts down; an empty range runs zero times; `break` and `continue` work as in any `for`. `range` anywhere but a `for` header is `E_RANGE_CONTEXT`; to get the numbers as a list use `list_range` or `list_range_step`.
 - `set x += e`, `-=`, `*=`, `/=`, `//=` and `%=` mean `set x = x + e` and so on, for locals and for fields (`set c.n += 1`); the two characters must touch.
-- A call whose `Ok` value is `Unit` can stand alone with `?`: `save(row)?` returns the `Err` from the function or goes on. When the `Ok` value is something else it is not dropped silently: `E_STMT_EXPR` says to write `let value = save(row)?`. Any other expression as a statement is `E_STMT_EXPR`.
+- A call that gives a `Result` can stand alone with `?`: `save(row)?` returns the `Err` from the function, or drops the `Ok` value and goes on, as a plain call statement drops what it returns. Any other expression as a statement is `E_STMT_EXPR`.
+- `_` alone throws a value away: `let _ = f()?`, `for _ in range(3):`, `let a, _ = pair()`. It may be repeated and cannot be read.
 - `f"text {expression} text"` builds text. A hole holds one expression with no string literal (`E_FSTRING_HOLE`), of any type `print` takes, and shows it as `print` does; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
 
 ## Collections

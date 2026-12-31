@@ -1,9 +1,10 @@
+# std:tar: write, read and list tar archives, compressed or not.
 import "std:types"
 import "std:compress"
 import "std:text"
 pub import "std:http_types"
 
-# std:tar: write, read and list tar archives, optionally gzip, zstd or Brotli compressed.
+# write, read and list tar archives, optionally gzip, zstd or Brotli compressed.
 #
 # Guion reads and writes tar itself: ustar and POSIX pax archives (names over 100 bytes, sizes
 # over 8 GiB, times with fractions and before 1970 in pax extended headers), and it reads the GNU

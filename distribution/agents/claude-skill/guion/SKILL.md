@@ -32,12 +32,16 @@ guion fmt src/main.gu  # format; --check only reports
 
 ## Find the real names
 
+Read the core reference first. It is one page: the whole language, the common built-ins and every standard-library module. With the install script above it is `~/.local/share/guion/guion-<platform>/share/guion/docs/agents/guion-core.md`; it is also [on GitHub](https://github.com/rmichaelthomas/guion/blob/main/docs/agents/guion-core.md).
+
 ```sh
-guion doc std:json       # the public functions and records of a module
-guion doc src/main.gu    # what a program declares, and the modules available
+guion doc --list         # the modules and what each is for
+guion doc std:json       # a module's functions, with signatures and what they do
+guion doc json_parse     # one function or record
+guion doc src/main.gu    # what a program declares
 ```
 
-Do not guess a function from another language. Read `guion doc`, or the agent reference (with the install script above, `~/.local/share/guion/guion-<platform>/share/guion/docs/agents/guion-reference.md`, or [on GitHub](https://github.com/rmichaelthomas/guion/blob/main/docs/agents/guion-reference.md)), which has the syntax, builtin signatures, error codes and recipes. It is large: search it, or read one section.
+Do not guess a function from another language. The core reference, `guion doc --list` and `guion doc NAME` are newer than release 0.17.0; with that release use `guion doc std:MODULE` and search `guion-reference.md`, the full reference, which is large.
 
 ## Effects and grants
 
@@ -67,7 +71,7 @@ A project can also list exact hostnames under `[network].hosts` in `guion.toml`.
 
 ## MCP server
 
-If the installed `guion` has the `mcp` command (newer than release 0.17.0), an agent host can start `guion mcp` for `guion_reference`, `guion_doc`, `guion_check`, `guion_fmt` and `guion_inspect` without a shell. It runs no program.
+If the installed `guion` has the `mcp` command (newer than release 0.17.0), an agent host can start `guion mcp` for `guion_reference` (the core reference unless a section is asked for), `guion_doc`, `guion_check`, `guion_fmt` and `guion_inspect` without a shell. It runs no program.
 
 ```json
 { "mcpServers": { "guion": { "command": "guion", "args": ["mcp"] } } }

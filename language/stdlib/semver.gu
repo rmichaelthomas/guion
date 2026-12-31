@@ -1,3 +1,4 @@
+# std:semver: parse and compare semantic versions.
 pub record SemVer:
     major: Text
     minor: Text

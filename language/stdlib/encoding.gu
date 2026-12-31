@@ -1,3 +1,4 @@
+# std:encoding: base64, base64url, hex, UTF-8 and other text encodings, and DAG-CBOR.
 import "std:types"
 pub import "std:http_types"
 

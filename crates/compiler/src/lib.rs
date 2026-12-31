@@ -1283,6 +1283,33 @@ fn regroup_local_text_append(value: &Expr, name: &str) -> Option<Expr> {
 const ARRAY_ELEMENT_TYPES_MESSAGE: &str =
     "Array element type must be one of i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, bool";
 
+/// What `_` alone becomes where it names a `let` or a `for`: a name of its own, which no source can
+/// write (`%` starts none), so it can be written again and never read.
+fn discard_or(name: String, span: Span) -> String {
+    if name == "_" {
+        format!("%discard_{}", span.start)
+    } else {
+        name
+    }
+}
+
+/// A name as the source wrote it, for a message.
+fn written(name: &str) -> &str {
+    if name.starts_with("%discard_") {
+        "_"
+    } else {
+        name
+    }
+}
+
+fn unknown_name(name: &str) -> String {
+    if name == "_" {
+        "`_` throws a value away and cannot be read; give the value a name to use it".to_owned()
+    } else {
+        format!("unknown name `{name}`")
+    }
+}
+
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
@@ -2324,7 +2351,8 @@ impl Parser {
                 self.expect("=")?;
                 let e = self.expr(0)?;
                 self.expect_newline()?;
-                Ok(Stmt::Let(n.text, mutable, annotation, e, t.span))
+                let name = discard_or(n.text, n.span);
+                Ok(Stmt::Let(name, mutable, annotation, e, t.span))
             }
             "set" => {
                 self.advance();
@@ -2461,7 +2489,8 @@ impl Parser {
                 self.expect(":")?;
                 self.expect_newline()?;
                 let body = self.block()?;
-                Ok(Stmt::For(name.text, values, body, t.span))
+                let name = discard_or(name.text, name.span);
+                Ok(Stmt::For(name, values, body, t.span))
             }
             "match" => {
                 self.advance();
@@ -6417,7 +6446,7 @@ impl<'a> FnCompiler<'a> {
                     let message = if n == "Unit" {
                         "`Unit` is a type, not a value: a `-> Unit` function ends with a bare `return`, and `Ok` of a `Unit` takes a call to such a function, as in `Ok(done())`".to_owned()
                     } else {
-                        format!("unknown name `{n}`")
+                        unknown_name(n)
                     };
                     return Err(diagnostic("E_NAME_UNKNOWN", message, *s));
                 };
@@ -8942,7 +8971,10 @@ impl<'a> FnCompiler<'a> {
                         if ty != *expected {
                             return Err(diagnostic(
                                 "E_TYPE_ANNOTATION",
-                                format!("annotation for `{name}` expects {expected:?}, got {ty:?}"),
+                                format!(
+                                    "annotation for `{}` expects {expected:?}, got {ty:?}",
+                                    written(name)
+                                ),
                                 *span,
                             ));
                         }
@@ -9041,9 +9073,10 @@ impl<'a> FnCompiler<'a> {
                                 });
                         }
                     }
-                    let local = self.locals.get(name).cloned().ok_or_else(|| {
-                        diagnostic("E_NAME_UNKNOWN", format!("unknown name `{name}`"), *span)
-                    })?;
+                    let local =
+                        self.locals.get(name).cloned().ok_or_else(|| {
+                            diagnostic("E_NAME_UNKNOWN", unknown_name(name), *span)
+                        })?;
                     if let (Some(record_index), true) = (local.split, local.mutable) {
                         self.assign_split_record(name, record_index, value, *span)?;
                         continue;
@@ -9403,17 +9436,7 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 Stmt::Expr(e, span) => {
-                    let ty = self.expr(e)?;
-                    if matches!(e, Expr::Try(..)) && ty != Type::Unit {
-                        return Err(diagnostic(
-                            "E_STMT_EXPR",
-                            format!(
-                                "the {} that `?` unwraps here is not used: write `let value = ...?` to keep it",
-                                type_label(&ty)
-                            ),
-                            e.span(),
-                        ));
-                    }
+                    self.expr(e)?;
                     self.emit(Op::Pop, *span);
                 }
                 Stmt::If(cond, yes, no, span) => {

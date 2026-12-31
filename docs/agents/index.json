@@ -6,6 +6,7 @@
   "status": "private_pre_release",
   "documents": {
     "start_here": "docs/agents/start-here.md",
+    "guion_core": "docs/agents/guion-core.md",
     "guion_reference": "docs/agents/guion-reference.md",
     "recipes": "docs/agents/recipes.md",
     "agent_examples_verification": "docs/agents/agent-examples-verification.md",

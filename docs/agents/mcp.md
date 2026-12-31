@@ -18,8 +18,8 @@ The command is newer than release 0.17.0; if `guion mcp` says `unknown command`,
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `guion_reference` | `section` (optional) | [The agent reference](guion-reference.md), or one heading of it. The whole text is about 300 KB, so ask for a section. |
-| `guion_doc` | `name` (optional) | With none, the standard-library modules. `std:json` gives what `guion doc std:json` prints; `std:json.json_parse`, `json_parse` or `len` gives one signature. |
+| `guion_reference` | `section` (optional) | With none, [the core reference](guion-core.md), at most 32 KiB. A heading gives that section of [the full reference](guion-reference.md) or of the core; `full` gives the whole full reference, about 170 KB. |
+| `guion_doc` | `name` (optional) | With none, the standard-library modules. `std:json` gives what `guion doc std:json` prints; `std:json.json_parse`, `json_parse` or `len` gives one signature and, where there is one, what it does. |
 | `guion_check` | `source` or `path` | The `guion check --json` report: `guion_check_report`, or `guion_diagnostic` with a code, line and column. |
 | `guion_fmt` | `source` or `path` | The formatted text. No file is changed. |
 | `guion_inspect` | `path` | The `guion inspect --json` report: the effects the program can reach, and how they compare with the grants in `guion.toml`. |

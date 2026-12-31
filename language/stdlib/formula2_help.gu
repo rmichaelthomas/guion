@@ -1,4 +1,5 @@
-# std:formula2_help: what std:formula says about its functions. Written by
+# std:formula2_help: what std:formula says about its functions.
+# what std:formula says about its functions. Written by
 # crates/cli/tests/fixtures/formula/gen_registry2.py from functions2.txt: change that file, not this one.
 
 # One function: its name as people write it, its arguments ([..] may be left out), one line of help

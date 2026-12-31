@@ -1482,6 +1482,34 @@
       }
     },
     {
+      "id": "syntax-underscore-discards-a-value",
+      "kind": "syntax",
+      "name": "_ discards a value and may repeat",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.underscore-discards-a-value.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.underscore-discards-a-value.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.underscore-discards-a-value.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
       "id": "syntax-enum-match-catch-all",
       "kind": "syntax",
       "name": "catch-all arm in an enum match",
@@ -9358,6 +9386,35 @@
         },
         "interaction": {
           "case_id": "cli-command-lsp.interaction",
+          "state": "implemented",
+          "owner_task": 7
+        }
+      },
+      "declared_status": "implemented_current_cli"
+    },
+    {
+      "id": "cli-command-mcp",
+      "kind": "cli_command",
+      "name": "mcp",
+      "owner_task": 7,
+      "source": "crates/cli/src/main.rs::usage-and-dispatch",
+      "compiler_status": {
+        "bootstrap": "not_applicable",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "cli-command-mcp.positive",
+          "state": "implemented",
+          "owner_task": 7
+        },
+        "negative": {
+          "case_id": "cli-command-mcp.negative",
+          "state": "implemented",
+          "owner_task": 7
+        },
+        "interaction": {
+          "case_id": "cli-command-mcp.interaction",
           "state": "implemented",
           "owner_task": 7
         }

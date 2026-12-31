@@ -1,3 +1,4 @@
+# std:math: constants and numeric functions.
 pub fn math_pi() -> Float64:
     return 3.141592653589793
 

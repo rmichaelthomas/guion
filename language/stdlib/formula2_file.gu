@@ -1,3 +1,4 @@
+# std:formula2_file: std:formula version 2 formulas as spreadsheet files hold them.
 import "std:formula_types"
 import "std:formula_syntax"
 import "std:formula2_registry"
@@ -6,7 +7,7 @@ import "std:formula2_sheet"
 import "std:formula2_names"
 import "std:formula_sheet"
 
-# std:formula2_file: version 2 formulas as spreadsheet files hold them. A file knows two readings of a
+# version 2 formulas as spreadsheet files hold them. A file knows two readings of a
 # formula. In a plain cell it comes to one value: a range where one value is wanted is its cell in the
 # formula's own row or column, single_(..) here and @ as people write it. In an array the formula works on
 # every cell and fills a range. The newer functions have longer names in files, other ones in each format.

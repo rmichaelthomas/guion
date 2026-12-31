@@ -1,37 +1,49 @@
+# std:toml: read, edit and write TOML without disturbing the rest of the file.
 import "std:time"
 import "std:types"
 pub import "std:http_types"
 
+# Reads a TOML 1.1 document.
 pub fn toml_parse(source: Text) -> Result[TomlDocument, StdError]:
     return native_toml_parse(source)
 
+# Whether there is a value at the path.
 pub fn toml_has(document: TomlDocument, path: List[Text]) -> Bool:
     return native_toml_has(document, path)
 
+# The string at the path.
 pub fn toml_get_text(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]:
     return native_toml_get_text(document, path)
 
+# The array of strings at the path.
 pub fn toml_get_text_list(document: TomlDocument, path: List[Text]) -> Result[List[Text], StdError]:
     return native_toml_get_text_list(document, path)
 
+# The keys of the table at the path, in the file's order (`[]` is the root).
 pub fn toml_keys(document: TomlDocument, path: List[Text]) -> Result[List[Text], StdError]:
     return native_toml_keys(document, path)
 
+# The integer at the path.
 pub fn toml_get_int(document: TomlDocument, path: List[Text]) -> Result[Int, StdError]:
     return native_toml_get_int(document, path)
 
+# The boolean at the path.
 pub fn toml_get_bool(document: TomlDocument, path: List[Text]) -> Result[Bool, StdError]:
     return native_toml_get_bool(document, path)
 
+# Sets a string, keeping the rest of the file byte for byte.
 pub fn toml_put_text(document: TomlDocument, path: List[Text], value: Text) -> Result[Unit, StdError]:
     return native_toml_put_text(document, path, value)
 
+# Sets an integer, keeping the rest of the file as it was.
 pub fn toml_put_int(document: TomlDocument, path: List[Text], value: Int) -> Result[Unit, StdError]:
     return native_toml_put_int(document, path, value)
 
+# Sets a boolean, keeping the rest of the file as it was.
 pub fn toml_put_bool(document: TomlDocument, path: List[Text], value: Bool) -> Result[Unit, StdError]:
     return native_toml_put_bool(document, path, value)
 
+# The document as TOML text.
 pub fn toml_render(document: TomlDocument) -> Text:
     return native_toml_render(document)
 
@@ -57,18 +69,23 @@ pub record TomlValue:
     text: Text
     tagged: Json
 
+# Reads a document as TOML "1.0" or "1.1".
 pub fn toml_parse_version(source: Text, version: Text) -> Result[TomlDocument, StdError]:
     return native_toml_parse_with(source, version)
 
+# The TOML version the document was read as.
 pub fn toml_version(document: TomlDocument) -> Text:
     return native_toml_version(document)
 
+# What is at the path: string, integer, table, array and so on.
 pub fn toml_kind(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]:
     return native_toml_kind(document, path)
 
+# How many items an array has, or entries a table has.
 pub fn toml_len(document: TomlDocument, path: List[Text]) -> Result[Int, StdError]:
     return native_toml_len(document, path)
 
+# The float at the path; inf and nan are E_TOML_FLOAT.
 pub fn toml_get_float(document: TomlDocument, path: List[Text]) -> Result[Float64, StdError]:
     return native_toml_get_float(document, path)
 
@@ -82,6 +99,7 @@ pub fn toml_get_instant(document: TomlDocument, path: List[Text]) -> Result[Inst
     let micros = native_toml_get_instant(document, path)?
     return Ok(Instant(micros))
 
+# The local date at the path as a std:time Date.
 pub fn toml_get_date(document: TomlDocument, path: List[Text]) -> Result[Date, StdError]:
     let kind = native_toml_kind(document, path)?
     if kind != "date-local":
@@ -96,6 +114,7 @@ pub fn toml_get_date(document: TomlDocument, path: List[Text]) -> Result[Date, S
 fn toml_json_problem(problem: JsonError) -> StdError:
     return StdError(json_error_code(problem), json_error_message(problem), "", 0, 0)
 
+# The value at the path, of whatever kind.
 pub fn toml_get(document: TomlDocument, path: List[Text]) -> Result[TomlValue, StdError]:
     let kind = native_toml_kind(document, path)?
     let tagged = native_toml_get_json(document, path, true)?
@@ -128,12 +147,15 @@ pub fn toml_get_array_of_tables(document: TomlDocument, path: List[Text]) -> Res
 pub fn toml_get_json(document: TomlDocument, path: List[Text]) -> Result[Json, StdError]:
     return native_toml_get_json(document, path, false)
 
+# The value at the path as tagged JSON, which loses nothing.
 pub fn toml_get_tagged_json(document: TomlDocument, path: List[Text]) -> Result[Json, StdError]:
     return native_toml_get_json(document, path, true)
 
+# The whole document as plain JSON.
 pub fn toml_to_json(document: TomlDocument) -> Result[Json, StdError]:
     return native_toml_get_json(document, [], false)
 
+# The whole document as tagged JSON.
 pub fn toml_to_tagged_json(document: TomlDocument) -> Result[Json, StdError]:
     return native_toml_get_json(document, [], true)
 
@@ -142,9 +164,11 @@ pub fn toml_to_tagged_json(document: TomlDocument) -> Result[Json, StdError]:
 pub fn toml_from_json(value: Json) -> Result[TomlDocument, StdError]:
     return native_toml_from_json(value, false)
 
+# A new document from the tagged JSON form.
 pub fn toml_from_tagged_json(value: Json) -> Result[TomlDocument, StdError]:
     return native_toml_from_json(value, true)
 
+# Sets a float.
 pub fn toml_put_float(document: TomlDocument, path: List[Text], value: Float64) -> Result[Unit, StdError]:
     return native_toml_put_float(document, path, value)
 
@@ -161,12 +185,15 @@ pub fn toml_put_json(document: TomlDocument, path: List[Text], value: Json) -> R
 pub fn toml_put_json_inline(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]:
     return native_toml_put_json(document, path, value, false, true)
 
+# Sets a value given as tagged JSON.
 pub fn toml_put_tagged_json(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]:
     return native_toml_put_json(document, path, value, true, false)
 
+# Sets a tagged JSON value, with tables written inline.
 pub fn toml_put_tagged_json_inline(document: TomlDocument, path: List[Text], value: Json) -> Result[Unit, StdError]:
     return native_toml_put_json(document, path, value, true, true)
 
+# Sets a TomlValue read from a document.
 pub fn toml_put(document: TomlDocument, path: List[Text], value: TomlValue) -> Result[Unit, StdError]:
     return native_toml_put_json(document, path, value.tagged, true, false)
 

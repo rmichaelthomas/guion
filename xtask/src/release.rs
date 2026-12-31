@@ -46,6 +46,7 @@ const RELEASE_DOCS: &[&str] = &[
     "self-hosted-compiler.md",
     "agents/start-here.md",
     "agents/recipes.md",
+    "agents/guion-core.md",
     "agents/guion-reference.md",
     "agents/mcp.md",
     "concurrency.md",
@@ -807,6 +808,10 @@ fn stage_package(
     copy_tree(
         &root.join("docs/agents/guion-reference.md"),
         &stage.join("bin/guion-reference.md"),
+    )?;
+    copy_tree(
+        &root.join("docs/agents/guion-core.md"),
+        &stage.join("bin/guion-core.md"),
     )?;
     copy_tree(
         &root.join("language/artifact-format.md"),
@@ -1905,6 +1910,7 @@ mod tests {
         let listed = manifest_files(&manifest);
         for path in [
             "bin/guion.exe",
+            "bin/guion-core.md",
             "bin/guion-reference.md",
             "share/guion/README.md",
             "share/guion/LICENSE",

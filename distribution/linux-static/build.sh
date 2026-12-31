@@ -44,7 +44,7 @@ for arch in ${GUION_ARCHES:-aarch64 x86_64}; do
   cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.md" "$share/"
   cp "$ROOT/distribution/native-components.lock.json" "$share/"
   mkdir -p "$share/docs/agents"
-  cp "$ROOT/docs/agents/guion-reference.md" "$share/docs/agents/"
+  cp "$ROOT/docs/agents/guion-core.md" "$ROOT/docs/agents/guion-reference.md" "$share/docs/agents/"
   cp "$ROOT/distribution/licenses/UPSTREAM-NOTICES.md" "$share/licenses/native/"
   cp "$MUSL_NOTICE" "$share/licenses/native/musl-COPYRIGHT.txt"
   cp "$UNWIND_NOTICE" "$share/licenses/native/libunwind-LICENSE.txt"

@@ -161,7 +161,7 @@ Python is mature and widely used. Here is where it's still ahead of Guion today:
 - [Getting started](docs/getting-started.md)
 - [Language and command reference](docs/reference.md)
 - [Language specification](language/spec.md)
-- [Guide for AI coding assistants](docs/agents/start-here.md) and [runnable recipes](docs/agents/recipes.md)
+- [Guide for AI coding assistants](docs/agents/start-here.md), the one-page [core reference](docs/agents/guion-core.md) and [runnable recipes](docs/agents/recipes.md)
 - [Architecture](docs/architecture.md)
 - [Browser WebAssembly interface](docs/browser-wasm-abi/README.md)
 - [Compatibility and migration](docs/compatibility-and-migrations.md)

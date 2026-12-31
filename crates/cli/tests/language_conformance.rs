@@ -164,13 +164,22 @@ fn syntax_case(id: &str, class: &str) -> Option<&'static str> {
             "fn first_over(limit: Int) -> Unit:\n    for n in range(100):\n        match n > limit:\n            true:\n                print(n)\n                return\n            false:\n                pass\n\nfn done() -> Unit:\n    return\n\nfn check() -> Result[Unit, Text]:\n    return Ok(done())\n\nfn main() -> Int:\n    var at = 0\n    while at < 2000:\n        first_over(200)\n        set at += 1\n    first_over(41)\n    if is_ok(check()):\n        return 42\n    return 0\n"
         }
         ("syntax-question-mark-call-statement", "positive") => {
-            "fn done() -> Unit:\n    return\n\nfn step() -> Result[Unit, Text]:\n    return Ok(done())\n\nfn both() -> Result[Int, Text]:\n    step()?\n    step()?\n    return Ok(42)\n\nfn main() -> Int:\n    return unwrap(both())\n"
+            "fn done() -> Unit:\n    return\n\nfn step() -> Result[Unit, Text]:\n    return Ok(done())\n\nfn number() -> Result[Int, Text]:\n    return Ok(1)\n\nfn both() -> Result[Int, Text]:\n    step()?\n    number()?\n    return Ok(42)\n\nfn main() -> Int:\n    return unwrap(both())\n"
         }
         ("syntax-question-mark-call-statement", "negative") => {
-            "fn number() -> Result[Int, Text]:\n    return Ok(1)\n\nfn both() -> Result[Int, Text]:\n    number()?\n    return Ok(2)\n\nfn main() -> Int:\n    return 0\n"
+            "fn number() -> Result[Int, Text]:\n    return Ok(1)\n\nfn both() -> Result[Int, Text]:\n    let held = number()\n    held?\n    return Ok(2)\n\nfn main() -> Int:\n    return 0\n"
         }
         ("syntax-question-mark-call-statement", "interaction") => {
             "fn done() -> Unit:\n    return\n\nfn step(n: Int) -> Result[Unit, Text]:\n    if n > 3:\n        return Err(\"too far\")\n    return Ok(done())\n\nfn walk() -> Result[Unit, Text]:\n    for n in range(10):\n        print(n)\n        step(n)?\n    return Ok(done())\n\nfn main() -> Int:\n    match walk():\n        Ok(nothing):\n            return 0\n        Err(problem):\n            return 42\n"
+        }
+        ("syntax-underscore-discards-a-value", "positive") => {
+            "fn step() -> Result[Int, Text]:\n    return Ok(1)\n\nfn main() -> Int:\n    let _ = step()\n    let _ = step()\n    let _: Int = 5\n    var _ = \"text\"\n    return 42\n"
+        }
+        ("syntax-underscore-discards-a-value", "negative") => {
+            "fn main() -> Int:\n    let _ = 1\n    return _\n"
+        }
+        ("syntax-underscore-discards-a-value", "interaction") => {
+            "fn pair() -> (Int, Int):\n    return (20, 1)\n\nfn step(n: Int) -> Result[Int, Text]:\n    return Ok(n)\n\nfn walk() -> Result[Int, Text]:\n    var total = 0\n    for _ in range(2):\n        for _ in [1]:\n            let a, _ = pair()\n            let _, b = pair()\n            let _ = step(a)?\n            let _ = step(b)?\n            set total += a + b\n    for _ in range(1000):\n        let _ = pair()\n    return Ok(total)\n\nfn main() -> Int:\n    return unwrap(walk())\n"
         }
         ("syntax-enum-match-catch-all", "positive") => {
             "enum Colour:\n    Red\n    Green\n    Blue\n\nfn warm(colour: Colour) -> Int:\n    match colour:\n        Red:\n            return 1\n        _:\n            return 0\n\nfn main() -> Int:\n    return warm(Red) * 40 + warm(Blue) + warm(Green) + 2\n"
@@ -687,7 +696,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         .collect();
     assert_eq!(
         task_two.len(),
-        70,
+        71,
         "Task 2 manifest feature count changed; update corpus classification"
     );
 
@@ -719,7 +728,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         }
     }
     assert_eq!(
-        ran, 210,
+        ran, 213,
         "every current positive, negative and interaction case must run"
     );
     assert!(
@@ -729,13 +738,14 @@ fn manifest_current_language_corpus_compiles_and_runs() {
     );
 }
 
-/// Bare `return`, `call()?` as a statement and the enum `_` arm give the same result in the
+/// Bare `return`, `call()?` as a statement, the `_` discard and the enum `_` arm give the same result in the
 /// interpreter and in machine code.
 #[test]
 fn new_statement_forms_agree_in_both_tiers() {
     for id in [
         "syntax-bare-return-in-a-unit-function",
         "syntax-question-mark-call-statement",
+        "syntax-underscore-discards-a-value",
         "syntax-enum-match-catch-all",
     ] {
         for class in ["positive", "interaction"] {

@@ -1,3 +1,4 @@
+# std:workbook: read and write spreadsheet workbooks (.xlsx, .ods).
 # Spreadsheet workbooks as workbooks: sheets of cells with values, formulas and styles, read from
 # `.xlsx`, `.xlsm` and `.ods` and written to `.xlsx` and `.ods` (artifact format 118; pure, and
 # the same in the browser VM). For a sheet as a table of columns, use the `frames` package.

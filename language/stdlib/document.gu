@@ -1,3 +1,4 @@
+# std:document: read and write office documents (.docx, .odt) and read .rtf, .doc, .pptx and .ods.
 # Office documents, read as structure and as text: `.docx`, `.odt`, `.rtf`, legacy `.doc` (its
 # text), `.pptx`, `.odp` and `.ods` (artifact format 118; pure, and the same in the browser VM).
 #

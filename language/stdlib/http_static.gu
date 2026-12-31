@@ -1,9 +1,10 @@
+# std:http_static: serve a folder of files.
 import "std:types"
 import "std:text"
 import "std:url"
 import "std:http_response"
 
-# std:http_static: serve files from a directory as Response values.
+# serve files from a directory as Response values.
 #
 # static_serve(request, root) answers a GET or HEAD for the file the request path names under `root`
 # (a path inside the granted file root) and needs the file-read grant. Everything it returns is a
