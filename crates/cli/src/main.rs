@@ -4230,6 +4230,7 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         }
     }
     report["python_functions"] = guion_json::json!([]);
+    report["builtins"] = guion_json::Value::Array(lsp::module_builtins(name));
     // The module's one-line summary: a leading `# std:NAME: ...` comment line, if it has one.
     let summary_prefix = format!("# std:{name}: ");
     if let Some(summary) = module_text
@@ -4271,6 +4272,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
                 "module": name,
                 "functions": functions,
                 "records": records,
+                "builtins": report["builtins"],
             }));
         }
         println!(
@@ -4315,6 +4317,9 @@ fn print_std_report_human(report: &guion_json::Value) {
     }
     for function in report["functions"].as_array().into_iter().flatten() {
         println!("{}", api_function_line(function));
+    }
+    for builtin in report["builtins"].as_array().into_iter().flatten() {
+        println!("built in: {}", builtin["signature"].as_str().unwrap_or("?"));
     }
     for record in report["records"].as_array().into_iter().flatten() {
         let fields = record["fields"]
@@ -5549,8 +5554,8 @@ pub(crate) fn refuse_unless_new_or_empty(root: &Path) -> Result<(), String> {
             root.display()
         ));
     }
-    let mut entries = fs::read_dir(root)
-        .map_err(|error| format!("cannot read {}: {error}", root.display()))?;
+    let mut entries =
+        fs::read_dir(root).map_err(|error| format!("cannot read {}: {error}", root.display()))?;
     if entries.next().is_some() {
         return Err(format!(
             "folder is not empty: {}; `guion new` needs a new folder or an empty one",
