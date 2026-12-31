@@ -895,7 +895,14 @@ fn pack_archive(
         output.to_str().ok_or("release path is not UTF-8")?,
         package_name,
     ];
-    let packed = run(root, "tar", &args)?;
+    // Without COPYFILE_DISABLE, macOS tar adds a `._` file beside each file that has extended
+    // attributes, which no manifest lists.
+    let packed = Command::new("tar")
+        .current_dir(root)
+        .env("COPYFILE_DISABLE", "1")
+        .args(args)
+        .output()
+        .map_err(|error| format!("start tar: {error}"))?;
     if !packed.status.success() {
         return Err(format!(
             "tar archive failed: {}",
