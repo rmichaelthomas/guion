@@ -82,6 +82,8 @@ fn main() -> Int:
     )
 }
 
+const SERVER_DIGEST: &str = "c5dffcbe95f5a64d047c1c507cae5e53ca156f71964fb469aa816d57893970a7";
+
 /// Starts the TLS server program, then runs the client until it stops seeing a refused connect.
 fn exchange(name: &str, ca_file: &str) -> (Output, Output) {
     exchange_with(SERVER, name, ca_file)
@@ -164,6 +166,95 @@ fn tls_needs_the_same_connect_grant_as_tcp() {
         String::from_utf8_lossy(&output.stdout).trim(),
         "E_NET_DENIED"
     );
+}
+
+/// A client that opens a TCP connection first and starts TLS on it afterwards.
+fn upgrade_client(port: u16, upgrade: &str) -> String {
+    format!(
+        r#"import "std:net"
+import "std:encoding"
+import "std:types"
+fn main() -> Int:
+    let ca = unwrap(read_text("ca.pem"))
+    let other = unwrap(read_text("other-ca.pem"))
+    let conn = unwrap(tcp_connect("127.0.0.1", {port}, 4000))
+    match tls_server_end_point(conn):
+        Ok(_digest):
+            print("bound in the clear")
+        Err(problem):
+            print(problem.code)
+    match {upgrade}:
+        Ok(secured):
+            let sent = unwrap(tcp_send_text(conn, "hello"))
+            print(text_from_bytes_lossy(unwrap(tcp_recv(secured, 64, 4000))))
+            print(hex_encode(unwrap(tls_server_end_point(secured))))
+            match tls_upgrade(secured, "localhost", 4000, ca):
+                Ok(_again):
+                    print("twice")
+                Err(problem):
+                    print(problem.code)
+        Err(problem):
+            print(problem.code)
+            print(is_ok(tcp_send_text(conn, "in the clear")))
+    return 0
+"#
+    )
+}
+
+fn upgrade_exchange(name: &str, upgrade: &str) -> String {
+    let port = free_port();
+    let dir = project(name, &SERVER.replace("PORT", &port.to_string()));
+    let mut server =
+        spawn(&mut guion(&dir, &["--allow-bind", "127.0.0.1:*"])).expect("server starts");
+    let client_dir = project(&format!("{name}-client"), &upgrade_client(port, upgrade));
+    let mut said = String::new();
+    for _ in 0..50 {
+        let client = output(&mut guion(&client_dir, &["--allow-connect", "127.0.0.1:*"]))
+            .expect("client starts");
+        if client.status.success() {
+            said = String::from_utf8_lossy(&client.stdout).into_owned();
+            break;
+        }
+        // The server is not listening yet.
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&client_dir);
+    said
+}
+
+/// The digest is the SHA-256 of server.pem's DER, as `openssl x509 -outform der | shasum -a 256`
+/// gives it.
+#[test]
+fn an_open_connection_is_upgraded_and_a_failed_upgrade_closes_it() {
+    let good = format!("E_NET_HANDLE\necho:hello\n{SERVER_DIGEST}\nE_NET_HANDLE\n");
+    let refused = "E_NET_HANDLE\nE_TLS_CERTIFICATE\nfalse\n";
+    for (name, upgrade, wanted) in [
+        (
+            "tls-up",
+            "tls_upgrade(conn, \"localhost\", 4000, ca)",
+            good.as_str(),
+        ),
+        (
+            "tls-up-any",
+            "tls_upgrade_unverified(conn, \"elsewhere.example\", 4000)",
+            good.as_str(),
+        ),
+        (
+            "tls-up-name",
+            "tls_upgrade(conn, \"elsewhere.example\", 4000, ca)",
+            refused,
+        ),
+        (
+            "tls-up-ca",
+            "tls_upgrade(conn, \"localhost\", 4000, other)",
+            refused,
+        ),
+    ] {
+        assert_eq!(upgrade_exchange(name, upgrade), wanted, "{name}");
+    }
 }
 
 const VERIFYING_SERVER: &str = r#"import "std:net"

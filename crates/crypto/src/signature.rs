@@ -322,6 +322,25 @@ pub(crate) fn certificate_signature_algorithm(
     }
 }
 
+/// The `tls-server-end-point` channel binding (RFC 5929, section 4.1) of a server's certificate
+/// (DER): its hash by the hash function of its own signature algorithm, SHA-256 in place of MD5 and
+/// SHA-1. A certificate signed without a single such hash (Ed25519) is `E_X509_ALG`.
+pub fn tls_server_end_point(der: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let certificate = Certificate::from_der(der)
+        .map_err(|error| x509_error(format!("not a valid DER X.509 certificate: {error}")))?;
+    let algorithm = &certificate.signature_algorithm;
+    let hash = match algorithm.oid.to_string().as_str() {
+        // MD5 and SHA-1 with RSA, SHA-1 with ECDSA.
+        "1.2.840.113549.1.1.4" | "1.2.840.113549.1.1.5" | "1.2.840.10045.4.1" => CertHash::Sha256,
+        _ => match certificate_signature_algorithm(algorithm)? {
+            CertSignature::RsaPkcs1v15(hash)
+            | CertSignature::RsaPss(hash, _)
+            | CertSignature::Ecdsa(hash) => hash,
+        },
+    };
+    Ok(hash.digest(der))
+}
+
 /// The bytes of the `tbsCertificate` exactly as they appear in the certificate (a signature covers
 /// the encoding that was signed, so it is cut from the input rather than encoded again).
 fn raw_tbs_certificate(der: &[u8]) -> Option<&[u8]> {

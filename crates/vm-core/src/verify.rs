@@ -1510,6 +1510,16 @@ fn verify_stack_in_order(
                     guion_model::TlsFunction::AcceptVerified => {
                         &[Type::Int, Type::Int, Type::Text, Type::Text, Type::Text]
                     }
+                    guion_model::TlsFunction::Upgrade => &[
+                        Type::Int,
+                        Type::Text,
+                        Type::Int,
+                        Type::Text,
+                        Type::Text,
+                        Type::Text,
+                        Type::Bool,
+                    ],
+                    guion_model::TlsFunction::ServerEndPoint => &[Type::Int],
                 };
                 for expected in expected.iter().rev() {
                     if pop_type(&mut state.stack, pc)? != *expected {
@@ -1520,7 +1530,10 @@ fn verify_stack_in_order(
                     }
                 }
                 state.stack.push(Type::Result(
-                    Box::new(Type::Int),
+                    Box::new(match function {
+                        guion_model::TlsFunction::ServerEndPoint => Type::Bytes,
+                        _ => Type::Int,
+                    }),
                     Box::new(Type::List(Box::new(Type::Text))),
                 ));
             }
