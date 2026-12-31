@@ -1,0 +1,7 @@
+{
+ "args": [
+  "--config",
+  "app.toml",
+  "list"
+ ]
+}

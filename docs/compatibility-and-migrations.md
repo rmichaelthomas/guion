@@ -26,6 +26,27 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
+## Moving from 0.17.0 to 0.18.0
+
+No standard-library function is removed or renamed, and no word is newly reserved. Programs that compiled on 0.17.0 and do none of the things below compile unchanged. `frames` 0.7.0 works on 0.17.0 and later; `models` 0.1.0 needs 0.18.0.
+
+These can need an edit:
+
+- **`guion run` takes the first `--`.** `guion run PROGRAM -- a b` gives the program `a` and `b`. Before, it also got the `--`. Only the `--` directly after the program is taken; a later one is passed on. A program that is meant to see a leading `--` is run as `guion run PROGRAM -- -- a`.
+- **A library's re-exports count.** `guion check` holds a library to the capabilities it reaches through `pub import` of its own modules. One that used a host, a file or the like only there and did not declare it was accepted before and is refused now: declare it under `[capabilities]`.
+- **`_` cannot be read.** A single `let _ = value` or `for _ in` used to make a variable that could be read. `_` now throws the value away: give the variable a name if the program reads it.
+- **Two records have more fields.** `Imap` in `std:imap` has `opened`, `after` and `moved`, and `Formula` in `std:formula` has `asks`, `ask_slots`, `infos`, `several`, `changes` and `dynamic`. Code that builds either with its constructor needs them; code that uses `imap_new` and `formula_compile` is unchanged.
+- **New names in the standard library can clash.** `std:crypto`, `std:decimal`, `std:document`, `std:encoding`, `std:formula`, `std:http`, `std:imap`, `std:net`, `std:parquet`, `std:tar`, `std:url` and `std:workbook` export new names. A file that imports one of these together with a module of its own that exports the same name is `E_NAME_AMBIGUOUS`: drop yours or rename it. A function in the program's own file shadows the library's.
+- **Package names.** `diff`, `page`, `jwt`, `postgres` and the `formula2-` names are reserved: `guion new --lib` and `guion publish` refuse them.
+
+These change what a program does or says, without an edit being needed to compile it:
+
+- **TOML paths follow array positions.** `toml_has`, `toml_get_text`, `toml_get_text_list`, `toml_keys`, `toml_get_integer` and `toml_get_bool` take a decimal path segment as a position in an array. Before, `["server", "0", "name"]` was absent to `toml_has` and an error to the rest. The error code for a missing path stays `E_TOML_TYPE`; the message changed.
+- **More is left out of tapes.** The values of headers, URL query parameters and cookies whose names say that they are secret are `<redacted>` on a tape, where only `Authorization`, `Cookie` and `Proxy-Authorization` were left out. Tapes made before still replay. A replayed program that reads such a value from a response sees `<redacted>`, and diverges if it sends something worked out from it. The names are listed in the [reference](reference.md).
+- **A long socket timeout is shortened.** A `std:net` call that asks to wait longer than `[sockets].timeout_ms` waits that long; it was `E_NET_ARGUMENT`. A timeout below 1 is still that error.
+- **`guion terms check` compares paths without the parts that change nothing.** A rule about `report.csv` now covers `./report.csv`, so a check that passed can report a finding.
+- **Artifact format 119.** The runtime reads formats 14 through 119 and writes 119. It adds the three `Document` instructions behind `office_text_read`, `office_text_write` and `office_text_losses` in `std:document`, the two `Tls` instructions behind `tls_upgrade`, `tls_upgrade_unverified` and `tls_server_end_point` in `std:net`, the `HttpStream` instructions behind `http_request_stream`, `http_stream_read`, `http_stream_line` and `http_stream_close` in `std:http`, and the four `Crypto` instructions behind `crypto_rsa_sign`, `crypto_ecdsa_p256_sign`, `crypto_rsa_public_key` and `crypto_ecdsa_p256_public_key` in `std:crypto`. No instruction is removed or changed, so older artifacts still load; an artifact built from here on is refused by 0.17.0 and earlier with `E_ARTIFACT_VERSION`.
+
 ## Moving from 0.16.0 to 0.17.0
 
 Nothing is removed. `frames` 0.7.0 needs 0.17.0; `frames` 0.6.1 works on 0.15.0 and later.
@@ -34,7 +55,6 @@ A program that builds a `VCard`, `CalendarFull` or `CalendarFullEvent` with its 
 
 Guion's own HTTP client and URL parser behave as before, with these differences. A response whose end could be read two ways is `R_HTTP_REQUEST`, a URL with a line break inside it is `R_HTTP_URL`, registry and package commands given a `socks` proxy say that it is not supported, and an ASCII domain is taken as it is, so a host such as `xn--a` is no longer an invalid URL.
 
-- **Artifact format 119 (unreleased).** The runtime reads formats 14 through 119 and writes 119. It adds the three `Document` instructions behind `office_text_read`, `office_text_write` and `office_text_losses` in `std:document`. No instruction is removed or changed, so older artifacts still load; an artifact built from here on is refused by 0.17.0 and earlier with `E_ARTIFACT_VERSION`.
 - **Artifact format 118.** 0.17.0 reads formats 14 through 118 and writes 118. It adds the instructions of `std:html`, the `Document` instructions that read PDF files for `std:pdf`, office documents for `std:document`, spreadsheet workbooks for `std:workbook` and images for `std:image`, and ten `Frames` function codes (56 to 65): the scans of an `.xlsx` worksheet part and of its shared strings that `read_excel` runs, the kernels for moments, rounding half to even, running extremes and the columns of an Arrow file, the row walk of `read_xml`, the cells of an HTML table, the text of an Arrow column and the operations on a text column held as offsets and bytes. An older runtime refuses a format 118 artifact with `E_ARTIFACT_VERSION`; older artifacts load as before.
 
 ## Moving from 0.15.0 to 0.16.0

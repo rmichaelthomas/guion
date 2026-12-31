@@ -1,0 +1,35 @@
+import "std:postgres"
+
+# Orders in a PostgreSQL database. Run with the server's address, and a grant to reach it:
+#   guion run --allow-connect HOST:PORT postgres_orders.gu postgres://USER:PASSWORD@HOST:PORT/DATABASE
+
+fn add(db: Postgres, city: Text, prices: List[Text]) -> Result[Int, PostgresError]:
+    let insert = postgres_prepare(db, "insert into orders (city, price) values ($1, $2)")?
+    for price in prices:
+        postgres_query_prepared(db, insert, [sql_text(city), sql_text(price)])?
+    postgres_statement_close(db, insert)?
+    return Ok(len(prices))
+
+fn orders(address: Text) -> Result[Unit, PostgresError]:
+    let db = postgres_connect(postgres_options_from_url(address)?)?
+    postgres_run(db, "create temp table orders (id serial primary key, city text, price numeric(10, 2) check (price > 0))")?
+    let prices = ["12.50", "3.99"]
+    # Both rows are kept, or neither.
+    print(postgres_transaction(db, fn(open: Postgres) -> Result[Int, PostgresError]: add(open, "Oslo", prices))?)
+    let refused = postgres_transaction(db, fn(open: Postgres) -> Result[Int, PostgresError]: add(open, "Rome", ["5", "-1"]))
+    print(error(refused).sqlstate)
+    let found = postgres_query(db, "select city, count(*) as n, sum(price) as total from orders group by city")?
+    for row in found.rows:
+        let city = unwrap(postgres_text(row, "city")?)
+        let count = unwrap(postgres_int(row, "n")?)
+        let total = decimal_to_text(unwrap(postgres_decimal(row, "total")?))
+        print(f"{city}: {count} orders, {total}")
+    return postgres_close(db)
+
+fn main() -> Int:
+    match orders(args()[0]):
+        Ok(_done):
+            return 0
+        Err(problem):
+            print(problem.message)
+            return 1

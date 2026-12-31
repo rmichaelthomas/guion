@@ -1,10 +1,11 @@
+# std:cookie: Cookie and Set-Cookie headers as values.
 import "std:types"
 import "std:text"
 import "std:time"
 import "std:url"
 import "std:http_response"
 
-# std:cookie: the Cookie request header and the Set-Cookie response header as values.
+# the Cookie request header and the Set-Cookie response header as values.
 #
 # cookie_parse reads a Cookie header into a map and never fails: a pair that is malformed (no `=`, a
 # name that is not an HTTP token, a bad percent escape) is dropped, and the first value of a repeated

@@ -1,0 +1,3 @@
+garden count=15 total_cents=39233
+home count=9 total_cents=24752
+office count=6 total_cents=15084

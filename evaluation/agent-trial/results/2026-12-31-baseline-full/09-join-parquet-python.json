@@ -1,0 +1,32 @@
+{
+ "task": "09-join-parquet",
+ "language": "python",
+ "model": "sonnet",
+ "stub": false,
+ "needs": [
+  "std:csv",
+  "std:jsonl",
+  "std:parquet"
+ ],
+ "wall_seconds": 26.4,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "09-join-parquet-python.agent.jsonl",
+ "turns": 4,
+ "tokens": {
+  "input": 8,
+  "output": 1843,
+  "cache_read": 34025,
+  "cache_creation": 3809
+ },
+ "cost_usd": 0.037084500000000006,
+ "duration_ms": 25833,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 2,
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

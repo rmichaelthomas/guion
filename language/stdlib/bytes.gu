@@ -1,3 +1,4 @@
+# std:bytes: search, split and replace in byte strings.
 # Searching and cutting byte strings, with the names and the behaviour of the std:text functions
 # of the same shape. Everything here counts bytes, not Unicode scalar values, and compares bytes
 # exactly (no case folding, no normalisation).

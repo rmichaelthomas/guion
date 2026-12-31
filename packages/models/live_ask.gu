@@ -1,0 +1,19 @@
+import "src/lib.gu"
+
+# One question, one answer. usage: live_ask.gu MODEL_ID
+# Grants: [environment].variables = ["ANTHROPIC_API_KEY"], [network].hosts = ["api.anthropic.com"].
+
+fn main() -> Int:
+    match anthropic_env_key():
+        Ok(key):
+            let client = anthropic_client(key)
+            let request = request_user(model_request(args()[0], 1024), "What is the capital of France?")
+            match model_complete(client, request):
+                Ok(response):
+                    print(response.text)
+                    return 0
+                Err(failure):
+                    eprint(f"{failure.code}: {failure.message}")
+        Err(failure):
+            eprint(f"{failure.code}: {failure.message}")
+    return 1

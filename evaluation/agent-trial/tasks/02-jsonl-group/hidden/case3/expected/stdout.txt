@@ -1,0 +1,2 @@
+solo events=5 total_ms=10050 actions=close|open|share
+bad_lines=2

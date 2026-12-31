@@ -1,0 +1,57 @@
+name: Static Linux build
+
+# Builds the statically linked (musl) Linux binaries, tries the x86_64 one in a container image and
+# keeps both as release archives in a workflow artifact. It publishes nothing itself. It is started
+# by hand, or by release-linux-preview.yml, which attaches the archives to its pre-release.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build static binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+
+      - name: Install the Rust toolchain, zig and cargo-zigbuild
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+          rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.1
+          zig=$("$RUNNER_TEMP/zig/bin/python" -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))')
+          echo "$zig" >> "$GITHUB_PATH"
+          cargo install cargo-zigbuild --version 0.25.1 --locked
+          cargo fetch --locked
+
+      - name: Build
+        run: sh distribution/linux-static/build.sh
+
+      - name: Check the binaries are static and run the x86_64 one
+        run: |
+          out=distribution/linux-static/out
+          file "$out"/rootfs-*/usr/local/bin/guion
+          file "$out"/rootfs-*/usr/local/bin/guion | grep -c 'statically linked' | grep -qx 2
+          printf 'fn main() -> Int:\n    print("hello")\n    return 0\n' > /tmp/hello.gu
+          docker build --platform linux/amd64 -t guion distribution/linux-static
+          docker run --rm -v /tmp/hello.gu:/work/hello.gu:ro guion run hello.gu | grep -qx hello
+
+      - name: Collect the archives
+        run: |
+          python3 distribution/linux-static/archive.py pack distribution/linux-static/out dist
+          cat dist/*.sha256
+
+      - name: Retain the archives
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: guion-linux-static
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

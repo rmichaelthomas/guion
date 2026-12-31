@@ -1,3 +1,4 @@
+# std:unicode: case folding, normalization, segmentation and character properties.
 import "std:types"
 pub import "std:http_types"
 

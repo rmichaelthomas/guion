@@ -131,7 +131,8 @@ fn main() -> Int:
     assert(code_of(tcp_connect("127.0.0.1", port, 2000)) == "E_NET_REFUSED")
     assert(code_of(tcp_connect("127.0.0.1", 70000, 2000)) == "E_NET_ARGUMENT")
     assert(code_of(tcp_connect("127.0.0.1", port, 0)) == "E_NET_ARGUMENT")
-    assert(code_of(tcp_connect("127.0.0.1", port, 999999)) == "E_NET_ARGUMENT")
+    assert(code_of(tcp_connect("127.0.0.1", port, 999999)) == "E_NET_REFUSED")
+    assert(code_of(tcp_connect("127.0.0.1", port, 3600001)) == "E_NET_REFUSED")
     let ghost = TcpConn(12345)
     match tcp_recv(ghost, 16, 100):
         Ok(data):
@@ -277,4 +278,37 @@ fn main() -> Int:
     return 0
 "#;
     assert_ok(&run_project("net-shared", "", LOOPBACK, source));
+}
+
+/// What a server said before it reset the connection is read, not an error of the socket's.
+#[cfg(unix)]
+#[test]
+fn what_came_before_a_reset_is_read() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"last words").unwrap();
+        // Closed with a byte unread, the connection is reset.
+        while stream.peek(&mut [0]).unwrap() == 0 {}
+    });
+    let source = format!(
+        r#"import "std:net"
+import "std:text"
+fn main() -> Int:
+    let conn = unwrap(tcp_connect("127.0.0.1", {port}, 2000))
+    assert(is_ok(tcp_send_text(conn, "x")))
+    sleep_ms(300)
+    assert(text_from_bytes(unwrap(tcp_recv(conn, 100, 2000))) == Some("last words"))
+    match tcp_recv(conn, 100, 2000):
+        Ok(more):
+            assert(len(more) == 0)
+        Err(problem):
+            assert(not text_contains(problem.message, "configure"))
+    return 0
+"#
+    );
+    assert_ok(&run_project("net-reset", "", LOOPBACK, &source));
+    server.join().unwrap();
 }

@@ -1,0 +1,31 @@
+status,unit_price_cents,region,quantity,order_id,customer
+paid,100000,b,7,1,"The ""Best"" Shop"
+paid,100000,b,1,2,Ada
+paid,1999,c,4,3,"The ""Best"" Shop"
+paid,250,a,5,4,"Lovelace, Ltd"
+shipped,250,b,4,5,"The ""Best"" Shop"
+shipped,1999,a,2,6,"The ""Best"" Shop"
+paid,250,c,3,7,Grace
+paid,1999,a,9,8,"The ""Best"" Shop"
+shipped,250,b,9,9,"The ""Best"" Shop"
+shipped,100000,a,7,10,Grace
+shipped,99,b,5,11,"Lovelace, Ltd"
+cancelled,100000,b,5,12,Ada
+paid,99,c,4,13,"The ""Best"" Shop"
+cancelled,250,a,5,14,"Lovelace, Ltd"
+shipped,250,a,9,15,Grace
+paid,1999,a,4,16,Ada
+paid,250,c,6,17,"Lovelace, Ltd"
+paid,1999,a,1,18,Grace
+shipped,99,c,6,19,Ada
+shipped,100000,a,3,20,"The ""Best"" Shop"
+shipped,100000,c,4,21,Ada
+shipped,250,a,7,22,"Lovelace, Ltd"
+shipped,100000,a,1,23,Ada
+shipped,99,b,5,24,"The ""Best"" Shop"
+cancelled,99,a,4,25,"Lovelace, Ltd"
+paid,250,b,3,26,Ada
+cancelled,1999,c,4,27,Ada
+shipped,250,b,7,28,Ada
+paid,100000,a,8,29,"Lovelace, Ltd"
+paid,100000,a,7,30,Ada

@@ -1,0 +1,73 @@
+import "std:json"
+import "std:text"
+
+# Reading answers without trusting them: a member that is missing or of another type reads as
+# empty, never as a runtime error.
+
+pub fn mdl_get(value: Json, key: Text) -> Json:
+    match json_try_get(value, key):
+        Ok(found):
+            return found
+        Err(problem):
+            return json_null()
+
+pub fn mdl_text(value: Json, key: Text) -> Text:
+    match json_try_get_text(value, key):
+        Ok(found):
+            return found
+        Err(problem):
+            return ""
+
+pub fn mdl_int(value: Json, key: Text) -> Int:
+    match json_try_get_int(value, key):
+        Ok(found):
+            return found
+        Err(problem):
+            return 0
+
+pub fn mdl_parse(text: Text) -> Option[Json]:
+    match json_parse(text):
+        Ok(value):
+            return Some(value)
+        Err(problem):
+            return None
+
+pub fn mdl_is_object(value: Json) -> Bool:
+    return text_starts_with(json_stringify(value), "{")
+
+# The members of an array, or [] for anything else.
+pub fn mdl_items(value: Json) -> List[Json]:
+    var items: List[Json] = []
+    if not text_starts_with(json_stringify(value), "["):
+        return items
+    for index in range(0, json_len(value)):
+        set items = list_push(items, json_index(value, index))
+    return items
+
+pub fn mdl_array(items: List[Json]) -> Json:
+    var array = json_array()
+    for item in items:
+        set array = json_push(array, item)
+    return array
+
+# `over`'s members on top of `base`'s, one level deep for members that are objects in both.
+pub fn mdl_merge(base: Json, over: Json) -> Json:
+    var merged = base
+    match json_keys(over):
+        Ok(keys):
+            for key in keys:
+                let value = json_get(over, key)
+                if json_has(merged, key) and mdl_is_object(value) and mdl_is_object(json_get(merged, key)):
+                    var inner = json_get(merged, key)
+                    match json_keys(value):
+                        Ok(inner_keys):
+                            for inner_key in inner_keys:
+                                set inner = json_set(inner, inner_key, json_get(value, inner_key))
+                        Err(problem):
+                            set inner = value
+                    set merged = json_set(merged, key, inner)
+                else:
+                    set merged = json_set(merged, key, value)
+        Err(problem):
+            return base
+    return merged

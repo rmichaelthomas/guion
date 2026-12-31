@@ -1,0 +1,12 @@
+{"user": "ana", "action": "open", "ms": 4179}
+{"user": "ana", "action": "share", "ms": 7364}
+{"user": "bo", "action": "share", "ms": 3439}
+not json
+{"user": "ana", "action": "share", "ms": 464}
+{"user": "bo", "action": "share", "ms": 34}
+{"user": "bo", "action": "close", "ms": 3748}
+
+{"user": "ana", "action": "close", "ms": 501}
+{"user": "ana", "action": "open", "ms": 8870}
+{"user": "ana", "action": "share", "ms": 3548}
+{"user": "bo", "action": "open", "ms": 8644}

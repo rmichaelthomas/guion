@@ -1,0 +1,42 @@
+{
+ "task": "10-zip-to-targz",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:zip",
+  "std:tar",
+  "std:fs",
+  "std:path",
+  "std:text"
+ ],
+ "wall_seconds": 26.8,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "10-zip-to-targz-guion.agent.jsonl",
+ "turns": 8,
+ "tokens": {
+  "input": 14,
+  "output": 3354,
+  "cache_read": 138850,
+  "cache_creation": 25596
+ },
+ "cost_usd": 0.14983700000000003,
+ "duration_ms": 26386,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [
+  "src/main.gu:20:28: error[E_CALL_ARITY]: record `StdError` expects 5 fields, got 2",
+  "src/main.gu:20:28: error[E_CALL_ARITY]: record `StdError` expects 5 fields, got 2"
+ ],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

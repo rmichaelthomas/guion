@@ -1,0 +1,21 @@
+{
+ "args": [
+  "serve",
+  "{port}"
+ ],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/health"
+  },
+  {
+   "method": "GET",
+   "path": "/items/1"
+  },
+  {
+   "method": "POST",
+   "path": "/sum",
+   "body": "{\"numbers\":[1,2,3]}"
+  }
+ ]
+}

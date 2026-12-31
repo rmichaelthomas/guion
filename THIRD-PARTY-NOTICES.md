@@ -93,7 +93,7 @@ Guion's deflate, zlib and gzip (`crates/deflate/`), zip (`crates/runtime/src/zip
 - `sha2` 0.10.9 (MIT OR Apache-2.0), also used elsewhere in the workspace, with `digest` 0.10.7 (MIT OR Apache-2.0).
 - `sha3` 0.10.8 (MIT OR Apache-2.0), with `keccak` 0.1.6 (Apache-2.0 OR MIT).
 - `sha1` 0.10.6 (MIT OR Apache-2.0), with `cpufeatures` 0.2.17 (MIT OR Apache-2.0) and the `digest` family already listed. Only the SHA-1 hash of a certificate in an RFC 3161 `ESSCertID`, never a signature.
-- `rsa` 0.9.10 (MIT OR Apache-2.0), with `num-bigint-dig`, `pkcs1` and `pkcs8` (Apache-2.0 OR MIT). Used only to verify signatures against public keys; the Marvin timing advisory RUSTSEC-2023-0071 concerns private-key decryption and signing, which Guion never does.
+- `rsa` 0.9.10 (MIT OR Apache-2.0), with `num-bigint-dig`, `pkcs1` and `pkcs8` (Apache-2.0 OR MIT). Used only to verify signatures against public keys; the Marvin timing advisory RUSTSEC-2023-0071 concerns private-key decryption and signing, which this crate is never used for: `crypto_rsa_sign` signs with `ring`.
 - `p256` 0.13.2 and `ecdsa` 0.16.9 (Apache-2.0 OR MIT), with `elliptic-curve`, `crypto-bigint`, `sec1` and `signature`. ECDSA P-256 verification.
 - `p384` 0.13.1 (Apache-2.0 OR MIT), the NIST P-384 curve on the same `elliptic-curve` and `ecdsa` versions. ECDSA P-384 verification of certificate signatures (`crypto_x509_verify_issued_by`).
 - `x509-cert` 0.2.5 (Apache-2.0 OR MIT), with `der`, `spki` and `const-oid`. Reads the public key of a DER certificate.

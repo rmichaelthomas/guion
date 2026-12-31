@@ -1,0 +1,16 @@
+[package]
+name = "models"
+version = "0.1.0"
+guion = ">=0.18.0"
+entry = "src/lib.gu"
+exports = ["src/lib.gu", "src/types.gu", "src/wire.gu", "src/send.gu", "src/stream.gu", "src/tools.gu", "src/sse.gu"]
+
+# The server is whatever base URL the program gives, so the package cannot list hosts. A project
+# that uses it grants its own host under [network].
+[capabilities]
+network = ["*"]
+# Read only by anthropic_env_key and openai_env_key.
+environment = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
+
+[network]
+hosts = []

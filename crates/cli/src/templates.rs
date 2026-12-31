@@ -410,21 +410,19 @@ fn forbid_forged_rendered(root: &Path, found: &Found) -> Result<(), TemplateErro
         let chars = text.chars().collect::<Vec<_>>();
         let (mut line, mut column) = (1usize, 1usize);
         let mut index = 0;
-        let mut in_string = false;
+        let shape = crate::ascii_shape(&chars);
         while index < chars.len() {
             let c = chars[index];
-            if in_string {
-                if c == '\\' {
-                    advance(&chars, &mut index, &mut line, &mut column);
-                } else if c == '"' || c == '\n' {
-                    in_string = false;
-                }
-                advance(&chars, &mut index, &mut line, &mut column);
-                continue;
-            }
             if c == '"' {
-                in_string = true;
-                advance(&chars, &mut index, &mut line, &mut column);
+                // A literal ends at its closing quote or with its line.
+                let line_end = shape[index..]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(shape.len(), |found| index + found);
+                let end = guion_compiler::scan_text(&shape[..line_end], index).end;
+                while index < end {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                }
                 continue;
             }
             if c == '#' {

@@ -1,0 +1,29 @@
+title = "services"
+
+[[service]]
+name = "api"
+port = 8080
+enabled = true
+tags = ["public", "v2"]
+cost_cents = 700
+
+[[service]]
+name = "cron"
+port = 0
+enabled = false
+tags = []
+cost_cents = 5
+
+[[service]]
+name = "cache"
+port = 6379
+enabled = true
+tags = ["private"]
+cost_cents = 250
+
+[[service]]
+name = "mail"
+port = 25
+enabled = false
+tags = ["public"]
+cost_cents = 90

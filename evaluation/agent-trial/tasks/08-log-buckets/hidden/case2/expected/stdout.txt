@@ -1,0 +1,13 @@
+2026-03-05T00:00Z info=2 warn=0 error=1 max_ms=820
+2026-03-05T00:15Z info=0 warn=0 error=1 max_ms=620
+2026-03-05T00:30Z info=3 warn=1 error=1 max_ms=601
+2026-03-05T00:45Z info=1 warn=1 error=2 max_ms=891
+2026-03-05T01:00Z info=0 warn=1 error=0 max_ms=738
+2026-03-05T01:15Z info=1 warn=1 error=1 max_ms=808
+2026-03-05T01:30Z info=3 warn=2 error=1 max_ms=696
+2026-03-05T01:45Z info=0 warn=1 error=0 max_ms=190
+2026-03-05T02:00Z info=1 warn=2 error=0 max_ms=610
+2026-03-05T02:15Z info=1 warn=1 error=1 max_ms=616
+2026-03-05T02:30Z info=4 warn=2 error=0 max_ms=877
+2026-03-05T02:45Z info=0 warn=3 error=1 max_ms=650
+skipped=5

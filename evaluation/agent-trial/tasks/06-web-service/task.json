@@ -1,0 +1,16 @@
+{
+ "id": "06-web-service",
+ "title": "Small web service with three routes",
+ "max_turns": 40,
+ "tags": [
+  "server",
+  "json"
+ ],
+ "needs": [
+  "std:http_server",
+  "std:json"
+ ],
+ "grants": {
+  "bind": true
+ }
+}

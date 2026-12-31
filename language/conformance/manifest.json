@@ -1426,6 +1426,230 @@
       }
     },
     {
+      "id": "syntax-bare-return-in-a-unit-function",
+      "kind": "syntax",
+      "name": "bare return in a Unit function",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.bare-return-in-a-unit-function.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.bare-return-in-a-unit-function.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.bare-return-in-a-unit-function.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-question-mark-call-statement",
+      "kind": "syntax",
+      "name": "a call followed by ? as a statement",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.question-mark-call-statement.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.question-mark-call-statement.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.question-mark-call-statement.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-underscore-discards-a-value",
+      "kind": "syntax",
+      "name": "_ discards a value and may repeat",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.underscore-discards-a-value.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.underscore-discards-a-value.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.underscore-discards-a-value.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-unit-value",
+      "kind": "syntax",
+      "name": "() is the value of Unit",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.unit-value.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.unit-value.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.unit-value.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-text-inside-an-f-text-hole",
+      "kind": "syntax",
+      "name": "a text literal, f-text included, inside an f-text hole",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.text-inside-an-f-text-hole.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.text-inside-an-f-text-hole.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.text-inside-an-f-text-hole.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-braces-inside-an-f-text-hole",
+      "kind": "syntax",
+      "name": "a map or set literal inside an f-text hole",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.braces-inside-an-f-text-hole.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.braces-inside-an-f-text-hole.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.braces-inside-an-f-text-hole.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-error-value-fields",
+      "kind": "syntax",
+      "name": "the fields of FileError, JsonError, HttpError and TaskError",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.error-value-fields.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.error-value-fields.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.error-value-fields.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-enum-match-catch-all",
+      "kind": "syntax",
+      "name": "catch-all arm in an enum match",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.enum-match-catch-all.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.enum-match-catch-all.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.enum-match-catch-all.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
       "id": "syntax-return-statements-and-call-statements",
       "kind": "syntax",
       "name": "return statements and call statements",
@@ -8961,6 +9185,35 @@
       "source_signature": "`http_request_bytes(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int) -> Result[HttpResponse, HttpError]`"
     },
     {
+      "id": "host-operation-http-response-as-it-arrives",
+      "kind": "host_operation",
+      "name": "HTTP response as it arrives",
+      "owner_task": 6,
+      "source": "language/host-api.md::Public operations",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "host-operation-http-response-as-it-arrives.positive",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "negative": {
+          "case_id": "host-operation-http-response-as-it-arrives.negative",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "interaction": {
+          "case_id": "host-operation-http-response-as-it-arrives.interaction",
+          "state": "implemented",
+          "owner_task": 6
+        }
+      },
+      "source_signature": "`http_request_stream(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int, extra_ca_pem: Text = \"\") -> Result[HttpStream, HttpError]`, `http_stream_read`, `http_stream_line`, `http_stream_close`"
+    },
+    {
       "id": "host_operation-general-http-request",
       "kind": "host_operation",
       "name": "General HTTP request",
@@ -9274,6 +9527,35 @@
         },
         "interaction": {
           "case_id": "cli-command-lsp.interaction",
+          "state": "implemented",
+          "owner_task": 7
+        }
+      },
+      "declared_status": "implemented_current_cli"
+    },
+    {
+      "id": "cli-command-mcp",
+      "kind": "cli_command",
+      "name": "mcp",
+      "owner_task": 7,
+      "source": "crates/cli/src/main.rs::usage-and-dispatch",
+      "compiler_status": {
+        "bootstrap": "not_applicable",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "cli-command-mcp.positive",
+          "state": "implemented",
+          "owner_task": 7
+        },
+        "negative": {
+          "case_id": "cli-command-mcp.negative",
+          "state": "implemented",
+          "owner_task": 7
+        },
+        "interaction": {
+          "case_id": "cli-command-mcp.interaction",
           "state": "implemented",
           "owner_task": 7
         }
@@ -11039,6 +11321,34 @@
         },
         "interaction": {
           "case_id": "opcode-document.interaction",
+          "state": "implemented",
+          "owner_task": 5
+        }
+      }
+    },
+    {
+      "id": "opcode-http-stream",
+      "kind": "opcode",
+      "name": "HttpStream",
+      "owner_task": 5,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-http-stream.positive",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "negative": {
+          "case_id": "opcode-http-stream.negative",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "interaction": {
+          "case_id": "opcode-http-stream.interaction",
           "state": "implemented",
           "owner_task": 5
         }

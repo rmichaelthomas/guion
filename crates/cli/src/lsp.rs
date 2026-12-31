@@ -23,6 +23,61 @@ struct Builtin {
     result: String,
 }
 
+/// One line about each built-in that has one, from `language/builtin-docs.json`.
+fn builtin_docs() -> &'static Value {
+    static DOCS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    DOCS.get_or_init(|| {
+        guion_json::from_str(include_str!("../../../language/builtin-docs.json"))
+            .expect("checked-in builtin descriptions are valid JSON")
+    })
+}
+
+/// Every built-in a program may call, as `(name, signature, summary)`.
+pub(crate) fn builtin_entries() -> Vec<(String, String, String)> {
+    let docs = builtin_docs();
+    builtins()
+        .iter()
+        .filter(|builtin| !builtin.name.contains("native"))
+        .map(|builtin| {
+            (
+                builtin.name.clone(),
+                builtin_signature(builtin),
+                docs[builtin.name.as_str()]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The built-ins that belong to `std:{module}` by name, for `guion doc`: the module's own source
+/// does not declare them, yet programs that import it call them. Internals (`native`) are left out.
+pub(crate) fn module_builtins(module: &str) -> Vec<Value> {
+    let prefix = format!("{module}_");
+    let mut found = builtins()
+        .iter()
+        .filter(|builtin| builtin.name.starts_with(&prefix) && !builtin.name.contains("native"))
+        .collect::<Vec<_>>();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    let docs = builtin_docs();
+    found
+        .into_iter()
+        .map(|builtin| {
+            let mut entry = guion_json::json!({
+                "name": builtin.name.clone(),
+                "parameters": builtin.parameters.clone(),
+                "result": builtin.result.clone(),
+                "signature": builtin_signature(builtin),
+            });
+            if let Some(summary) = docs[builtin.name.as_str()].as_str() {
+                entry["summary"] = guion_json::json!(summary);
+            }
+            entry
+        })
+        .collect()
+}
+
 fn builtins() -> &'static Vec<Builtin> {
     static CATALOG: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
     CATALOG.get_or_init(|| {

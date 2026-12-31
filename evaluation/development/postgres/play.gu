@@ -1,0 +1,114 @@
+import "std:postgres"
+import "std:text"
+import "std:json"
+
+# One talk with a server for each scenario, as one line of output. record.py runs them against a real server and keeps
+# what was said; replay.py plays the server's part again, cut or damaged at every byte.
+# Arguments: SCENARIO PORT TIMES MODE PASSWORD. TIMES connections are made one after another.
+
+fn told(problem: PostgresError) -> Text:
+    return "! " + problem.code + " " + problem.sqlstate + " " + problem.message
+
+fn shown(result: PostgresResult) -> Text:
+    var rows: List[Text] = []
+    for row in result.rows:
+        var values: List[Text] = []
+        for value in row.values:
+            match value:
+                Some(data):
+                    set values = list_push(values, text_from_bytes_lossy(data))
+                None:
+                    set values = list_push(values, "NULL")
+        set rows = list_push(rows, text_join(values, ","))
+    var out = result.command + " [" + text_join(rows, ";") + "] " + result.transaction
+    for column in result.columns:
+        set out = out + " " + column.name + ":" + int_to_text(column.type_oid)
+    for notice in result.notices:
+        set out = out + " notice " + notice.message
+    for notification in result.notifications:
+        set out = out + " told " + notification.channel + "=" + notification.payload
+    return out
+
+fn talk(scenario: Text, db: Postgres) -> Result[Text, PostgresError]:
+    var out: List[Text] = [map_text(db.parameters, "server_encoding")]
+    if scenario == "query":
+        set out = list_push(out, shown(postgres_query(db, "select $1::int4 as a, $2::text as b, null as c", [sql_integer(5), sql_text("é")])?))
+        match postgres_query(db, "select * from nowhere"):
+            Ok(_found):
+                set out = list_push(out, "no error")
+            Err(problem):
+                set out = list_push(out, told(problem) + " at " + int_to_text(problem.position))
+        set out = list_push(out, int_to_text(postgres_execute(db, "select generate_series(1, 3)")?))
+    else if scenario == "several":
+        for result in postgres_run(db, "select 1 as x; ; do $$ begin raise notice 'hello'; end $$; select 'b' as y, 2.5 as z")?:
+            set out = list_push(out, shown(result))
+    else if scenario == "prepared":
+        let statement = postgres_prepare(db, "select $1::int8 + 1 as next")?
+        set out = list_push(out, to_text(statement.parameters) + " " + statement.columns[0].name)
+        set out = list_push(out, shown(postgres_query_prepared(db, statement, [sql_integer(41)])?))
+        postgres_statement_close(db, statement)?
+    else if scenario == "rows":
+        let rows = postgres_rows_open(db, "select n from generate_series(1, 5) as n", [], 2)?
+        var done = false
+        while not done:
+            let batch = postgres_rows_next(rows)?
+            set out = list_push(out, int_to_text(len(batch.rows)) + " " + to_text(batch.done))
+            set done = batch.done
+    else if scenario == "copy":
+        postgres_run(db, "create temp table c (a int, b text)")?
+        set out = list_push(out, int_to_text(postgres_copy_in(db, "copy c from stdin", bytes_from_text("1\tone\n2\t\\N\n"))?))
+        set out = list_push(out, text_from_bytes_lossy(postgres_copy_out(db, "copy c to stdout")?))
+        match postgres_copy_in(db, "copy c from stdin", bytes_from_text("x\tone\n")):
+            Ok(_count):
+                set out = list_push(out, "copied")
+            Err(problem):
+                set out = list_push(out, told(problem) + " " + problem.context)
+    else if scenario == "transaction":
+        postgres_begin(db)?
+        match postgres_execute(db, "select 1/0"):
+            Ok(_count):
+                set out = list_push(out, "divided")
+            Err(problem):
+                set out = list_push(out, told(problem))
+        match postgres_commit(db):
+            Ok(_result):
+                set out = list_push(out, "committed")
+            Err(problem):
+                set out = list_push(out, told(problem))
+    else if scenario == "channel":
+        postgres_listen(db, "news")?
+        set out = list_push(out, shown(postgres_notify(db, "news", "one")?))
+    return Ok(text_join(out, " | "))
+
+fn map_text(values: Map[Text, Text], name: Text) -> Text:
+    match map_get(values, name):
+        Some(value):
+            return value
+        None:
+            return "?"
+
+fn once(scenario: Text, port: Int, mode: Text, password: Text) -> Text:
+    var given = postgres_options("127.0.0.1", "guion", "postgres", password)
+    set given.port = port
+    set given.tls = mode
+    match postgres_connect(given):
+        Err(problem):
+            return told(problem)
+        Ok(db):
+            match talk(scenario, db):
+                Err(problem):
+                    let closed = postgres_close(db)
+                    return told(problem)
+                Ok(out):
+                    match postgres_close(db):
+                        Ok(_done):
+                            return out
+                        Err(problem):
+                            return out + " | " + told(problem)
+
+fn main() -> Int:
+    let given = args()
+    for _time in range(unwrap(text_parse_int(given[2]))):
+        # As JSON, so that it is one line of ASCII whatever a damaged server said.
+        print(json_stringify_ascii(json_text(once(given[0], unwrap(text_parse_int(given[1])), given[3], given[4]))))
+    return 0

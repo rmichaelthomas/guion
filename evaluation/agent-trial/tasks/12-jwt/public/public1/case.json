@@ -1,0 +1,7 @@
+{
+ "args": [
+  "sign",
+  "claims.json",
+  "secret.txt"
+ ]
+}

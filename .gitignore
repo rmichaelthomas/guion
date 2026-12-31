@@ -59,3 +59,9 @@ __pycache__/
 /packages/frames/fixtures/binary/hdf5/_written/*
 !/packages/frames/fixtures/binary/hdf5/_written/README
 /packages/frames/fixtures/binary/hdf5/_diff_*
+
+# Built pip and npm packages (distribution/pip, distribution/npm)
+*.whl
+node_modules/
+/distribution/npm/*.tgz
+/distribution/linux-static/out/

@@ -1,0 +1,10 @@
+[project]
+name = "service-list"
+version = "0.1.0"
+entry = "src/main.gu"
+
+[runtime]
+instruction_limit = 2000000000
+allocation_limit_bytes = 1073741824
+output_limit_bytes = 67108864
+max_file_bytes = 67108864

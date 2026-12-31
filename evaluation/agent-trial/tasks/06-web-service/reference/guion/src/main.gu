@@ -1,0 +1,74 @@
+import "std:http_server"
+import "std:json"
+
+fn reply(request: HttpServerRequest, status: Int, body: Json) -> Unit:
+    let data = bytes_from_text(json_stringify(body))
+    unwrap(http_server_respond(request, status, "application/json", data))
+
+fn failure(message: Text) -> Json:
+    return json_set(json_object(), "error", json_text(message))
+
+fn sum_of(body: Bytes) -> Option[Int]:
+    match text_from_bytes(body):
+        None:
+            return None
+        Some(source):
+            match json_parse(source):
+                Err(_problem):
+                    return None
+                Ok(value):
+                    match json_try_get(value, "numbers"):
+                        Err(_problem):
+                            return None
+                        Ok(numbers):
+                            match json_int_list_safe(numbers):
+                                Err(_problem):
+                                    return None
+                                Ok(list):
+                                    return Some(list_sum(list))
+
+fn item(items: Json, id: Text) -> Option[Json]:
+    var index = 0
+    while index < json_len(items):
+        let entry = json_index(items, index)
+        if int_to_text(json_as_int(json_get(entry, "id"))) == id:
+            return Some(entry)
+        set index = index + 1
+    return None
+
+fn handle(request: HttpServerRequest, items: Json) -> Int:
+    if request.method == "GET" and request.path == "/health":
+        reply(request, 200, json_set(json_object(), "status", json_text("ok")))
+        return 200
+    if request.method == "GET" and len(request.path) > 7 and request.path[0:7] == "/items/":
+        match item(items, request.path[7:len(request.path)]):
+            Some(found):
+                reply(request, 200, found)
+                return 200
+            None:
+                pass
+    if request.method == "POST" and request.path == "/sum":
+        match sum_of(request.body):
+            Some(total):
+                reply(request, 200, json_set(json_object(), "sum", json_int(total)))
+            None:
+                reply(request, 400, failure("bad request"))
+        return 200
+    reply(request, 404, failure("not found"))
+    return 404
+
+fn main() -> Int:
+    let port = unwrap(text_parse_int(args()[1]))
+    let items = unwrap(json_parse(unwrap(read_text("items.json"))))
+    let listener = unwrap(http_server_listen("127.0.0.1", port))
+    while true:
+        match http_server_accept(listener, 30000):
+            Ok(conn):
+                match http_server_read_request(conn, 5000, 65536):
+                    Ok(request):
+                        let _status = handle(request, items)
+                    Err(_problem):
+                        pass
+            Err(_problem):
+                pass
+    return 0

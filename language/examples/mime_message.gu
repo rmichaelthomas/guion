@@ -28,10 +28,7 @@ fn show() -> Result[Unit, StdError]:
             set line = line + " (" + int_to_text(len(part.body)) + " bytes)"
         print(line)
     print("plain: " + text_trim(unwrap(mime_body_plain(message))))
-    return Ok(nothing())
-
-fn nothing() -> Unit:
-    let n = 0
+    return Ok(())
 
 fn main() -> Int:
     match show():

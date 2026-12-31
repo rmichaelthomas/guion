@@ -1,0 +1,9 @@
+{
+ "args": [
+  "input.zip",
+  "output.tar.gz"
+ ],
+ "artifacts": [
+  "output.tar.gz"
+ ]
+}

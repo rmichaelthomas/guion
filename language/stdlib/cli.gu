@@ -1,3 +1,4 @@
+# std:cli: command-line options and arguments.
 pub record CliOption:
     name: Text
     takes_value: Bool

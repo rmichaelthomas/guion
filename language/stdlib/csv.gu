@@ -1,3 +1,4 @@
+# std:csv: read and write CSV, row by row or as typed columns.
 import "std:fs"
 
 pub record CsvRow:
@@ -17,12 +18,15 @@ pub record CsvColumn:
     dictionary: List[Text]
     valid: Array[bool]
 
+# Opens a CSV file for reading a row at a time.
 pub fn csv_open_reader(path: Text) -> Result[FileReader, FileError]:
     return csv_open(path)
 
+# The next row, or None at the end of the file.
 pub fn csv_next_row(reader: FileReader) -> Result[Option[CsvRow], FileError]:
     return csv_next(reader)
 
+# Rows of fields as CSV text, quoted where needed.
 pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]:
     return csv_encode(rows)
 
@@ -73,17 +77,23 @@ pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]:
 # listed or a value it cannot take), R_CSV_MALFORMED (a quote left open or a line with more fields
 # than the first data row), R_FILE_UTF8 (bytes that are not in the encoding, strict), E_CSV_VALUE (a value
 # that is not the fixed kind of its column) and E_CSV_EMPTY (no header row to take names from).
+
+# Joins items into the form a list-valued read option takes.
 pub fn csv_list(items: List[Text]) -> Text:
     return text_join_native(items, "\u{1f}")
 
+# Reads a CSV file into typed columns, with options (`sep`, `header`, `usecols`, `kind.NAME` and more).
 pub fn csv_read_columns_with(path: Text, options: Map[Text, Text]) -> Result[List[CsvColumn], FileError]:
     return native_csv_read_columns_with(path, options)
 
+# Like csv_read_columns_with, from bytes in memory; needs no grant.
 pub fn csv_read_columns_bytes(data: Bytes, options: Map[Text, Text]) -> Result[List[CsvColumn], FileError]:
     return native_csv_read_columns_bytes(data, options)
 
+# Opens a CSV file for reading typed columns a chunk at a time.
 pub fn csv_open_columns(path: Text, options: Map[Text, Text]) -> Result[FileReader, FileError]:
     return native_csv_open_columns(path, options)
 
+# The next `rows` data rows as columns, or None at the end.
 pub fn csv_next_columns(reader: FileReader, rows: Int) -> Result[Option[List[CsvColumn]], FileError]:
     return native_csv_next_columns(reader, rows)

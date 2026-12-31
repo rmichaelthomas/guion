@@ -1,0 +1,22 @@
+import "src/lib.gu"
+
+# Prints the answer as it arrives. usage: live_stream.gu MODEL_ID
+# Grants: [environment].variables = ["OPENAI_API_KEY"], [network].hosts = ["api.openai.com"].
+
+fn show(event: ModelEvent) -> Unit:
+    if event.kind == "text":
+        print(event.text)
+
+fn main() -> Int:
+    match openai_env_key():
+        Ok(key):
+            let request = request_user(model_request(args()[0], 1024), "Count to five.")
+            match model_stream_each(openai_client(key), request, show):
+                Ok(response):
+                    print(f"[{response.stop}, {response.usage.output_tokens} output tokens]")
+                    return 0
+                Err(failure):
+                    eprint(f"{failure.code}: {failure.message}")
+        Err(failure):
+            eprint(f"{failure.code}: {failure.message}")
+    return 1

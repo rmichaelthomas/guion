@@ -94,7 +94,7 @@ fn the_list_is_versioned_names_the_release_and_lists_what_it_declines() {
         text.contains(&format!("as of Guion {version}")),
         "docs/basics.md must name release {version}"
     );
-    assert!(text.contains("**Version 1"), "the list carries a version");
+    assert!(text.contains("**Version 2"), "the list carries a version");
     assert!(text.contains("covers the basics as of this list"));
     assert!(text.contains("## Deliberately not covered"));
 }

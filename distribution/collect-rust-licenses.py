@@ -13,6 +13,8 @@ SUPPORTED_TARGETS = {
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
 }
 PREFIXES = ("license", "licence", "copying", "notice")
 SPDX_LICENSE_TEXTS = {

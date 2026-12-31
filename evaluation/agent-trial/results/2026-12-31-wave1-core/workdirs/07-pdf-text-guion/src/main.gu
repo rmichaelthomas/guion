@@ -1,0 +1,40 @@
+import "std:fs"
+import "std:pdf"
+import "std:text"
+
+fn count_words(line: Text) -> Int:
+    if line == "":
+        return 0
+    return len(text_split(line, " "))
+
+fn report(pages: List[Text]) -> List[Text]:
+    var lines = [f"pages: {len(pages)}"]
+    var words = 0
+    for index, page in enumerate(pages):
+        let line = text_collapse_whitespace(page)
+        set words += count_words(line)
+        set lines = list_push(lines, f"page {index + 1}: {line}")
+    return list_push(lines, f"words: {words}")
+
+fn main() -> Int:
+    let argv = args()
+    if len(argv) != 1:
+        eprint("usage: PROGRAM doc.pdf")
+        return 2
+    match read_bytes(argv[0]):
+        Err(_):
+            eprint(f"cannot read {argv[0]}")
+            return 1
+        Ok(data):
+            match pdf_page_texts(data):
+                Err(_):
+                    eprint(f"cannot parse {argv[0]}")
+                    return 1
+                Ok(pages):
+                    for line in report(pages):
+                        print(line)
+                    return 0
+
+fn test_report() -> Unit:
+    let lines = report(["  one\n two ", "", "three"])
+    assert(lines == ["pages: 3", "page 1: one two", "page 2: ", "page 3: three", "words: 3"])

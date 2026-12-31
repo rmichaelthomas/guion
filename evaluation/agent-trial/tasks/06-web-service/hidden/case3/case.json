@@ -1,0 +1,29 @@
+{
+ "args": [
+  "serve",
+  "{port}"
+ ],
+ "requests": [
+  {
+   "method": "GET",
+   "path": "/nothing"
+  },
+  {
+   "method": "GET",
+   "path": "/items/"
+  },
+  {
+   "method": "GET",
+   "path": "/items/2"
+  },
+  {
+   "method": "POST",
+   "path": "/health",
+   "body": "{}"
+  },
+  {
+   "method": "GET",
+   "path": "/health"
+  }
+ ]
+}

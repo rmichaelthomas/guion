@@ -1,0 +1,32 @@
+{
+ "task": "07-pdf-text",
+ "language": "python",
+ "model": "sonnet",
+ "reference": null,
+ "stub": false,
+ "needs": [
+  "std:pdf",
+  "std:text"
+ ],
+ "wall_seconds": 24.6,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "07-pdf-text-python.agent.jsonl",
+ "turns": 5,
+ "tokens": {
+  "input": 10,
+  "output": 3134,
+  "cache_read": 44570,
+  "cache_creation": 6468
+ },
+ "cost_usd": 0.061689,
+ "duration_ms": 24161,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 2,
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

@@ -1,0 +1,119 @@
+import "std:http_server"
+import "std:json"
+import "std:net"
+import "std:text"
+
+let MAX_BODY = 16777216
+let READ_TIMEOUT_MS = 10000
+let ACCEPT_TIMEOUT_MS = 60000
+
+record Reply:
+    status: Int
+    body: Json
+
+fn not_found() -> Reply:
+    return Reply(404, json_set(json_object(), "error", json_text("not found")))
+
+fn bad_request() -> Reply:
+    return Reply(400, json_set(json_object(), "error", json_text("bad request")))
+
+# Items keyed by the decimal text of their id.
+fn load_items(source: Text) -> Result[Map[Text, Json], JsonError]:
+    let array = json_parse(source)?
+    var items: Map[Text, Json] = {}
+    for i in range(0, json_len(array)):
+        let item = json_try_index(array, i)?
+        let id = json_try_get_int(item, "id")?
+        set items[int_to_text(id)] = item
+    return Ok(items)
+
+fn sum_reply(body: Bytes) -> Reply:
+    match text_from_bytes(body):
+        None:
+            return bad_request()
+        Some(source):
+            match json_parse(source):
+                Err(_):
+                    return bad_request()
+                Ok(value):
+                    match json_try_get(value, "numbers"):
+                        Err(_):
+                            return bad_request()
+                        Ok(numbers):
+                            match json_int_list_safe(numbers):
+                                Err(_):
+                                    return bad_request()
+                                Ok(values):
+                                    var total = 0
+                                    for n in values:
+                                        set total += n
+                                    return Reply(200, json_set(json_object(), "sum", json_int(total)))
+
+fn route(method: Text, path: Text, body: Bytes, items: Map[Text, Json]) -> Reply:
+    if method == "GET" and path == "/health":
+        return Reply(200, json_set(json_object(), "status", json_text("ok")))
+    if method == "GET" and text_starts_with(path, "/items/"):
+        let id = text_slice(path, 7, len(path))
+        match map_get(items, id):
+            Some(item):
+                return Reply(200, item)
+            None:
+                return not_found()
+    if method == "POST" and path == "/sum":
+        return sum_reply(body)
+    return not_found()
+
+fn handle(conn: TcpConn, items: Map[Text, Json]) -> Unit:
+    match http_server_read_request(conn, READ_TIMEOUT_MS, MAX_BODY):
+        Err(problem):
+            eprint(f"cannot read a request: {problem.code} {problem.message}")
+        Ok(request):
+            let reply = route(request.method, request.path, request.body, items)
+            let payload = bytes_from_text(json_stringify(reply.body))
+            match http_server_respond(request, reply.status, "application/json", payload):
+                Err(problem):
+                    eprint(f"cannot send a response: {problem.message}")
+                Ok(_):
+                    pass
+
+fn serve(port: Int, items: Map[Text, Json]) -> Int:
+    match http_server_listen("127.0.0.1", port):
+        Err(problem):
+            eprint(f"cannot listen: {problem.message}")
+            return 1
+        Ok(listener):
+            while true:
+                match http_server_accept(listener, ACCEPT_TIMEOUT_MS):
+                    Ok(conn):
+                        handle(conn, items)
+                    Err(_):
+                        pass            # nobody connected in time; keep waiting
+            return 0
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 2 or arguments[0] != "serve":
+        eprint("usage: PROGRAM serve PORT")
+        return 2
+    match text_parse_int(arguments[1]):
+        Err(_):
+            eprint("PORT must be an integer")
+            return 2
+        Ok(port):
+            match read_text("items.json"):
+                Err(problem):
+                    eprint(f"cannot read items.json: {problem.message}")
+                    return 1
+                Ok(source):
+                    match load_items(source):
+                        Err(problem):
+                            eprint(f"bad items.json: {problem.message}")
+                            return 1
+                        Ok(items):
+                            return serve(port, items)
+
+fn test_sum() -> Unit:
+    assert(sum_reply(bytes_from_text("{\"numbers\":[1,2,3]}")).status == 200)
+    assert(sum_reply(bytes_from_text("{\"numbers\":[1,true]}")).status == 400)
+    assert(sum_reply(bytes_from_text("{\"numbers\":[1.5]}")).status == 400)
+    assert(sum_reply(bytes_from_text("nope")).status == 400)

@@ -25,24 +25,27 @@ pub enum RsaScheme {
     /// RSASSA-PSS with SHA-256 and MGF1(SHA-256); the salt length is the digest length (32 bytes),
     /// which is what JWS `PS256` requires. A signature made with another salt length is `Ok(false)`.
     PssSha256,
-    /// RSASSA-PKCS1-v1_5 with SHA-384. Reached by certificate checks, not by name from a program.
+    /// RSASSA-PKCS1-v1_5 with SHA-384.
     Pkcs1v15Sha384,
-    /// RSASSA-PSS with SHA-384 and MGF1(SHA-384). Reached by certificate checks only.
+    /// RSASSA-PSS with SHA-384 and MGF1(SHA-384); the salt length is the digest length.
     PssSha384,
-    /// RSASSA-PSS with SHA-512 and MGF1(SHA-512). Reached by certificate checks only.
+    /// RSASSA-PSS with SHA-512 and MGF1(SHA-512); the salt length is the digest length.
     PssSha512,
 }
 
 impl RsaScheme {
-    /// The scheme named by a Guion program: `pkcs1v15-sha256`, `pkcs1v15-sha512` or `pss-sha256`.
+    /// The scheme named by a Guion program: `pkcs1v15-` or `pss-` and `sha256`, `sha384` or `sha512`.
     pub fn from_name(name: &str) -> Result<RsaScheme, CryptoError> {
         match name {
             "pkcs1v15-sha256" => Ok(RsaScheme::Pkcs1v15Sha256),
             "pkcs1v15-sha512" => Ok(RsaScheme::Pkcs1v15Sha512),
+            "pkcs1v15-sha384" => Ok(RsaScheme::Pkcs1v15Sha384),
             "pss-sha256" => Ok(RsaScheme::PssSha256),
+            "pss-sha384" => Ok(RsaScheme::PssSha384),
+            "pss-sha512" => Ok(RsaScheme::PssSha512),
             _ => Err(CryptoError::new(
                 "E_CRYPTO_SCHEME",
-                "unknown RSA scheme; use \"pkcs1v15-sha256\", \"pkcs1v15-sha512\" or \"pss-sha256\"",
+                "unknown RSA scheme; use \"pkcs1v15-\" or \"pss-\" followed by \"sha256\", \"sha384\" or \"sha512\"",
             )),
         }
     }
@@ -320,6 +323,25 @@ pub(crate) fn certificate_signature_algorithm(
             "certificate signature algorithm {other} is not supported (RSA PKCS#1 v1.5 or PSS with SHA-256, SHA-384 or SHA-512, ECDSA with SHA-256, SHA-384 or SHA-512)"
         ))),
     }
+}
+
+/// The `tls-server-end-point` channel binding (RFC 5929, section 4.1) of a server's certificate
+/// (DER): its hash by the hash function of its own signature algorithm, SHA-256 in place of MD5 and
+/// SHA-1. A certificate signed without a single such hash (Ed25519) is `E_X509_ALG`.
+pub fn tls_server_end_point(der: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let certificate = Certificate::from_der(der)
+        .map_err(|error| x509_error(format!("not a valid DER X.509 certificate: {error}")))?;
+    let algorithm = &certificate.signature_algorithm;
+    let hash = match algorithm.oid.to_string().as_str() {
+        // MD5 and SHA-1 with RSA, SHA-1 with ECDSA.
+        "1.2.840.113549.1.1.4" | "1.2.840.113549.1.1.5" | "1.2.840.10045.4.1" => CertHash::Sha256,
+        _ => match certificate_signature_algorithm(algorithm)? {
+            CertSignature::RsaPkcs1v15(hash)
+            | CertSignature::RsaPss(hash, _)
+            | CertSignature::Ecdsa(hash) => hash,
+        },
+    };
+    Ok(hash.digest(der))
 }
 
 /// The bytes of the `tbsCertificate` exactly as they appear in the certificate (a signature covers

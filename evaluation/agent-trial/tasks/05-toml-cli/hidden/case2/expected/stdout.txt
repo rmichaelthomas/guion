@@ -1,0 +1,5 @@
+name=cache
+port=6379
+enabled=true
+tags=private
+cost_cents=250

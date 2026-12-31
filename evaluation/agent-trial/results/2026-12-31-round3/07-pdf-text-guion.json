@@ -1,0 +1,36 @@
+{
+ "task": "07-pdf-text",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:pdf",
+  "std:text"
+ ],
+ "wall_seconds": 23.1,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "07-pdf-text-guion.agent.jsonl",
+ "turns": 7,
+ "tokens": {
+  "input": 14,
+  "output": 2800,
+  "cache_read": 122498,
+  "cache_creation": 21007
+ },
+ "cost_usd": 0.12430580000000001,
+ "duration_ms": 22424,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 3,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

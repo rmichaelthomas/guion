@@ -1,9 +1,10 @@
+# std:formula_sheet: spreadsheet notation and renaming of references for std:formula.
 import "std:formula_types"
 import "std:formula_syntax"
 import "std:formula_registry"
 import "std:formula2_sheet"
 
-# std:formula_sheet: spreadsheet notation both ways for std:formula, and the renaming of references.
+# spreadsheet notation both ways for std:formula, and the renaming of references.
 # formula.gu re-exports the four public names; read formula.gu's header for the module contract.
 #
 #   pub record SheetFormula        source: Text, references: List[Text]

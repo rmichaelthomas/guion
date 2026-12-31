@@ -129,9 +129,9 @@ mod tests {
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
         CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, DocumentFunction,
         ExternalFunction, ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function,
-        HtmlFunction, Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
-        ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
-        TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
+        HtmlFunction, HttpStreamFunction, Instruction, JsonErrorValue, ListFunction, NetFunction,
+        Op, PackageIdentity, ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits,
+        SharedJson, Span, TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
     };
     use guion_sort::ColdSort as _;
 
@@ -1704,13 +1704,32 @@ mod tests {
             );
         }
         assert_eq!(CryptoFunction::SYNC_FIRST_FORMAT, 110);
-        assert_eq!(CryptoFunction::from_code(28), None);
         // Codes 0 to 23 keep their first formats.
         assert_gated(Op::Crypto(CryptoFunction::Seal), 107);
         assert_gated(
             Op::Crypto(CryptoFunction::Ed25519Sign),
             ED25519_FIRST_FORMAT,
         );
+    }
+
+    #[test]
+    fn private_key_signing_is_gated_on_format_119() {
+        for (function, code) in [
+            (CryptoFunction::RsaSign, 28),
+            (CryptoFunction::EcdsaP256Sign, 29),
+            (CryptoFunction::RsaPublicKey, 30),
+            (CryptoFunction::EcdsaP256PublicKey, 31),
+        ] {
+            assert_gated(Op::Crypto(function), 119);
+            assert_eq!(function.code(), code);
+            assert_eq!(
+                CryptoFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert!(function.needs_host());
+        }
+        assert!(!CryptoFunction::Argon2id.needs_host());
+        assert_eq!(CryptoFunction::from_code(32), None);
     }
 
     #[test]
@@ -2341,6 +2360,23 @@ mod tests {
     #[test]
     fn peer_address_instruction_is_gated_on_format_90() {
         assert_gated(Op::Net(NetFunction::PeerAddress), 90);
+    }
+
+    #[test]
+    fn tls_upgrade_instructions_are_gated_on_format_119() {
+        assert_gated(Op::Tls(TlsFunction::Upgrade), 119);
+        assert_gated(Op::Tls(TlsFunction::ServerEndPoint), 119);
+    }
+
+    #[test]
+    fn http_stream_instructions_are_gated_on_format_119() {
+        for function in HttpStreamFunction::ALL {
+            assert_eq!(
+                HttpStreamFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert_gated(Op::HttpStream(function), 119);
+        }
     }
 
     #[test]
@@ -5895,7 +5931,7 @@ impl CodecFunction {
 }
 
 /// Pure cryptographic functions behind `Op::Crypto`, implemented in the `guion-crypto` crate.
-/// Codes are part of artifact formats 78 to 110 (see `first_format`) and append-only: a later release adds codes after the
+/// Codes are part of artifact formats 78 to 119 (see `first_format`) and append-only: a later release adds codes after the
 /// last one and never renumbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CryptoFunction {
@@ -5964,10 +6000,20 @@ pub enum CryptoFunction {
     /// Argon2id version 0x13 over passphrase, salt, memory, passes, lanes and length, RFC 9106
     /// (code 27, format 110).
     Argon2id,
+    /// An RSA signature over a DER private key, message and scheme name (code 28, format 119).
+    /// This and the three after it are run by the host, not by `guion-crypto`: see `needs_host`.
+    RsaSign,
+    /// An ECDSA P-256 signature over SHA-256, as raw r||s, over a DER private key and a message
+    /// (code 29, format 119).
+    EcdsaP256Sign,
+    /// The modulus and exponent of a DER RSA private key (code 30, format 119).
+    RsaPublicKey,
+    /// The SEC1 public key of a DER P-256 private key (code 31, format 119).
+    EcdsaP256PublicKey,
 }
 
 impl CryptoFunction {
-    const ALL: [CryptoFunction; 28] = [
+    const ALL: [CryptoFunction; 32] = [
         CryptoFunction::Sha512,
         CryptoFunction::Sha3_512,
         CryptoFunction::RsaVerify,
@@ -5996,10 +6042,23 @@ impl CryptoFunction {
         CryptoFunction::X25519,
         CryptoFunction::HkdfSha256,
         CryptoFunction::Argon2id,
+        CryptoFunction::RsaSign,
+        CryptoFunction::EcdsaP256Sign,
+        CryptoFunction::RsaPublicKey,
+        CryptoFunction::EcdsaP256PublicKey,
     ];
 
     /// The first artifact format with X25519, HKDF and Argon2id.
     pub const SYNC_FIRST_FORMAT: u32 = 110;
+
+    /// The first artifact format with RSA and P-256 private keys.
+    pub const SIGNING_FIRST_FORMAT: u32 = 119;
+
+    /// Whether the host runs this function: it holds an RSA or P-256 private key, which only
+    /// `ring` may compute with, and `ring` is not in the browser VM.
+    pub fn needs_host(self) -> bool {
+        self.first_format() == Self::SIGNING_FIRST_FORMAT
+    }
 
     /// The first artifact format that may carry this function; older formats reject it.
     pub fn first_format(self) -> u32 {
@@ -6027,6 +6086,10 @@ impl CryptoFunction {
             | CryptoFunction::X25519
             | CryptoFunction::HkdfSha256
             | CryptoFunction::Argon2id => Self::SYNC_FIRST_FORMAT,
+            CryptoFunction::RsaSign
+            | CryptoFunction::EcdsaP256Sign
+            | CryptoFunction::RsaPublicKey
+            | CryptoFunction::EcdsaP256PublicKey => Self::SIGNING_FIRST_FORMAT,
         }
     }
 
@@ -6072,6 +6135,10 @@ impl CryptoFunction {
             CryptoFunction::X25519 => "CryptoX25519",
             CryptoFunction::HkdfSha256 => "CryptoHkdfSha256",
             CryptoFunction::Argon2id => "CryptoArgon2id",
+            CryptoFunction::RsaSign => "CryptoRsaSign",
+            CryptoFunction::EcdsaP256Sign => "CryptoEcdsaP256Sign",
+            CryptoFunction::RsaPublicKey => "CryptoRsaPublicKey",
+            CryptoFunction::EcdsaP256PublicKey => "CryptoEcdsaP256PublicKey",
         }
     }
 
@@ -6111,6 +6178,9 @@ impl CryptoFunction {
             CryptoFunction::X25519 => 2,
             CryptoFunction::HkdfSha256 => 4,
             CryptoFunction::Argon2id => 6,
+            CryptoFunction::RsaSign => 3,
+            CryptoFunction::EcdsaP256Sign => 2,
+            CryptoFunction::RsaPublicKey | CryptoFunction::EcdsaP256PublicKey => 1,
         }
     }
 }
@@ -8591,7 +8661,7 @@ impl NetFunction {
     }
 }
 
-/// TLS handshakes behind `Op::Tls`. Both return a socket handle that the `Op::Net` send, receive,
+/// TLS behind `Op::Tls`. The handshakes return a socket handle that the `Op::Net` send, receive,
 /// port and close functions then accept. Codes are part of artifact format 58.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsFunction {
@@ -8601,14 +8671,20 @@ pub enum TlsFunction {
     ConnectIdentity,
     /// Format 61: a server that requires and verifies a client certificate.
     AcceptVerified,
+    /// Format 119: a client handshake on a TCP connection that is already open (STARTTLS and the like).
+    Upgrade,
+    /// Format 119: the `tls-server-end-point` channel binding of a client connection (RFC 5929).
+    ServerEndPoint,
 }
 
 impl TlsFunction {
-    const ALL: [TlsFunction; 4] = [
+    const ALL: [TlsFunction; 6] = [
         TlsFunction::Connect,
         TlsFunction::Accept,
         TlsFunction::ConnectIdentity,
         TlsFunction::AcceptVerified,
+        TlsFunction::Upgrade,
+        TlsFunction::ServerEndPoint,
     ];
 
     pub fn code(self) -> u8 {
@@ -8629,6 +8705,8 @@ impl TlsFunction {
             TlsFunction::Accept => "TlsAccept",
             TlsFunction::ConnectIdentity => "TlsConnectIdentity",
             TlsFunction::AcceptVerified => "TlsAcceptVerified",
+            TlsFunction::Upgrade => "TlsUpgrade",
+            TlsFunction::ServerEndPoint => "TlsServerEndPoint",
         }
     }
 
@@ -8645,6 +8723,8 @@ impl TlsFunction {
             TlsFunction::Connect | TlsFunction::Accept => 4,
             TlsFunction::ConnectIdentity => 6,
             TlsFunction::AcceptVerified => 5,
+            TlsFunction::Upgrade => 7,
+            TlsFunction::ServerEndPoint => 1,
         }
     }
 
@@ -8653,6 +8733,67 @@ impl TlsFunction {
         match self {
             TlsFunction::Connect | TlsFunction::Accept => 58,
             TlsFunction::ConnectIdentity | TlsFunction::AcceptVerified => 61,
+            TlsFunction::Upgrade | TlsFunction::ServerEndPoint => 119,
+        }
+    }
+}
+
+/// The first artifact format with `Op::HttpStream`.
+pub const HTTP_STREAM_FIRST_FORMAT: u32 = 119;
+const HTTP_STREAM_REQUIRES_119: &str = "HTTP stream instructions require artifact format 119";
+
+/// An HTTP response read as it arrives, behind `Op::HttpStream` (artifact format 119, written in
+/// group 27 of tag 254). They need the host. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpStreamFunction {
+    /// `(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int,
+    /// extra_ca_pem: Text)` -> `Result[Record[HttpStream], HttpError]`: sends a request and reads
+    /// the response head.
+    Open,
+    /// `(handle: Int, max_bytes: Int, idle_timeout_ms: Int)` -> `Result[Bytes, HttpError]`: what
+    /// has arrived, empty at the end.
+    Read,
+    /// `(handle: Int, max_bytes: Int, idle_timeout_ms: Int)` -> `Result[Option[Text], HttpError]`:
+    /// the next line, `None` at the end.
+    ReadLine,
+    /// `(handle: Int)` -> `Unit`.
+    Close,
+}
+
+impl HttpStreamFunction {
+    pub const ALL: [Self; 4] = [Self::Open, Self::Read, Self::ReadLine, Self::Close];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::Open => "HttpStreamOpen",
+            Self::Read => "HttpStreamRead",
+            Self::ReadLine => "HttpStreamReadLine",
+            Self::Close => "HttpStreamClose",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            Self::Open => 6,
+            Self::Read | Self::ReadLine => 3,
+            Self::Close => 1,
         }
     }
 }
@@ -9074,6 +9215,8 @@ pub enum Op {
     Process(ProcessFunction),
     Net(NetFunction),
     Tls(TlsFunction),
+    /// An HTTP response read as it arrives (format 119).
+    HttpStream(HttpStreamFunction),
     Array(ArrayFunction, ElementType),
     List(ListFunction),
     ArraySetLocal(usize),
@@ -10024,6 +10167,12 @@ impl Artifact {
                 "mutual TLS instructions require artifact format 61",
             ));
         }
+        if self.format_version < 119 && artifact_uses_tls_upgrade(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "tls_upgrade and tls_server_end_point require artifact format 119",
+            ));
+        }
         if self.format_version < 62 && artifact_uses_arrays(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -10195,6 +10344,19 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 OFFICE_TEXT_REQUIRES_119,
+            ));
+        }
+        if self.format_version < HTTP_STREAM_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| matches!(instruction.op, Op::HttpStream(_)))
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                HTTP_STREAM_REQUIRES_119,
             ));
         }
         if self.format_version < SHOW_FIRST_FORMAT
@@ -10432,6 +10594,14 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "the sleep instruction requires artifact format 88",
+            ));
+        }
+        if self.format_version < CryptoFunction::SIGNING_FIRST_FORMAT
+            && artifact_uses_crypto_from(self, CryptoFunction::SIGNING_FIRST_FORMAT)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "signing with RSA and P-256 private keys requires artifact format 119",
             ));
         }
         if self.format_version < 107 && artifact_uses_crypto_from(self, 107) {
@@ -10882,6 +11052,11 @@ impl Artifact {
                     Op::Document(function) => {
                         w.u8(254);
                         w.u8(26);
+                        w.u8(function.code());
+                    }
+                    Op::HttpStream(function) => {
+                        w.u8(254);
+                        w.u8(27);
                         w.u8(function.code());
                     }
                     Op::Xml(function) => {
@@ -11637,7 +11812,11 @@ impl Artifact {
                         if format_version < function.format_version() {
                             return Err(ArtifactError::new(
                                 "E_ARTIFACT_VERSION",
-                                "mutual TLS instructions require artifact format 61",
+                                format!(
+                                    "{} requires artifact format {}",
+                                    function.op_name(),
+                                    function.format_version()
+                                ),
                             ));
                         }
                         Op::Tls(function)
@@ -12239,6 +12418,22 @@ impl Artifact {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     DOCUMENT_REQUIRES_118,
+                                ));
+                            }
+                            27 if format_version >= HTTP_STREAM_FIRST_FORMAT => Op::HttpStream(
+                                HttpStreamFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "HTTP stream instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?,
+                            ),
+                            27 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    HTTP_STREAM_REQUIRES_119,
                                 ));
                             }
                             19 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
@@ -13946,6 +14141,14 @@ fn artifact_uses_mutual_tls(artifact: &Artifact) -> bool {
     })
 }
 
+fn artifact_uses_tls_upgrade(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Tls(function) if function.format_version() >= 119)
+        })
+    })
+}
+
 fn artifact_uses_tls(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function
@@ -14377,6 +14580,10 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::HttpGet
                         | Op::HttpRequest
                         | Op::HttpRequestWithTimeout
+                        | Op::HttpRequestBytes
+                        | Op::HttpStream(_)
+                        | Op::Net(_)
+                        | Op::Tls(_)
                         | Op::FileOpenLines
                         | Op::FileNextLine
                         | Op::FileClose
@@ -14406,6 +14613,7 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::CsvReadColumns
                         | Op::FsWalk
                         | Op::RandomBytes
+                        | Op::Crypto(CryptoFunction::RsaSign | CryptoFunction::EcdsaP256Sign)
                         | Op::Sleep
                         | Op::StdinReadLine
                         | Op::StdinReadAll
@@ -15245,6 +15453,7 @@ pub fn is_outside_effect(op: &Op) -> bool {
         | Op::HttpRequestBytes
         | Op::Net(_)
         | Op::Tls(_)
+        | Op::HttpStream(_)
         | Op::TogetherEnter
         | Op::TaskWait
         | Op::TaskWaitWithin

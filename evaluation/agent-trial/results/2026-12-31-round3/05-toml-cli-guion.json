@@ -1,0 +1,36 @@
+{
+ "task": "05-toml-cli",
+ "language": "guion",
+ "model": "sonnet",
+ "reference": "core",
+ "stub": false,
+ "needs": [
+  "std:toml",
+  "std:text"
+ ],
+ "wall_seconds": 28.3,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "05-toml-cli-guion.agent.jsonl",
+ "turns": 8,
+ "tokens": {
+  "input": 14,
+  "output": 3172,
+  "cache_read": 128281,
+  "cache_creation": 20878
+ },
+ "cost_usd": 0.1280881,
+ "duration_ms": 26866,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "py_files": [],
+ "lane_violations": [],
+ "cases": 5,
+ "failed_cases": {},
+ "passed": true,
+ "guion_error_source": "transcript",
+ "guion_errors": [],
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

@@ -1,4 +1,5 @@
-# std:currency_data: GENERATED FILE, do not edit.
+# std:currency_data: generated table of ISO 4217 currencies.
+# GENERATED FILE, do not edit.
 #
 # The minor units (decimal places) of every ISO 4217 currency that has them, from the ISO 4217
 # current-currencies list published by SIX, the ISO 4217 maintenance agency.

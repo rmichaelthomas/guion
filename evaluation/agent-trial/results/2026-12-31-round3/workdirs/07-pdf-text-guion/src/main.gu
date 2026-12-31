@@ -1,0 +1,41 @@
+import "std:pdf"
+import "std:text"
+import "std:unicode"
+
+fn normalize(page: Text) -> Text:
+    return text_trim(unicode_collapse_whitespace(page))
+
+fn word_count(line: Text) -> Int:
+    if line == "":
+        return 0
+    return len(text_split(line, " "))
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        eprint("usage: PROGRAM doc.pdf")
+        return 2
+    match read_bytes(arguments[0]):
+        Err(problem):
+            eprint(f"cannot read the input: {problem.message}")
+            return 1
+        Ok(data):
+            match pdf_page_texts(data):
+                Err(problem):
+                    eprint(f"cannot read the PDF: {problem.message}")
+                    return 1
+                Ok(pages):
+                    print(f"pages: {len(pages)}")
+                    var words = 0
+                    for index, page in enumerate(pages):
+                        let line = normalize(page)
+                        set words += word_count(line)
+                        print(f"page {index + 1}: {line}")
+                    print(f"words: {words}")
+                    return 0
+
+fn test_normalize() -> Unit:
+    assert(normalize("  a \n\n b\tc \r\n") == "a b c")
+    assert(normalize(" \n ") == "")
+    assert(word_count("") == 0)
+    assert(word_count("a b c") == 3)

@@ -19,11 +19,13 @@ mod builtin_catalog;
 mod collections;
 mod paths;
 mod sets;
+mod text_scan;
 mod tuples;
 use collections::SLICE;
 use paths::{indexed_container, ON_STACK, SET_PATH};
 use sets::{is_instance_name, set_item};
-use tuples::{FOR_UNPACKED, TUPLE};
+pub use text_scan::{scan_text, TextLiteral, TextProblem};
+use tuples::{FOR_UNPACKED, TUPLE, UNIT_VALUE};
 
 /// Opt-in timings for source-module loading and function lowering.
 #[derive(Clone, Debug, Default)]
@@ -113,6 +115,162 @@ fn suggest_names(name: &str, candidates: &[&str]) -> Vec<String> {
         .take(3)
         .map(|(_, candidate)| candidate.to_string())
         .collect()
+}
+
+/// The built-in error values are not records, but their parts are read as fields, as a
+/// `StdError`'s are: the same as calling `file_error_message` and the rest of that family.
+fn error_field(ty: &Type, field: &str) -> Option<(Op, Type)> {
+    Some(match (ty, field) {
+        (Type::FileError, "code") => (Op::FileErrorCode, Type::Text),
+        (Type::FileError, "message") => (Op::FileErrorMessage, Type::Text),
+        (Type::FileError, "line") => (Op::FileErrorLine, Type::Int),
+        (Type::FileError, "column") => (Op::FileErrorColumn, Type::Int),
+        (Type::JsonError, "code") => (Op::JsonErrorCode, Type::Text),
+        (Type::JsonError, "message") => (Op::JsonErrorMessage, Type::Text),
+        (Type::JsonError, "line") => (Op::JsonErrorLine, Type::Int),
+        (Type::JsonError, "column") => (Op::JsonErrorColumn, Type::Int),
+        (Type::HttpError, "code") => (Op::HttpErrorCode, Type::Text),
+        (Type::HttpError, "message") => (Op::HttpErrorMessage, Type::Text),
+        (Type::TaskError, "code") => (Op::TaskCode, Type::Text),
+        (Type::TaskError, "message") => (Op::TaskMessage, Type::Text),
+        (Type::TaskError, "index") => (Op::TaskIndex, Type::Int),
+        _ => return None,
+    })
+}
+
+/// Why a value that is not a record has no field `field`, and what to write instead.
+fn no_field(ty: &Type, field: &str) -> String {
+    let length = matches!(field, "len" | "length" | "size" | "count");
+    let advice = match ty {
+        Type::FileError | Type::JsonError => {
+            "it has `.code`, `.message`, `.line` and `.column`".to_owned()
+        }
+        Type::HttpError => "it has `.code` and `.message`".to_owned(),
+        Type::TaskError => "it has `.code`, `.message` and `.index`".to_owned(),
+        Type::Option(_) => format!(
+            "take the value out first with `match` (`Some(x):` and `None:`), then read `x.{field}`"
+        ),
+        Type::Result(_, _) => format!(
+            "take the value out first with `match` (`Ok(x):` and `Err(problem):`) or `?`, then read `x.{field}`"
+        ),
+        Type::Json => format!(
+            "read a member with `json_get(value, \"{field}\")`, or `json_try_get(value, \"{field}\")` for input you do not control"
+        ),
+        Type::List(_) | Type::Text | Type::Bytes | Type::Map(_) | Type::IntMap(_) if length => {
+            "write `len(value)`".to_owned()
+        }
+        Type::Map(_) => format!("read an entry with `value[\"{field}\"]` or `map_get(value, \"{field}\")`"),
+        Type::List(_) => "take an element with `value[0]` or `for item in value:`, then read its field".to_owned(),
+        Type::Text => "a Text has no fields; call a function such as `text_trim(value)`".to_owned(),
+        _ => "only a record has fields".to_owned(),
+    };
+    format!(
+        "field access requires a record value, and this is {}: {advice}",
+        type_label(ty)
+    )
+}
+
+/// Reading `field` of a record that does not have it: names what it has, and for the record an
+/// `enum` lowers to, says that it is read with `match`.
+fn unknown_field(record: &RecordAst, field: &str, span: Span) -> Diagnostic {
+    const SHOWN: usize = 12;
+    let list = |names: &[&str]| {
+        let more = names.len().saturating_sub(SHOWN);
+        let mut text = names[..names.len() - more].join(", ");
+        if more > 0 {
+            text.push_str(&format!(" and {more} more"));
+        }
+        text
+    };
+    if !record.variants.is_empty() {
+        let variants: Vec<&str> = record.variants.iter().map(String::as_str).collect();
+        return diagnostic(
+            "E_FIELD_UNKNOWN",
+            format!(
+                "`{}` is an enum and has no field `{field}`; read it with `match`, whose arms are {}",
+                record.name,
+                list(&variants)
+            ),
+            span,
+        );
+    }
+    if guion_model::is_set_name(&record.name) || guion_model::is_tuple_name(&record.name) {
+        return diagnostic(
+            "E_FIELD_UNKNOWN",
+            format!("record `{}` has no field `{field}`", record.name),
+            span,
+        );
+    }
+    let fields: Vec<&str> = record
+        .fields
+        .iter()
+        .map(|(name, _, _)| name.as_str())
+        .filter(|name| !record.private_fields.iter().any(|hidden| hidden == name))
+        .collect();
+    diagnostic(
+        "E_FIELD_UNKNOWN",
+        format!(
+            "record `{}` has no field `{field}`; its fields are {}",
+            record.name,
+            list(&fields)
+        ),
+        span,
+    )
+    .with_suggestions(suggest_names(field, &fields))
+}
+
+/// What other languages call a function, and the Guion functions that do that work.
+const FAMILIAR_NAMES: &[(&str, &[&str])] = &[
+    ("abs", &["math_abs"]),
+    ("append", &["list_push"]),
+    ("float", &["int_to_float", "text_parse_float"]),
+    ("int", &["text_parse_int", "float_to_int"]),
+    ("length", &["len"]),
+    ("lowercase", &["text_lower"]),
+    ("open", &["read_text", "read_bytes"]),
+    ("parse_float", &["text_parse_float"]),
+    ("parse_int", &["text_parse_int"]),
+    ("push", &["list_push"]),
+    ("size", &["len"]),
+    ("sorted", &["sort", "sort_by"]),
+    ("str", &["to_text"]),
+    ("string", &["to_text"]),
+    ("strip", &["text_trim"]),
+    ("to_string", &["to_text"]),
+    ("uppercase", &["text_upper"]),
+];
+
+/// The families a Guion function name starts with.
+const NAME_FAMILIES: &[&str] = &["text", "list", "map", "bytes", "json", "math"];
+
+/// Functions that do what `name` asks for under another name: what another language calls it, the
+/// same name with its family in front (`trim`, `text_trim`), or a conversion written the other way
+/// round (`text_to_bytes`, `bytes_from_text`).
+fn familiar_names(name: &str, exists: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut found: Vec<String> = FAMILIAR_NAMES
+        .iter()
+        .filter(|(foreign, _)| *foreign == name)
+        .flat_map(|(_, ours)| ours.iter().map(|name| (*name).to_owned()))
+        .collect();
+    let foreign = !found.is_empty();
+    let mut offer = |candidate: String| {
+        if exists(&candidate) && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+    };
+    for (from, to) in [("_to_", "_from_"), ("_from_", "_to_")] {
+        if let Some((left, right)) = name.split_once(from) {
+            offer(format!("{right}{to}{left}"));
+        }
+    }
+    // `int` is a conversion here, not `json_int`.
+    if !foreign {
+        for family in NAME_FAMILIES {
+            offer(format!("{family}_{name}"));
+        }
+    }
+    found.truncate(3);
+    found
 }
 
 fn edit_distance(left: &[char], right: &str) -> usize {
@@ -435,11 +593,58 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 kind = Kind::Number;
                 text = line[start..i].to_owned();
             } else if c == '"' || format_literal {
+                let holes = if format_literal {
+                    let found = scan_text(bytes, i);
+                    if let Some(problem) = found.problem.filter(|p| *p != TextProblem::Unclosed) {
+                        return Err(diagnostic(
+                            "E_FSTRING_HOLE",
+                            match problem {
+                                TextProblem::StringInHoleUnclosed => {
+                                    "a string inside this f-text hole is not closed"
+                                }
+                                TextProblem::TooDeep => "f-text is nested too deeply",
+                                _ => UNCLOSED_HOLE,
+                            },
+                            Span {
+                                source_id,
+                                start: offset + start,
+                                end: offset + bytes.len(),
+                                line: row + 1,
+                                column: line[..start].chars().count() + 1,
+                            },
+                        ));
+                    }
+                    found.holes
+                } else {
+                    Vec::new()
+                };
                 i += 1;
                 let mut value = String::new();
                 let mut closed = false;
                 while i < bytes.len() {
                     let ch = line[i..].chars().next().unwrap();
+                    let in_hole = holes.iter().any(|hole| hole.contains(&i));
+                    // A text literal inside a hole is kept as written, for the hole's parser.
+                    if ch == '"' && in_hole {
+                        let end = scan_text(bytes, i).end;
+                        value.push_str(&line[i..end]);
+                        i = end;
+                        continue;
+                    }
+                    // Outside its text literals a hole has no use for a quote or a `\`.
+                    if ch == '\\' && in_hole && matches!(bytes.get(i + 1), Some(b'"' | b'\\')) {
+                        return Err(diagnostic(
+                            "E_FSTRING_HOLE",
+                            "a text literal inside a hole is written with a plain `\"`, without a `\\`",
+                            Span {
+                                source_id,
+                                start: offset + i,
+                                end: offset + i + 2,
+                                line: row + 1,
+                                column: line[..i].chars().count() + 1,
+                            },
+                        ));
+                    }
                     if ch == '"' {
                         i += 1;
                         closed = true;
@@ -463,7 +668,7 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                                 if bytes.get(i + 1) != Some(&b'{') {
                                     return Err(diagnostic(
                                         "E_STRING_ESCAPE",
-                                        "Unicode escapes must use braces with hexadecimal digits",
+                                        "Unicode escapes must use braces with hexadecimal digits, such as `\\u{00e9}`; for a backslash and a `u` in the text itself, write `\\\\u`",
                                         Span {
                                             source_id,
                                             start: offset + escape_start,
@@ -518,7 +723,11 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                             _ => {
                                 return Err(diagnostic(
                                     "E_STRING_ESCAPE",
-                                    "unsupported string escape",
+                                    if matches!(escaped, '{' | '}') {
+                                        "unsupported string escape: a brace is written as it is in \"...\" and doubled (`{{`, `}}`) in f\"...\"".to_owned()
+                                    } else {
+                                        format!("unsupported string escape `\\{escaped}`; the escapes are `\\n`, `\\r`, `\\t`, `\\\"`, `\\\\` and `\\u{{...}}`")
+                                    },
                                     Span {
                                         source_id,
                                         start: offset + escape_start,
@@ -789,6 +998,26 @@ fn python_recovery_diagnostic(tokens: &[Token]) -> Option<Diagnostic> {
                 "E_PYTHON_TRY",
                 "Python `try`/`except` is not Guion syntax; return `Result[T, E]` and use an exhaustive `match` with `Ok` and `Err` arms.",
             ),
+            // `case` begins a statement only as a call or an assignment to something of that name.
+            "case"
+                if starts_statement(tokens, index)
+                    && tokens.get(index + 1).is_some_and(|next| {
+                        matches!(next.kind, Kind::Name | Kind::Number | Kind::Text)
+                    }) =>
+            {
+                (
+                    "E_PYTHON_CASE",
+                    "The arms of a Guion `match` have no `case`; write the pattern alone, such as `Some(value):`, and `_:` for the rest.",
+                )
+            }
+            "if" if !starts_statement(tokens, index)
+                && !tokens[index - 1].is("else") =>
+            {
+                (
+                    "E_PYTHON_CONDITIONAL",
+                    "Guion has no `value if condition else other`; use an `if` statement that sets a `var`, or a small function that returns one or the other.",
+                )
+            }
             "True" | "False" => (
                 "E_PYTHON_BOOL",
                 "Python boolean spellings differ; use Guion `true` and `false`.",
@@ -887,6 +1116,8 @@ struct RecordAst {
     private_fields: Vec<String>,
     /// The data labels of each field, parallel to `fields` (`name: Text labelled youth_record`).
     field_labels: Vec<Vec<(String, Span)>>,
+    /// For the record an `enum` lowers to, its variants as a `match` arm writes them; else empty.
+    variants: Vec<String>,
     span: Span,
     public: bool,
     module_id: usize,
@@ -921,7 +1152,8 @@ struct FunctionAst {
 enum Stmt {
     Let(String, bool, Option<Type>, Expr, Span),
     Set(String, Expr, Span),
-    Return(Expr, Span),
+    /// `return value`, or a bare `return` (no value) in a function that returns `Unit`.
+    Return(Option<Expr>, Span),
     If(Expr, Vec<Stmt>, Vec<Stmt>, Span),
     While(Expr, Vec<Stmt>, Span),
     For(String, Expr, Vec<Stmt>, Span),
@@ -1150,8 +1382,63 @@ fn regroup_local_text_append(value: &Expr, name: &str) -> Option<Expr> {
     ))
 }
 
+const UNCLOSED_HOLE: &str = "a `{` in f-text is not closed; write `{{` for a literal brace";
+
 const ARRAY_ELEMENT_TYPES_MESSAGE: &str =
     "Array element type must be one of i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, bool";
+
+/// What `_` alone becomes where it names a `let` or a `for`: a name of its own, which no source can
+/// write (`%` starts none), so it can be written again and never read.
+fn discard_or(name: String, span: Span) -> String {
+    if name == "_" {
+        format!("%discard_{}", span.start)
+    } else {
+        name
+    }
+}
+
+/// A name as the source wrote it, for a message.
+fn written(name: &str) -> &str {
+    if name.starts_with("%discard_") {
+        "_"
+    } else {
+        name
+    }
+}
+
+fn unknown_name(name: &str) -> String {
+    if name == "_" {
+        "`_` throws a value away and cannot be read; give the value a name to use it".to_owned()
+    } else if matches!(name, "unit" | "Unit") {
+        format!("unknown name `{name}`; the value of type `Unit` is written `()`, as in `Ok(())`")
+    } else if matches!(name, "null" | "nil" | "NULL") {
+        format!("unknown name `{name}`; there is no null: a value that may be missing is an `Option`, `Some(x)` or `None`")
+    } else {
+        format!("unknown name `{name}`")
+    }
+}
+
+/// What to write for `left.name(...)`: a function takes the value as its first argument.
+fn no_methods(left: &Expr, name: &str) -> String {
+    let receiver = match left {
+        Expr::Name(receiver, _) => receiver.as_str(),
+        _ => "value",
+    };
+    let written = match name {
+        "len" | "length" | "size" | "count" => format!("`len({receiver})`"),
+        "append" | "push" | "add" => format!("`set {receiver} = list_push({receiver}, item)`"),
+        "trim" | "strip" => format!("`text_trim({receiver})` with `import \"std:text\"`"),
+        "split" => format!("`text_split({receiver}, separator)` with `import \"std:text\"`"),
+        "join" => "`text_join(items, separator)` with `import \"std:text\"`".to_owned(),
+        "replace" => format!("`text_replace({receiver}, old, new)`"),
+        "keys" => format!("`map_keys({receiver})`"),
+        "contains" => format!("`item in {receiver}`"),
+        _ => format!("`{name}({receiver}, ...)`, or `{receiver}_{name}(...)` when `{receiver}` names a module"),
+    };
+    format!(
+        "Guion has no methods: a function takes the value as its first argument; write {written}"
+    )
+}
 
 struct Parser {
     tokens: Vec<Token>,
@@ -1190,7 +1477,7 @@ impl Parser {
             .ok_or_else(|| diagnostic("E_SYNTAX", format!("expected `{s}`"), self.cur().span))
     }
     /// Splits `f"..."` text into literal pieces and `{expression}` holes. `{{` and `}}` are
-    /// literal braces. A hole holds an expression without string literals.
+    /// literal braces. A hole holds any expression (see `text_scan`).
     fn format_text(&self, token: &Token) -> Result<Expr, Diagnostic> {
         let mut parts = Vec::new();
         let mut literal = String::new();
@@ -1213,47 +1500,34 @@ impl Parser {
                     ));
                 }
                 '{' => {
-                    let mut hole = String::new();
-                    let mut closed = false;
-                    for inner in chars.by_ref() {
-                        if inner == '}' {
-                            closed = true;
-                            break;
-                        }
-                        hole.push(inner);
+                    // `chars` borrows the token's text, so what is left of it says where it is.
+                    let rest: String = chars.clone().collect();
+                    let unclosed = || diagnostic("E_FSTRING_HOLE", UNCLOSED_HOLE, token.span);
+                    let end = text_scan::hole_end(rest.as_bytes(), 0).map_err(|_| unclosed())?;
+                    let (hole, format) = if rest.as_bytes()[end] == b':' {
+                        let close = rest[end..].find('}').ok_or_else(unclosed)? + end;
+                        (&rest[..end], Some(rest[end + 1..close].to_owned()))
+                    } else {
+                        (&rest[..end], None)
+                    };
+                    let taken = end + format.as_ref().map_or(0, |format| format.len() + 1) + 1;
+                    for _ in rest[..taken].chars() {
+                        chars.next();
                     }
-                    if !closed {
-                        return Err(diagnostic(
-                            "E_FSTRING_HOLE",
-                            "a `{` in f-text is not closed; write `{{` for a literal brace",
-                            token.span,
-                        ));
-                    }
-                    // `{expression:format}`: the first `:` outside brackets starts the format.
-                    let mut depth = 0usize;
-                    let colon = hole.char_indices().find_map(|(at, c)| {
-                        match c {
-                            '(' | '[' => depth += 1,
-                            ')' | ']' => depth = depth.saturating_sub(1),
-                            ':' if depth == 0 => return Some(at),
-                            _ => {}
-                        }
-                        None
-                    });
-                    let format = colon.map(|at| hole.split_off(at)[1..].to_owned());
                     let hole = hole.trim();
-                    if hole.is_empty()
-                        || hole.contains('"')
-                        || hole.contains('\\')
-                        || hole.contains('{')
-                    {
+                    if hole.is_empty() {
                         return Err(diagnostic(
                             "E_FSTRING_HOLE",
-                            "a hole in f-text holds one expression without string literals, such as {count} or {point.x + 1}",
+                            "a hole in f-text holds one expression, such as {count} or {point.x + 1}",
                             token.span,
                         ));
                     }
-                    let mut tokens = lex(hole, token.span.source_id)?;
+                    // Positions within the hole mean nothing in the file: report the f-text's.
+                    let at_token = |mut error: Diagnostic| {
+                        error.span = token.span;
+                        error
+                    };
+                    let mut tokens = lex(hole, token.span.source_id).map_err(at_token)?;
                     for hole_token in &mut tokens {
                         hole_token.span = token.span;
                     }
@@ -1611,6 +1885,21 @@ impl Parser {
             field_labels: vec![Vec::new(); fields.len()],
             fields,
             private_fields: Vec::new(),
+            variants: variants
+                .iter()
+                .map(|variant| {
+                    let fields: Vec<&str> = variant
+                        .fields
+                        .iter()
+                        .map(|(field, _, _)| field.as_str())
+                        .collect();
+                    if fields.is_empty() {
+                        variant.name.clone()
+                    } else {
+                        format!("{}({})", variant.name, fields.join(", "))
+                    }
+                })
+                .collect(),
             span: start,
             public,
             module_id: self.module_id,
@@ -1736,6 +2025,7 @@ impl Parser {
             fields,
             field_labels,
             private_fields,
+            variants: Vec::new(),
             span: start,
             public,
             module_id: self.module_id,
@@ -2178,7 +2468,8 @@ impl Parser {
                 self.expect("=")?;
                 let e = self.expr(0)?;
                 self.expect_newline()?;
-                Ok(Stmt::Let(n.text, mutable, annotation, e, t.span))
+                let name = discard_or(n.text, n.span);
+                Ok(Stmt::Let(name, mutable, annotation, e, t.span))
             }
             "set" => {
                 self.advance();
@@ -2231,6 +2522,10 @@ impl Parser {
             }
             "return" => {
                 self.advance();
+                if matches!(self.cur().kind, Kind::Newline | Kind::Dedent | Kind::Eof) {
+                    self.expect_newline()?;
+                    return Ok(Stmt::Return(None, t.span));
+                }
                 let e = self.expr(0)?;
                 if self.cur().is(",") {
                     return Err(diagnostic(
@@ -2240,7 +2535,7 @@ impl Parser {
                     ));
                 }
                 self.expect_newline()?;
-                Ok(Stmt::Return(e, t.span))
+                Ok(Stmt::Return(Some(e), t.span))
             }
             "if" => {
                 self.advance();
@@ -2311,7 +2606,8 @@ impl Parser {
                 self.expect(":")?;
                 self.expect_newline()?;
                 let body = self.block()?;
-                Ok(Stmt::For(name.text, values, body, t.span))
+                let name = discard_or(name.text, name.span);
+                Ok(Stmt::For(name, values, body, t.span))
             }
             "match" => {
                 self.advance();
@@ -2402,7 +2698,12 @@ impl Parser {
                 self.refuse_assignment_without_set()?;
                 let e = self.expr(0)?;
                 // A tuple, a slice and `in` are calls inside the compiler, not in the source.
-                let call = match &e {
+                // `f(x)?` is a call too: it keeps the failure and drops the value.
+                let called = match &e {
+                    Expr::Try(inner, _) => inner.as_ref(),
+                    other => other,
+                };
+                let call = match called {
                     Expr::Call(name, _, _, _) => !name.starts_with('%'),
                     Expr::GenericCall(..) => true,
                     _ => false,
@@ -2458,7 +2759,7 @@ impl Parser {
                 Expr::Lambda(
                     params,
                     result,
-                    vec![Stmt::Return(body, t.span)],
+                    vec![Stmt::Return(Some(body), t.span)],
                     t.span,
                     LambdaKind::Plain,
                 )
@@ -2589,6 +2890,13 @@ impl Parser {
                     ));
                 }
                 let field = self.name()?;
+                if self.cur().is("(") {
+                    return Err(diagnostic(
+                        "E_SYNTAX",
+                        no_methods(&left, &field.text),
+                        field.span,
+                    ));
+                }
                 let span = left.span();
                 left = Expr::Field(Box::new(left), field.text, span);
                 continue;
@@ -2935,7 +3243,9 @@ fn desugar_block(
                 body.push(Stmt::Set(name, value, span));
             }
             Stmt::Return(mut value, span) => {
-                desugar_expr(&mut value, enums, variants, counter)?;
+                if let Some(value) = &mut value {
+                    desugar_expr(value, enums, variants, counter)?;
+                }
                 body.push(Stmt::Return(value, span));
             }
             Stmt::Expr(mut value, span) => {
@@ -3031,6 +3341,10 @@ fn arm_pattern(pattern: MatchPattern, variants: &HashMap<String, (usize, usize)>
         }
     }
     let tree = match pattern {
+        // A bare `_` arm takes every other value; it is not a variant.
+        MatchPattern::Variant(name, names, span) if name == "_" && names.is_empty() => {
+            Pattern::Name(name, span)
+        }
         MatchPattern::Some(name, span) => {
             Pattern::Constructor("Some".into(), vec![Pattern::Name(name, span)], span)
         }
@@ -3100,7 +3414,12 @@ fn lower_pattern_rows(
         out.extend(arm_body);
         return Ok(());
     }
-    if let Some((Pattern::Name(name, name_span), _, _)) = rows
+    // A last `_` arm beside enum variants is the enum's catch-all, which
+    // `lower_enum_match` takes.
+    let enum_catch_all = matches!(rows.last(), Some((Pattern::Name(name, _), _, _)) if name == "_")
+        && matches!(&rows[0].0, Pattern::Constructor(name, _, _) if variants.contains_key(name));
+    let named_rows = rows.len() - usize::from(enum_catch_all);
+    if let Some((Pattern::Name(name, name_span), _, _)) = rows[..named_rows]
         .iter()
         .find(|(pattern, _, _)| matches!(pattern, Pattern::Name(..)))
     {
@@ -3135,8 +3454,10 @@ fn lower_pattern_rows(
         // and `lower_enum_match` checks the rest.
         let mut arms = Vec::new();
         for (pattern, arm_body, arm_span) in rows {
-            let Pattern::Constructor(name, parts, name_span) = pattern else {
-                unreachable!("checked above")
+            let (name, parts, name_span) = match pattern {
+                Pattern::Constructor(name, parts, name_span) => (name, parts, name_span),
+                Pattern::Name(name, name_span) => (name, Vec::new(), name_span),
+                Pattern::Literal(..) => unreachable!("checked above"),
             };
             if matches!(name.as_str(), "Some" | "None" | "Ok" | "Err") {
                 return Err(diagnostic(
@@ -3464,6 +3785,26 @@ fn lower_enum_match(
     variants: &HashMap<String, (usize, usize)>,
     counter: &mut usize,
 ) -> Result<(), Diagnostic> {
+    let mut arms = arms;
+    let is_catch_all = |arm: &MatchArm| matches!(&arm.pattern, MatchPattern::Variant(name, bindings, _) if name == "_" && bindings.is_empty());
+    let catch_all = match arms.iter().position(is_catch_all) {
+        Some(position) if position + 1 < arms.len() => {
+            return Err(diagnostic(
+                "E_MATCH_DUPLICATE",
+                "this arm can never match: the `_` arm before it takes every other value",
+                arms[position + 1].span,
+            ));
+        }
+        Some(0) => {
+            return Err(diagnostic(
+                "E_MATCH_PATTERN",
+                "`_` takes the variants the other arms leave; name at least one variant before it",
+                arms[0].span,
+            ));
+        }
+        Some(_) => arms.pop(),
+        None => None,
+    };
     let mut enum_index = None;
     let mut covered: Vec<Option<usize>> = Vec::new();
     for (arm_index, arm) in arms.iter().enumerate() {
@@ -3516,7 +3857,10 @@ fn lower_enum_match(
         .filter(|(_, arm)| arm.is_none())
         .map(|(variant, _)| variant.name.as_str())
         .collect();
-    let missing = if missing.is_empty() {
+    if let (Some(arm), true) = (&catch_all, missing.is_empty()) {
+        note_redundant_catch_all(arm.span, &declared.name);
+    }
+    let missing = if missing.is_empty() || catch_all.is_some() {
         String::new()
     } else {
         format!(
@@ -3554,7 +3898,7 @@ fn lower_enum_match(
         span,
     ));
     // Build the arms into a nested if / else chain, last arm as the final else.
-    let mut chain: Option<Vec<Stmt>> = None;
+    let mut chain: Option<Vec<Stmt>> = catch_all.map(|arm| arm.body);
     for arm in arms.into_iter().rev() {
         let MatchPattern::Variant(name, bindings, arm_span) = arm.pattern else {
             unreachable!("checked above")
@@ -3611,6 +3955,39 @@ fn lower_enum_match(
     }
     out.extend(chain.expect("at least one arm"));
     Ok(())
+}
+
+/// A `_` arm on an enum match whose other arms already name every variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedundantCatchAll {
+    pub span: Span,
+    pub enum_name: String,
+}
+
+thread_local! {
+    static REDUNDANT_CATCH_ALLS: std::cell::RefCell<Vec<RedundantCatchAll>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The most this thread keeps between calls of [`take_redundant_catch_alls`].
+const REDUNDANT_CATCH_ALL_LIMIT: usize = 256;
+
+fn note_redundant_catch_all(span: Span, enum_name: &str) {
+    REDUNDANT_CATCH_ALLS.with(|noted| {
+        let mut noted = noted.borrow_mut();
+        if noted.len() < REDUNDANT_CATCH_ALL_LIMIT {
+            noted.push(RedundantCatchAll {
+                span,
+                enum_name: enum_name.to_owned(),
+            });
+        }
+    });
+}
+
+/// The redundant `_` arms found by the compilations on this thread since the last call. A warning,
+/// not an error: `guion lint` reports the ones in the file it lints.
+pub fn take_redundant_catch_alls() -> Vec<RedundantCatchAll> {
+    REDUNDANT_CATCH_ALLS.with(|noted| std::mem::take(&mut *noted.borrow_mut()))
 }
 
 /// The dotted path an expression of names and field reads spells (`a`, `a.b`), if it is one.
@@ -3705,7 +4082,8 @@ fn mentioned_in_block(body: &[Stmt], out: &mut Vec<String>, bound: &mut Vec<Stri
                 }
                 mentioned_names(value, out);
             }
-            Stmt::Return(value, _) | Stmt::Expr(value, _) => mentioned_names(value, out),
+            Stmt::Return(Some(value), _) | Stmt::Expr(value, _) => mentioned_names(value, out),
+            Stmt::Return(None, _) => {}
             Stmt::If(condition, yes, no, _) => {
                 mentioned_names(condition, out);
                 mentioned_in_block(yes, out, bound);
@@ -4029,9 +4407,10 @@ fn substitute_block(body: &mut [Stmt], bindings: &HashMap<String, Type>) {
                 }
                 substitute_expr(value, bindings);
             }
-            Stmt::Set(_, value, _) | Stmt::Return(value, _) | Stmt::Expr(value, _) => {
+            Stmt::Set(_, value, _) | Stmt::Return(Some(value), _) | Stmt::Expr(value, _) => {
                 substitute_expr(value, bindings)
             }
+            Stmt::Return(None, _) => {}
             Stmt::If(condition, yes, no, _) => {
                 substitute_expr(condition, bindings);
                 substitute_block(yes, bindings);
@@ -4379,9 +4758,10 @@ impl RecordResolver<'_> {
                     }
                     self.expr(value);
                 }
-                Stmt::Set(_, value, _) | Stmt::Return(value, _) | Stmt::Expr(value, _) => {
+                Stmt::Set(_, value, _) | Stmt::Return(Some(value), _) | Stmt::Expr(value, _) => {
                     self.expr(value)
                 }
+                Stmt::Return(None, _) => {}
                 Stmt::If(condition, yes, no, _) => {
                     self.expr(condition);
                     self.block(yes);
@@ -5030,12 +5410,33 @@ impl<'a> FnCompiler<'a> {
                 .all(|(key, value)| matches!(key, Expr::Text(..)) && self.is_plain_value(value)),
             Expr::Call(name, args, keywords, _) => {
                 keywords.is_empty()
-                    && (matches!(name.as_str(), "Some" | "None" | "Ok" | "Err")
+                    && (matches!(name.as_str(), "Some" | "None" | "Ok" | "Err" | UNIT_VALUE)
                         || self.records.iter().any(|record| record.name == *name))
                     && args.iter().all(|arg| self.is_plain_value(arg))
             }
             _ => false,
         }
+    }
+
+    /// The enum variants in scope whose name holds `name`, for a constructor written under a
+    /// shorter name (`Number` for `NumberCell`). Only for a capitalised name.
+    fn variants_holding(&self, name: &str) -> Vec<String> {
+        if !name.starts_with(|first: char| first.is_ascii_uppercase()) || name.len() < 3 {
+            return Vec::new();
+        }
+        let mut found: Vec<String> = self
+            .records
+            .iter()
+            .filter(|record| self.visible_records.contains(&record.name))
+            .flat_map(|record| &record.variants)
+            .filter_map(|variant| variant.split('(').next())
+            .filter(|variant| *variant != name && variant.contains(name))
+            .map(str::to_owned)
+            .collect();
+        found.sort();
+        found.dedup();
+        found.truncate(3);
+        found
     }
 
     /// Keeps the value of an `assert` operand that must not run twice in a hidden local, and
@@ -6060,12 +6461,23 @@ impl<'a> FnCompiler<'a> {
                         self.emit(Op::Codec(CodecFunction::BytesAt), *span);
                         return Ok(Type::Int);
                     }
-                    _ => {
+                    other => {
+                        let advice = match &other {
+                            Type::Option(_) | Type::Result(_, _) => {
+                                "; take the value out first, with `match` or `unwrap`"
+                            }
+                            Type::Json => "; use `json_get(value, name)` or `json_index(value, at)`",
+                            Type::Array(_) => "; copy it out with `array_to_list(value)` or read one element with `array_get_at`",
+                            _ => "",
+                        };
                         return Err(diagnostic(
                             "E_TYPE_INDEX",
-                            "indexing requires a List, Map, Text or Bytes",
+                            format!(
+                                "indexing requires a List, Map, Text or Bytes, and this is {}{advice}",
+                                type_label(&other)
+                            ),
                             values.span(),
-                        ))
+                        ));
                     }
                 };
                 self.emit(Op::Index, *span);
@@ -6091,12 +6503,19 @@ impl<'a> FnCompiler<'a> {
                         }
                     }
                 }
-                let Type::Record(record_name) = self.expr(value)? else {
-                    return Err(diagnostic(
-                        "E_TYPE_FIELD",
-                        "field access requires a record value",
-                        value.span(),
-                    ));
+                let record_name = match self.expr(value)? {
+                    Type::Record(record_name) => record_name,
+                    other => {
+                        if let Some((op, ty)) = error_field(&other, field_name) {
+                            self.emit(op, *span);
+                            return Ok(ty);
+                        }
+                        return Err(diagnostic(
+                            "E_TYPE_FIELD",
+                            no_field(&other, field_name),
+                            value.span(),
+                        ));
+                    }
                 };
                 if !self.visible_records.contains(&record_name) && !is_instance_name(&record_name) {
                     return Err(diagnostic(
@@ -6123,11 +6542,7 @@ impl<'a> FnCompiler<'a> {
                     .enumerate()
                     .find(|(_, (name, _, _))| name == field_name)
                 else {
-                    return Err(diagnostic(
-                        "E_FIELD_UNKNOWN",
-                        format!("record `{record_name}` has no field `{field_name}`"),
-                        *span,
-                    ));
+                    return Err(unknown_field(record, field_name, *span));
                 };
                 self.check_private_field(&record_name, field_name, *span)?;
                 self.emit(Op::GetField(record_index, field_index), *span);
@@ -6180,11 +6595,13 @@ impl<'a> FnCompiler<'a> {
                         self.emit(Op::MakeFn(index), *s);
                         return Ok(Type::Fn(parameters, Box::new(result)));
                     }
-                    return Err(diagnostic(
-                        "E_NAME_UNKNOWN",
-                        format!("unknown name `{n}`"),
-                        *s,
-                    ));
+                    // `Unit` names a type; there is no value to write for it.
+                    let message = if n == "Unit" {
+                        "`Unit` is a type, not a value: a `-> Unit` function ends with a bare `return`, and `Ok` of a `Unit` takes a call to such a function, as in `Ok(done())`".to_owned()
+                    } else {
+                        unknown_name(n)
+                    };
+                    return Err(diagnostic("E_NAME_UNKNOWN", message, *s));
                 };
                 if let Some(record_index) = l.split {
                     self.materialize_record(n, record_index, *s);
@@ -7499,11 +7916,7 @@ impl<'a> FnCompiler<'a> {
                         .enumerate()
                         .find(|(_, (name, _, _))| name == field_name)
                     else {
-                        return Err(diagnostic(
-                            "E_FIELD_UNKNOWN",
-                            format!("record `{record_name}` has no field `{field_name}`"),
-                            *field_span,
-                        ));
+                        return Err(unknown_field(record, field_name, *field_span));
                     };
                     if is_get {
                         self.emit(Op::MapRecordGet(record_index, field_index, nested), *s);
@@ -7686,7 +8099,11 @@ impl<'a> FnCompiler<'a> {
                         *s,
                     ));
                 } else {
-                    let mut candidates: Vec<&str> = builtin_catalog::names().collect();
+                    let mut candidates: Vec<&str> = builtin_catalog::names()
+                        .filter(|builtin| {
+                            !builtin.starts_with("native_") || name.starts_with("native_")
+                        })
+                        .collect();
                     candidates.extend(["map_record_get", "map_record_set"]);
                     let own: Vec<&str> = self
                         .visible_functions
@@ -7700,7 +8117,18 @@ impl<'a> FnCompiler<'a> {
                         format!("unknown function `{name}`"),
                         *s,
                     )
-                    .with_suggestions(suggest_names(name, &candidates)));
+                    .with_suggestions({
+                        let familiar =
+                            familiar_names(name, &|wanted| candidates.contains(&wanted));
+                        let variants = self.variants_holding(name);
+                        if !variants.is_empty() {
+                            variants
+                        } else if familiar.is_empty() {
+                            suggest_names(name, &candidates)
+                        } else {
+                            familiar
+                        }
+                    }));
                 };
                 if host && !keywords.is_empty() {
                     return Err(diagnostic(
@@ -7840,7 +8268,7 @@ impl<'a> FnCompiler<'a> {
             Expr::Call(name, args, keywords, span) => {
                 let constructor = matches!(
                     name.as_str(),
-                    "Some" | "Ok" | "Err" | SLICE | TUPLE | FORMAT_CALL
+                    "Some" | "Ok" | "Err" | SLICE | TUPLE | UNIT_VALUE | FORMAT_CALL
                 ) || (matches!(name.as_str(), "set_of" | "set_new")
                     && !self.has_own(name))
                     || self.record_generics.contains_key(name.as_str())
@@ -8079,7 +8507,7 @@ impl<'a> FnCompiler<'a> {
                             params,
                             defaults: Vec::new(),
                             result: ty.clone(),
-                            body: vec![Stmt::Return(value, span)],
+                            body: vec![Stmt::Return(Some(value), span)],
                             span,
                             public: false,
                             module_id,
@@ -8699,7 +9127,10 @@ impl<'a> FnCompiler<'a> {
                         if ty != *expected {
                             return Err(diagnostic(
                                 "E_TYPE_ANNOTATION",
-                                format!("annotation for `{name}` expects {expected:?}, got {ty:?}"),
+                                format!(
+                                    "annotation for `{}` expects {expected:?}, got {ty:?}",
+                                    written(name)
+                                ),
                                 *span,
                             ));
                         }
@@ -8798,9 +9229,10 @@ impl<'a> FnCompiler<'a> {
                                 });
                         }
                     }
-                    let local = self.locals.get(name).cloned().ok_or_else(|| {
-                        diagnostic("E_NAME_UNKNOWN", format!("unknown name `{name}`"), *span)
-                    })?;
+                    let local =
+                        self.locals.get(name).cloned().ok_or_else(|| {
+                            diagnostic("E_NAME_UNKNOWN", unknown_name(name), *span)
+                        })?;
                     if let (Some(record_index), true) = (local.split, local.mutable) {
                         self.assign_split_record(name, record_index, value, *span)?;
                         continue;
@@ -9023,6 +9455,21 @@ impl<'a> FnCompiler<'a> {
                             *span,
                         ));
                     }
+                    let Some(value) = value else {
+                        if self.ast.result != Type::Unit {
+                            return Err(diagnostic(
+                                "E_TYPE_RETURN",
+                                format!(
+                                    "function returns {}, so `return` needs a value",
+                                    type_label(&self.ast.result)
+                                ),
+                                *span,
+                            ));
+                        }
+                        self.emit(Op::Const(Value::Unit), *span);
+                        self.emit(Op::Return, *span);
+                        continue;
+                    };
                     let ty = self.expr_with_expected(value, Some(&self.ast.result))?;
                     if self.type_has_task(&ty) {
                         return Err(diagnostic(
@@ -10474,54 +10921,82 @@ fn compile_project_with_roots_inner(
     ))
 }
 
-/// An unknown call whose name a standard-library module exports is a missing import, not a
+/// An unknown call or type whose name a standard-library module exports is a missing import, not a
 /// typo: say which module to import and drop the lexical near-misses, which would point at an
 /// unrelated name (`text_join` is two edits from `text_find`, but it lives in `std:text`).
 fn std_import_hint(error: Diagnostic, stdlib_root: Option<&Path>) -> Diagnostic {
     let Some(root) = stdlib_root else {
         return error;
     };
-    if error.code != "E_NAME_UNKNOWN" {
+    if error.code != "E_NAME_UNKNOWN" && error.code != "E_TYPE_UNKNOWN" {
         return error;
     }
-    let Some(name) = error
-        .message
-        .strip_prefix("unknown function `")
-        .and_then(|rest| rest.strip_suffix('`'))
-        .map(str::to_owned)
-    else {
+    // What the message names, how a module declares it, and what to say before the import.
+    let quoted = |before: &str, after: &str| {
+        error
+            .message
+            .strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix(after))
+            .map(str::to_owned)
+    };
+    let (name, declared, said) = if let Some(name) = quoted("unknown function `", "`") {
+        let declared = vec![format!("pub fn {name}("), format!("pub fn {name}[")];
+        (name, declared, error.message.clone())
+    } else if let Some(name) = quoted("record type `", "` is not imported into this module")
+        .or_else(|| quoted("unknown type `", "`"))
+    {
+        let declared = ["record", "enum"]
+            .iter()
+            .flat_map(|kind| ["[", ":"].map(|end| format!("pub {kind} {name}{end}")))
+            .collect();
+        (name, declared, error.message.clone())
+    } else {
         return error;
     };
     let Ok(entries) = std::fs::read_dir(root) else {
         return error;
     };
-    let mut modules: Vec<String> = entries
+    let mut modules: Vec<(String, String)> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "gu"))
-        .filter(|path| {
-            std::fs::read_to_string(path).is_ok_and(|text| {
-                text.lines().any(|line| {
-                    line.strip_prefix("pub fn ")
-                        .and_then(|rest| rest.strip_prefix(name.as_str()))
-                        .is_some_and(|rest| rest.starts_with('(') || rest.starts_with('['))
-                })
-            })
-        })
         .filter_map(|path| {
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            Some((stem, std::fs::read_to_string(&path).ok()?))
         })
         .collect();
     modules.sort();
-    let Some(module) = modules.first() else {
-        return error;
+    let module = modules
+        .iter()
+        .find(|(_, text)| {
+            text.lines().any(|line| {
+                declared
+                    .iter()
+                    .any(|start| line.starts_with(start.as_str()))
+            })
+        })
+        .map(|(module, _)| module);
+    let Some(module) = module else {
+        if !said.starts_with("unknown function") {
+            return error;
+        }
+        // Not a name of ours: what it is called here may be in a module that is not imported.
+        let familiar = familiar_names(&name, &|wanted| {
+            let start = format!("pub fn {wanted}(");
+            error.suggestions().iter().any(|known| known == wanted)
+                || modules
+                    .iter()
+                    .any(|(_, text)| text.lines().any(|line| line.starts_with(&start)))
+        });
+        return if familiar.is_empty() {
+            error
+        } else {
+            error.with_suggestions(familiar)
+        };
     };
     let mut hinted = Diagnostic::new(
         error.code.clone(),
-        format!(
-            "unknown function `{name}`; it is in `std:{module}`, add `import \"std:{module}\"`"
-        ),
+        format!("{said}; it is in `std:{module}`, add `import \"std:{module}\"`"),
         error.span,
     );
     hinted.source_name = error.source_name.clone();
@@ -10789,7 +11264,7 @@ fn compile_program_pass(
             if !type_is_known(ty, &record_names) || !type_is_visible(ty, visible) {
                 return Err(diagnostic(
                     "E_TYPE_UNKNOWN",
-                    format!("unknown type `{ty:?}`"),
+                    format!("unknown type `{}`", type_label(ty)),
                     *span,
                 ));
             }
@@ -10810,7 +11285,7 @@ fn compile_program_pass(
             if !type_is_known(ty, &record_names) || !type_is_visible(ty, &scope.records) {
                 return Err(diagnostic(
                     "E_TYPE_UNKNOWN",
-                    format!("unknown type `{ty:?}`"),
+                    format!("unknown type `{}`", type_label(ty)),
                     *span,
                 ));
             }
@@ -10818,7 +11293,7 @@ fn compile_program_pass(
         if !type_is_known(&f.result, &record_names) || !type_is_visible(&f.result, &scope.records) {
             return Err(diagnostic(
                 "E_TYPE_UNKNOWN",
-                format!("unknown type `{:?}`", f.result),
+                format!("unknown type `{}`", type_label(&f.result)),
                 f.span,
             ));
         }
@@ -11124,9 +11599,15 @@ fn compile_program_pass(
             local_groups: HashMap::new(),
         };
         compiler.check_defaults()?;
+        let discards = f.params.iter().filter(|(name, _, _)| name == "_").count();
         for (name, ty, span) in &f.params {
             let slot = compiler.next_local;
             compiler.next_local += 1;
+            // Several `_` parameters take their arguments and bind nothing. A single one is a
+            // name like any other, as it has always been.
+            if name == "_" && discards > 1 {
+                continue;
+            }
             if compiler
                 .locals
                 .insert(
@@ -11161,7 +11642,7 @@ fn compile_program_pass(
                 {
                     return Err(diagnostic(
                         "E_TYPE_UNKNOWN",
-                        format!("unknown type `{ty:?}`"),
+                        format!("unknown type `{}`", type_label(ty)),
                         constant.span,
                     ));
                 }

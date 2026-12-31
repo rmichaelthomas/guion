@@ -673,6 +673,12 @@ fn a_refused_request_reaches_no_server() {
     let elsewhere = "kind = \"network.http\", host = \"records.example.org\"";
     run_with(&source, &[("permit", "youth_record", elsewhere)], &flags)
         .refused("a request to another host", "network.http");
+    // The refusal names the URL, not the key in it.
+    let keyed = source.replace("/in", "/in?api_key=KEY-IN-URL&q=1");
+    let refused = run_with(&keyed, &[], &flags);
+    refused.refused("a request with a key", "network.http");
+    assert!(refused.stderr.contains("q=1"), "{}", refused.stderr);
+    assert!(!refused.stderr.contains("KEY-IN-URL"), "{}", refused.stderr);
     assert!(
         received.recv_timeout(Duration::from_millis(300)).is_err(),
         "a byte got out"

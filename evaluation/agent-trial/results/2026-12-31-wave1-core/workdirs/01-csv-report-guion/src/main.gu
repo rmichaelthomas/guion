@@ -1,0 +1,123 @@
+import "std:csv"
+import "std:text"
+
+record Total:
+    region: Text
+    orders: Int
+    cents: Int
+
+fn column(header: List[Text], name: Text) -> Result[Int, Text]:
+    for index, cell in enumerate(header):
+        if text_replace(cell, "\u{feff}", "") == name:
+            return Ok(index)
+    return Err(f"missing column: {name}")
+
+fn number(value: Text) -> Result[Int, Text]:
+    match text_parse_int(text_trim(value)):
+        Ok(n):
+            return Ok(n)
+        Err(_):
+            return Err(f"not an integer: {value}")
+
+fn quote(field: Text) -> Text:
+    if text_contains(field, ",") or text_contains(field, "\"") or text_contains(field, "\n") or text_contains(field, "\r"):
+        let doubled = text_replace(field, "\"", "\"\"")
+        return f"\"{doubled}\""
+    return field
+
+fn larger_first(a: Total, b: Total) -> Int:
+    if a.cents > b.cents:
+        return -1
+    if a.cents < b.cents:
+        return 1
+    if a.region < b.region:
+        return -1
+    if a.region > b.region:
+        return 1
+    return 0
+
+fn next_fields(reader: FileReader) -> Result[Option[List[Text]], Text]:
+    match csv_next_row(reader):
+        Ok(found):
+            match found:
+                Some(row):
+                    return Ok(Some(row.fields))
+                None:
+                    return Ok(None)
+        Err(problem):
+            return Err(to_text(problem))
+
+fn report(path: Text) -> Result[Text, Text]:
+    let reader_result = csv_open_reader(path)
+    match reader_result:
+        Err(problem):
+            return Err(to_text(problem))
+        Ok(reader):
+            return summarize(reader)
+
+fn summarize(reader: FileReader) -> Result[Text, Text]:
+    var header: List[Text] = []
+    match next_fields(reader)?:
+        Some(fields):
+            set header = fields
+        None:
+            return Err("the file has no header row")
+    let region_at = column(header, "region")?
+    let status_at = column(header, "status")?
+    let quantity_at = column(header, "quantity")?
+    let price_at = column(header, "unit_price_cents")?
+
+    var orders: Map[Text, Int] = {}
+    var cents: Map[Text, Int] = {}
+    var more = true
+    while more:
+        match next_fields(reader)?:
+            None:
+                set more = false
+            Some(fields):
+                # A blank line is not an order.
+                if len(fields) == 0 or (len(fields) == 1 and fields[0] == ""):
+                    continue
+                if len(fields) != len(header):
+                    return Err("a row does not match the header")
+                if fields[status_at] == "cancelled":
+                    continue
+                let region = fields[region_at]
+                let amount = number(fields[quantity_at])? * number(fields[price_at])?
+                if region in orders:
+                    set orders[region] += 1
+                    set cents[region] += amount
+                else:
+                    set orders[region] = 1
+                    set cents[region] = amount
+
+    var totals: List[Total] = []
+    for region, count in orders:
+        set totals = list_push(totals, Total(region, count, cents[region]))
+
+    var output = "region,orders,total_cents\n"
+    for total in sort_by(totals, larger_first):
+        set output += f"{quote(total.region)},{total.orders},{total.cents}\n"
+    return Ok(output)
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 1:
+        eprint("usage: PROGRAM orders.csv")
+        return 2
+    match report(arguments[0]):
+        Ok(output):
+            # print adds the final newline itself.
+            print(text_slice(output, 0, len(output) - 1))
+            return 0
+        Err(message):
+            eprint(message)
+            return 1
+
+fn test_quote() -> Unit:
+    assert(quote("North") == "North")
+    assert(quote("a,\"b\"") == "\"a,\"\"b\"\"\"")
+
+fn test_order() -> Unit:
+    assert(larger_first(Total("b", 1, 5), Total("a", 1, 4)) == -1)
+    assert(larger_first(Total("b", 1, 5), Total("a", 1, 5)) == 1)

@@ -4,7 +4,7 @@ import "std:text"
 import "std:json"
 pub import "std:http_types"
 
-# std:crypto: HMAC-SHA-256, SHA-256, SHA-512, SHA3-512 and SHA-1 digests, sealing, and byte XOR.
+# std:crypto: HMAC-SHA-256, PBKDF2, SHA-256, SHA-512, SHA3-512, SHA-1 and MD5 digests, sealing, and byte XOR.
 #
 # crypto_sha256 and crypto_sha256_text digest a value held in memory and return the 32-byte
 # digest. crypto_sha256_file reads the file in fixed-size blocks, so memory stays constant for
@@ -15,11 +15,12 @@ pub import "std:http_types"
 # (SHA-512 from FIPS 180-4, SHA3-512 from FIPS 202). Both are pure and need no grant.
 #
 # crypto_rsa_verify, crypto_ecdsa_p256_verify and crypto_x509_rsa_public_key check signatures
-# against public keys (artifact format 79); they are pure, need no grant, and never sign. A
+# against public keys (artifact format 79); they are pure and need no grant. Signing with a
+# private key is crypto_rsa_sign and crypto_ecdsa_p256_sign, described at the end of this file. A
 # malformed key, signature length, scheme or certificate is a typed StdError (E_CRYPTO_INPUT,
 # E_CRYPTO_SCHEME, E_X509); a well-formed signature that does not verify is Ok(false).
-# crypto_rsa_verify takes the big-endian modulus and exponent and a scheme, one of
-# "pkcs1v15-sha256", "pkcs1v15-sha512" or "pss-sha256". crypto_ecdsa_p256_verify takes a SEC1
+# crypto_rsa_verify takes the big-endian modulus and exponent and a scheme: "pkcs1v15-" or
+# "pss-" followed by "sha256", "sha384" or "sha512". crypto_ecdsa_p256_verify takes a SEC1
 # public key (65 bytes uncompressed) and the raw 64-byte r||s signature over SHA-256 of the
 # message, as JWS writes it. crypto_x509_rsa_public_key reads a DER certificate and gives
 # [modulus, exponent]. crypto_bls12381_verify_g1 (artifact format 80) checks a BLS12-381
@@ -360,3 +361,225 @@ pub fn crypto_sha1(data: Bytes) -> Bytes:
 
 pub fn bytes_xor_key(data: Bytes, key: Bytes) -> Bytes:
     return native_bytes_xor(data, key)
+
+# PBKDF2 with HMAC-SHA-256 (RFC 8018, section 5.2; written in Guion): `length` bytes of key from a password. The
+# time it takes grows with `iterations`. For new passwords use crypto_argon2id; this is for formats and protocols that
+# ask for PBKDF2, such as SCRAM-SHA-256. No iterations, or a length outside 1 to 1024, is E_CRYPTO_INPUT.
+pub fn crypto_pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int, length: Int) -> Result[Bytes, StdError]:
+    if iterations < 1:
+        return Err(std_error("E_CRYPTO_INPUT", "PBKDF2 takes at least one iteration"))
+    if length < 1 or length > 1024:
+        return Err(std_error("E_CRYPTO_INPUT", "a PBKDF2 key is 1 to 1024 bytes long"))
+    var blocks: List[Bytes] = []
+    var number = 0
+    while number * 32 < length:
+        set number = number + 1
+        let counter = bytes_from_ints([0, 0, number // 256, number % 256])
+        var last = crypto_hmac_sha256(password, bytes_join([salt, counter]))
+        var block = last
+        for _round in range(1, iterations):
+            set last = crypto_hmac_sha256(password, last)
+            set block = bytes_xor_key(block, last)
+        set blocks = list_push(blocks, block)
+    return Ok(bytes_slice(bytes_join(blocks), 0, length))
+
+let MD5_SINES: List[Int] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+]
+
+let MD5_TURNS: List[Int] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+
+# MD5 (RFC 1321; written in Guion), the 16-byte digest. It is broken: two inputs with one digest are easy to make. It
+# is here for old protocols and file formats that ask for it, never to keep anything safe.
+pub fn crypto_md5(data: Bytes) -> Bytes:
+    let size = len(data)
+    var ending: List[Int] = [128]
+    while (size + len(ending)) % 64 != 56:
+        set ending = list_push(ending, 0)
+    var bits = size * 8
+    for _byte in range(8):
+        set ending = list_push(ending, bits % 256)
+        set bits = bits // 256
+    let message = bytes_join([data, bytes_from_ints(ending)])
+    var a0 = 0x67452301
+    var b0 = 0xefcdab89
+    var c0 = 0x98badcfe
+    var d0 = 0x10325476
+    for start in range(0, len(message), 64):
+        var a = a0
+        var b = b0
+        var c = c0
+        var d = d0
+        for step in range(64):
+            var mix = 0
+            var word = 0
+            if step < 16:
+                set mix = int_or(int_and(b, c), int_and(0xffffffff - b, d))
+                set word = step
+            else if step < 32:
+                set mix = int_or(int_and(d, b), int_and(0xffffffff - d, c))
+                set word = (5 * step + 1) % 16
+            else if step < 48:
+                set mix = int_xor(int_xor(b, c), d)
+                set word = (3 * step + 5) % 16
+            else:
+                set mix = int_xor(c, int_or(b, 0xffffffff - d))
+                set word = 7 * step % 16
+            let at = start + word * 4
+            let value = message[at] + message[at + 1] * 256 + message[at + 2] * 65536 + message[at + 3] * 16777216
+            let sum = (a + mix + MD5_SINES[step] + value) % 4294967296
+            set a = d
+            set d = c
+            set c = b
+            set b = (b + int_rotate_left(sum, MD5_TURNS[step // 16 * 4 + step % 4], 32)) % 4294967296
+        set a0 = (a0 + a) % 4294967296
+        set b0 = (b0 + b) % 4294967296
+        set c0 = (c0 + c) % 4294967296
+        set d0 = (d0 + d) % 4294967296
+    var out: List[Int] = []
+    for part in [a0, b0, c0, d0]:
+        set out = list_push(out, part % 256)
+        set out = list_push(out, part // 256 % 256)
+        set out = list_push(out, part // 65536 % 256)
+        set out = list_push(out, part // 16777216)
+    return bytes_from_ints(out)
+
+# ---- SHA-384 and the longer HMACs (std:jwt's HS384 and HS512) ----------------------------------
+#
+# crypto_sha384 is SHA-384 (FIPS 180-4), written here in Guion: it digests a value held in memory and
+# returns 48 bytes. crypto_hmac_sha384 and crypto_hmac_sha512 are HMAC (RFC 2104) over SHA-384 and
+# SHA-512 and return 48 and 64 bytes. crypto_bytes_equal compares two values in a time that depends on
+# their lengths and not on where they first differ, which is how a received MAC is checked.
+
+fn sha384_constants() -> List[Int]:
+    return [4794697086780616226, 8158064640168781261, 13096744586834688815, 16840607885511220156, 4131703408338449720, 6480981068601479193, 10538285296894168987, 12329834152419229976, 15566598209576043074, 1334009975649890238, 2608012711638119052, 6128411473006802146, 8268148722764581231, 9286055187155687089, 11230858885718282805, 13951009754708518548, 16472876342353939154, 17275323862435702243, 1135362057144423861, 2597628984639134821, 3308224258029322869, 5365058923640841347, 6679025012923562964, 8573033837759648693, 10970295158949994411, 12119686244451234320, 12683024718118986047, 13788192230050041572, 14330467153632333762, 15395433587784984357, 489312712824947311, 1452737877330783856, 2861767655752347644, 3322285676063803686, 5560940570517711597, 5996557281743188959, 7280758554555802590, 8532644243296465576, 9350256976987008742, 10552545826968843579, 11727347734174303076, 12113106623233404929, 14000437183269869457, 14369950271660146224, 15101387698204529176, 15463397548674623760, 17586052441742319658, 1182934255886127544, 1847814050463011016, 2177327727835720531, 2830643537854262169, 3796741975233480872, 4115178125766777443, 5681478168544905931, 6601373596472566643, 7507060721942968483, 8399075790359081724, 8693463985226723168, 9568029438360202098, 10144078919501101548, 10430055236837252648, 11840083180663258601, 13761210420658862357, 14299343276471374635, 14566680578165727644, 15097957966210449927, 16922976911328602910, 17689382322260857208, 500013540394364858, 748580250866718886, 1242879168328830382, 1977374033974150939, 2944078676154940804, 3659926193048069267, 4368137639120453308, 4836135668995329356, 5532061633213252278, 6448918945643986474, 6902733635092675308, 7801388544844847127]
+
+pub fn crypto_sha384(data: Bytes) -> Bytes:
+    let mask = 18446744073709551615
+    let round_constants = sha384_constants()
+    let message = bytes_to_ints(data)
+    let length = len(message)
+    var padded = message
+    set padded = list_push(padded, 128)
+    while len(padded) % 128 != 112:
+        set padded = list_push(padded, 0)
+    for index in range(16):
+        set padded = list_push(padded, int_and(int_shift_right(length * 8, (15 - index) * 8), 255))
+    var state = [14680500436340154072, 7105036623409894663, 10473403895298186519, 1526699215303891257, 7436329637833083697, 10282925794625328401, 15784041429090275239, 5167115440072839076]
+    var start = 0
+    while start < len(padded):
+        var words: List[Int] = []
+        for index in range(16):
+            var word = 0
+            for offset in range(8):
+                set word = int_or(int_shift_left(word, 8), padded[start + index * 8 + offset])
+            set words = list_push(words, word)
+        for index in range(16, 80):
+            let early = words[index - 15]
+            let late = words[index - 2]
+            let low = int_xor(int_xor(int_rotate_right(early, 1, 64), int_rotate_right(early, 8, 64)), int_shift_right(early, 7))
+            let high = int_xor(int_xor(int_rotate_right(late, 19, 64), int_rotate_right(late, 61, 64)), int_shift_right(late, 6))
+            set words = list_push(words, int_and(words[index - 16] + low + words[index - 7] + high, mask))
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
+        for index in range(80):
+            let upper = int_xor(int_xor(int_rotate_right(e, 14, 64), int_rotate_right(e, 18, 64)), int_rotate_right(e, 41, 64))
+            let choose = int_xor(int_and(e, f), int_and(int_xor(e, mask), g))
+            let first = h + upper + choose + round_constants[index] + words[index]
+            let lower = int_xor(int_xor(int_rotate_right(a, 28, 64), int_rotate_right(a, 34, 64)), int_rotate_right(a, 39, 64))
+            let majority = int_xor(int_xor(int_and(a, b), int_and(a, c)), int_and(b, c))
+            set h = g
+            set g = f
+            set f = e
+            set e = int_and(d + first, mask)
+            set d = c
+            set c = b
+            set b = a
+            set a = int_and(first + lower + majority, mask)
+        set state = [int_and(state[0] + a, mask), int_and(state[1] + b, mask), int_and(state[2] + c, mask), int_and(state[3] + d, mask), int_and(state[4] + e, mask), int_and(state[5] + f, mask), int_and(state[6] + g, mask), int_and(state[7] + h, mask)]
+        set start += 128
+    var digest: List[Int] = []
+    for index in range(6):
+        for offset in range(8):
+            set digest = list_push(digest, int_and(int_shift_right(state[index], (7 - offset) * 8), 255))
+    return bytes_from_ints(digest)
+
+# HMAC over a hash with 128-byte blocks. `longer` picks SHA-512 over SHA-384.
+fn hmac_wide(key: Bytes, body: Bytes, longer: Bool) -> Bytes:
+    var block = bytes_to_ints(key)
+    if len(block) > 128:
+        if longer:
+            set block = bytes_to_ints(crypto_sha512(key))
+        else:
+            set block = bytes_to_ints(crypto_sha384(key))
+    while len(block) < 128:
+        set block = list_push(block, 0)
+    var inner: List[Int] = []
+    var outer: List[Int] = []
+    for byte in block:
+        set inner = list_push(inner, int_xor(byte, 54))
+        set outer = list_push(outer, int_xor(byte, 92))
+    let message = bytes_join([bytes_from_ints(inner), body])
+    if longer:
+        return crypto_sha512(bytes_join([bytes_from_ints(outer), crypto_sha512(message)]))
+    return crypto_sha384(bytes_join([bytes_from_ints(outer), crypto_sha384(message)]))
+
+pub fn crypto_hmac_sha384(key: Bytes, body: Bytes) -> Bytes:
+    return hmac_wide(key, body, false)
+
+pub fn crypto_hmac_sha512(key: Bytes, body: Bytes) -> Bytes:
+    return hmac_wide(key, body, true)
+
+pub fn crypto_bytes_equal(left: Bytes, right: Bytes) -> Bool:
+    let first = bytes_to_ints(left)
+    let second = bytes_to_ints(right)
+    if len(first) != len(second):
+        return false
+    var difference = 0
+    for index in range(len(first)):
+        set difference = int_or(difference, int_xor(first[index], second[index]))
+    return difference == 0
+
+# Signing with RSA and P-256 private keys (artifact format 119). The host does the arithmetic with
+# `ring`, the library TLS uses, whose private-key code is written to take the same time whatever the
+# key is; the browser VM does not have it (R_HOST_UNSUPPORTED). No grant is needed. The randomness for
+# "pss-..." salts and for ECDSA comes from the operating system, so those signatures differ from call
+# to call; "pkcs1v15-..." signatures do not. An error says what is wrong with a key and never shows
+# any of it.
+#
+# A private key is DER, which crypto_pem_decode gives from PEM: PKCS#8 (`BEGIN PRIVATE KEY`), and for
+# RSA also PKCS#1 (`BEGIN RSA PRIVATE KEY`). A P-256 key must hold its public key, as the ones openssl
+# writes do; a `BEGIN EC PRIVATE KEY` file is turned into PKCS#8 with `openssl pkcs8 -topk8 -nocrypt`.
+# An encrypted key must be decrypted first. RSA keys have two primes, 2048 to 4096 bits and an
+# exponent of 65537 or more. Any other key is E_CRYPTO_INPUT.
+
+# A signature as long as the modulus. `scheme` is "pkcs1v15-sha256", "pkcs1v15-sha384",
+# "pkcs1v15-sha512", "pss-sha256", "pss-sha384" or "pss-sha512" (a PSS salt is as long as the digest);
+# another is E_CRYPTO_SCHEME. crypto_rsa_verify takes the same six.
+pub fn crypto_rsa_sign(private_key: Bytes, message: Bytes, scheme: Text) -> Result[Bytes, StdError]:
+    return native_crypto_rsa_sign(private_key, message, scheme)
+
+# The raw 64-byte r||s signature over SHA-256 of the message, as crypto_ecdsa_p256_verify takes it.
+pub fn crypto_ecdsa_p256_sign(private_key: Bytes, message: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_ecdsa_p256_sign(private_key, message)
+
+# The public half of an RSA private key: [modulus, exponent], as crypto_x509_rsa_public_key gives.
+pub fn crypto_rsa_public_key(private_key: Bytes) -> Result[List[Bytes], StdError]:
+    return native_crypto_rsa_public_key(private_key)
+
+# The public half of a P-256 private key: the 65-byte uncompressed SEC1 point.
+pub fn crypto_ecdsa_p256_public_key(private_key: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_ecdsa_p256_public_key(private_key)

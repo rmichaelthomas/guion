@@ -6563,6 +6563,27 @@ fn result_constructors_and_try_propagate_file_errors() {
 }
 
 #[test]
+fn a_call_with_a_question_mark_is_a_statement() {
+    let source = "fn check(n: Int) -> Result[Int, Text]:\n    if n > 2:\n        return Err(\"over\")\n    print(n)\n    return Ok(n)\n\nfn same[T](value: Result[T, Text]) -> Result[T, Text]:\n    return value\n\nfn all(last: Int) -> Result[Text, Text]:\n    for n in range(1, last + 1):\n        check(n)?\n        same[Int](check(n))?\n    return Ok(\"done\")\n\nfn main() -> Int:\n    print(all(2))\n    print(all(3))\n    return 0\n";
+    let artifact = compile("try-statement.gu", source).unwrap();
+    let mut instance = Runtime::new()
+        .load(artifact, HostPolicy::default())
+        .unwrap();
+    instance.invoke("main", vec![]).unwrap();
+    assert_eq!(
+        instance.take_output(),
+        "1\n1\n2\n2\nOk(done)\n1\n1\n2\n2\nErr(over)\n"
+    );
+    for (statement, code) in [
+        ("check(1)?", "E_RESULT_TRY_FUNCTION"),
+        ("held?", "E_STMT_EXPR"),
+    ] {
+        let source = format!("fn check(n: Int) -> Result[Int, Text]:\n    return Ok(n)\n\nfn main() -> Int:\n    let held = check(1)\n    {statement}\n    return 0\n");
+        assert_eq!(compile("try-statement.gu", &source).unwrap_err().code, code);
+    }
+}
+
+#[test]
 fn instances_support_repeated_invocation_and_reject_use_after_close() {
     let source = "fn greet() -> Int:\n    print(\"hello\")\n    return 7\n\nfn main() -> Int:\n    return greet()\n";
     let artifact = compile("lifecycle.gu", source).unwrap();

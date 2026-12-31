@@ -10,7 +10,7 @@ Equal FileClose FileCloseWriter FileErrorCode FileErrorColumn FileErrorLine File
 FileNextLine FileOpenLines FileOpenWriter FileWrite FirstReady FirstValue Float64Bits FloatSqrt
 FloatToInt FloorDivide Format Frames Fs FsWalk GetError GetField Greater GreaterEqual GzipCompress
 GzipDecompress HigherOrder HostCall Html HttpErrorCode HttpErrorMessage HttpGet HttpRequest
-HttpRequestBytes HttpRequestWithTimeout HttpResponseJson HttpResponseText Index IntToFloat
+HttpRequestBytes HttpRequestWithTimeout HttpResponseJson HttpResponseText HttpStream Index IntToFloat
 IntToTextRadix IntegerDivide IsOk IsSome JsonArray JsonAsBool JsonAsFloat JsonAsInt JsonAsIntList
 JsonAsText JsonBool JsonErrorCode JsonErrorColumn JsonErrorLine JsonErrorMessage JsonFloat JsonGet
 JsonHas JsonIndex JsonInt JsonIntColumn JsonIsNull JsonKeys JsonKeysInOrder JsonKeysOrdered
@@ -55,8 +55,10 @@ XzCompressFile XzDecompressFile ZipExtract ZipList ZipReadEntry ZipWrite ZipWrit
 ZstdCompressFile ZstdDecompressFile
 [NetFunction]
 Close LocalPort PeerAddress Recv Send TcpAccept TcpConnect TcpListen UdpBind UdpRecvFrom UdpSendTo
+[HttpStreamFunction]
+Close Open Read ReadLine
 [TlsFunction]
-Accept AcceptVerified Connect ConnectIdentity
+Accept AcceptVerified Connect ConnectIdentity ServerEndPoint Upgrade
 [ProcessFunction]
 CloseInput CoreCount Line Pid Run SignalPoll Start StopRequested Wait Write
 [FramesFunction]

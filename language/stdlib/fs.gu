@@ -1,3 +1,4 @@
+# std:fs: files and folders: read, write, list, copy, rename, remove and stream.
 import "std:types"
 pub import "std:http_types"
 

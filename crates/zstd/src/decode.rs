@@ -1093,6 +1093,9 @@ pub struct DecodeOptions<'a> {
     pub limit: u64,
     pub max_window_log: u32,
     pub dictionary: Option<&'a Dictionary>,
+    /// With a `flush`: hand over each block as soon as it is decoded, before asking for more input,
+    /// for data that arrives slowly.
+    pub prompt: bool,
 }
 
 pub type Flush<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>;
@@ -1159,11 +1162,13 @@ pub fn decode_frames<I: Input>(
                 )
             });
         }
-        // The header is at most 18 bytes.
-        let header = {
-            let bytes = input.peek(18)?;
+        // The header is at most 18 bytes; no more of it is asked for than it has.
+        let mut wanted = if options.prompt { 6 } else { 18 };
+        let header = loop {
+            let bytes = input.peek(wanted)?;
             match parse_frame_header(bytes)? {
-                Some(header) => header,
+                Some(header) => break header,
+                None if wanted < 18 && bytes.len() >= wanted => wanted += 1,
                 None => return Err(truncated("the zstd data ends inside a frame header")),
             }
         };
@@ -1217,6 +1222,8 @@ pub fn decode_frames<I: Input>(
         decoder.start_frame(dictionary);
         let mut hasher = header.checksum.then(|| Xxh64::new(0));
         let mut frame_flushed: u64 = 0;
+        // How much of `out.buf` the sink has been given.
+        let mut handed = 0;
         let window = header.window_size;
         loop {
             let block_header = input.take(3, "a block header")?;
@@ -1271,17 +1278,26 @@ pub fn decode_frames<I: Input>(
             if let Some(flush) = flush.as_mut() {
                 let held = out.pos;
                 let keep = window.max(1) as usize;
-                if last || held > 2 * keep + BLOCK_MAX {
-                    let upto = if last { held } else { held - keep };
-                    if upto > 0 {
-                        flush(&out.buf[..upto])?;
-                        if let Some(hasher) = hasher.as_mut() {
-                            hasher.update(&out.buf[..upto]);
-                        }
-                        out.buf.copy_within(upto..held, 0);
-                        out.pos = held - upto;
-                        frame_flushed += upto as u64;
+                let drop = if last {
+                    held
+                } else if held > 2 * keep + BLOCK_MAX {
+                    held - keep
+                } else {
+                    0
+                };
+                let give = if options.prompt { held } else { drop };
+                if give > handed {
+                    flush(&out.buf[handed..give])?;
+                    if let Some(hasher) = hasher.as_mut() {
+                        hasher.update(&out.buf[handed..give]);
                     }
+                    handed = give;
+                }
+                if drop > 0 {
+                    out.buf.copy_within(drop..held, 0);
+                    out.pos = held - drop;
+                    frame_flushed += drop as u64;
+                    handed -= drop;
                 }
             }
             if last {
@@ -1337,6 +1353,7 @@ pub fn decompress(
         limit,
         max_window_log,
         dictionary,
+        prompt: false,
     };
     let mut out = Out::new();
     decode_frames(&mut input, &options, None, data.len(), &mut out)?;
@@ -1357,6 +1374,7 @@ pub fn decompress_measured(
         limit,
         max_window_log,
         dictionary,
+        prompt: false,
     };
     let mut out = Out::new();
     let result = decode_frames(&mut input, &options, None, data.len(), &mut out);

@@ -1,0 +1,45 @@
+2026-03-05T00:02:08Z ERROR [auth] request 352 done took=820ms
+2026-03-05T00:10:48Z INFO [billing] request 918 done took=155ms
+  at handler.go:42
+2026-03-05T00:12:45Z INFO [billing] request 437 done took=788ms
+2026-03-05T00:23:58Z ERROR [auth] request 45 done took=620ms
+2026-03-05T00:30:54Z INFO [billing] request 735 done took=601ms
+2026-03-05T00:37:34Z WARN [billing] request 517 done took=242ms
+2026-03-05T00:40:09Z INFO [billing] request 7 done took=79ms
+2026-03-05T00:42:49Z INFO [auth] request 971 done took=203ms
+2026-03-05T09:00:00Z ERROR [auth] no duration here
+2026-03-05T00:44:55Z ERROR [billing] request 625 done took=270ms
+2026-03-05T00:52:55Z INFO [auth] request 888 done took=348ms
+
+2026-03-05T00:54:17Z WARN [billing] request 981 done took=142ms
+2026-03-05T00:56:23Z ERROR [billing] request 471 done took=891ms
+2026-03-05T00:58:53Z ERROR [auth] request 635 done took=831ms
+2026-03-05T01:13:16Z WARN [billing] request 649 done took=738ms
+2026-03-05T01:16:35Z INFO [billing] request 447 done took=265ms
+2026-03-05T01:18:07Z WARN [billing] request 11 done took=808ms
+2026-03-05T01:25:46Z ERROR [billing] request 20 done took=386ms
+2026-03-05T01:30:38Z INFO [auth] request 648 done took=643ms
+2026-03-05T01:32:53Z WARN [billing] request 361 done took=696ms
+2026-03-05T01:34:53Z WARN [billing] request 755 done took=502ms
+2026-03-05T01:34:57Z INFO [auth] request 977 done took=693ms
+2026-03-05T01:36:22Z INFO [billing] request 257 done took=644ms
+2026-03-05T01:43:58Z ERROR [billing] request 606 done took=616ms
+2026-03-05T01:45:50Z WARN [auth] request 372 done took=190ms
+2026-03-05T02:02:19Z WARN [billing] request 864 done took=610ms
+2026-03-05T09:00:00Z DEBUG [auth] noisy took=1ms
+2026-03-05T02:04:38Z WARN [billing] request 806 done took=387ms
+Traceback (most recent call last):
+2026-03-05T02:14:57Z INFO [auth] request 994 done took=583ms
+2026-03-05T02:24:47Z INFO [billing] request 512 done took=228ms
+2026-03-05T02:27:49Z WARN [auth] request 335 done took=192ms
+2026-03-05T02:28:59Z ERROR [auth] request 104 done took=616ms
+2026-03-05T02:30:25Z WARN [billing] request 691 done took=854ms
+2026-03-05T02:30:40Z INFO [billing] request 829 done took=877ms
+2026-03-05T02:36:06Z INFO [auth] request 344 done took=760ms
+2026-03-05T02:37:26Z INFO [billing] request 277 done took=231ms
+2026-03-05T02:41:13Z INFO [auth] request 542 done took=196ms
+2026-03-05T02:42:44Z WARN [auth] request 884 done took=286ms
+2026-03-05T02:53:36Z WARN [auth] request 825 done took=635ms
+2026-03-05T02:54:19Z WARN [auth] request 431 done took=299ms
+2026-03-05T02:55:09Z WARN [billing] request 354 done took=650ms
+2026-03-05T02:58:56Z ERROR [billing] request 429 done took=582ms

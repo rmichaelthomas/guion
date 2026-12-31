@@ -1,0 +1,245 @@
+-- signing in
+trusting disable: Some(trusting) tls Some(false) false
+true
+trusting prefer: Some(trusting) tls Some(true) true
+true
+trusting require: Some(trusting) tls Some(true) true
+true
+clear disable: Some(clear) tls Some(false) false
+true
+clear prefer: Some(clear) tls Some(true) true
+true
+clear require: Some(clear) tls Some(true) true
+true
+hashed disable: Some(hashed) tls Some(false) false
+true
+hashed prefer: Some(hashed) tls Some(true) true
+true
+hashed require: Some(hashed) tls Some(true) true
+true
+scram disable: Some(scram) tls Some(false) false
+true
+scram prefer: Some(scram) tls Some(true) true
+true
+scram require: Some(scram) tls Some(true) true
+true
+tls_only disable: E_POSTGRES_SERVER 28000
+tls_only prefer: Some(tls_only) tls Some(true) true
+true
+tls_only require: Some(tls_only) tls Some(true) true
+true
+hashed with a wrong password: E_POSTGRES_SERVER 28P01
+hashed with none: E_POSTGRES_AUTH: the server asks for a password
+scram with a wrong password: E_POSTGRES_SERVER 28P01
+scram with none: E_POSTGRES_AUTH: the server asks for a password
+clear with a wrong password: E_POSTGRES_SERVER 28P01
+clear with none: E_POSTGRES_AUTH: the server asks for a password
+an authority nobody knows: E_TLS_CERTIFICATE: TLS handshake failed: certificate rejected: UnknownIssuer
+a known authority: Some(scram) tls Some(true) true
+true
+by name: Some(scram) tls Some(true) true
+true
+bound to the channel: Some(scram) tls Some(true) true
+true
+not bound: Some(scram) tls Some(true) true
+true
+MD5 where binding is required: E_POSTGRES_AUTH: channel binding is required, and the server signs in without it
+trust where binding is required: E_POSTGRES_AUTH: channel binding is required, and the server signs in without it
+binding without TLS: E_POSTGRES_TLS: channel binding needs TLS, and the connection is not under it
+no certificate: E_POSTGRES_SERVER 28000
+a certificate: Some(certified) tls Some(true) true
+true
+an unknown user: E_POSTGRES_SERVER 28000
+a test pg_catalog
+true
+-- values
+yes true
+no false
+i2 E_POSTGRES_TYPE: column `i2` is not a boolean: its type has the OID 21
+i2 32767
+i4 -2147483648
+i8 9223372036854775807
+o 4294967295
+n E_POSTGRES_TYPE: column `n` is not an integer: its type has the OID 1700
+twice E_POSTGRES_COLUMN: two columns are called `twice`: give one another name with AS
+missing E_POSTGRES_COLUMN: no column is called `missing`
+f4 0.1
+f8 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001
+nan E_POSTGRES_VALUE: column `nan`: a Float64 cannot be NaN
+n Decimal(12345678901234567890123456789, -9)
+i8 Decimal(9223372036854775807, 0)
+wide E_POSTGRES_VALUE: column `wide`: the number has more than the 34 digits a Decimal keeps: postgres_text reads it
+round Decimal(1, 39)
+inf E_POSTGRES_VALUE: column `inf`: a Decimal cannot be Infinity
+v héllo
+c ab  
+n 12345678901234567890.1234567890
+d 2026-02-28
+iv 1 day 02:03:04
+nm x
+odd "name a
+b Bytes(3)
+empty Bytes(0)
+00ff10
+d Date(2026, 2, 28)
+bc E_POSTGRES_VALUE: column `bc`: a Date cannot be 0044-03-15 BC
+never E_POSTGRES_VALUE: column `never`: a Date cannot be infinity
+ts E_POSTGRES_TYPE: column `ts` is not a date: its type has the OID 1114
+ts LocalDateTime(2026, 2, 28, 23, 59, 59, 1)
+tz E_POSTGRES_TYPE: column `tz` is not a timestamp without time zone: its type has the OID 1184
+tz Instant(-500000)
+u 7d444840-9dc0-11d1-b245-5ffdce74fad2
+j {"a":[1,2.50]}
+jb {"b":null}
+Asia/Kolkata Instant(-2745446399750000)
+Asia/Kolkata Instant(1782907200000000)
+America/New_York Instant(-2745446399750000)
+America/New_York Instant(1782907200000000)
+UTC Instant(-2745446399750000)
+UTC Instant(1782907200000000)
+escaped Bytes(5)
+00ff105c61
+German E_POSTGRES_VALUE: column `d`: a Date cannot be 28.02.2026
+b [Some(true), None, Some(false)]
+i [Some(1), Some(2), None]
+none []
+gone NULL
+square E_POSTGRES_VALUE: column `square`: the array has more than one dimension: postgres_array reads it
+shifted [Some(5), Some(6)]
+plain E_POSTGRES_TYPE: column `plain` is not an array of integers: its type has the OID 23
+t E_POSTGRES_TYPE: column `t` is not an array of integers: its type has the OID 1009
+f [Some(0.5), Some(-1)]
+n [Some(Decimal(11, -1))]
+i [Some(Decimal(1, 0)), Some(Decimal(2, 0)), None]
+t [Some(a,b), Some(c"d), Some(e\f), Some(), Some(NULL), None, Some({x}), Some( é )]
+d [Some(2026-01-02)]
+y [Some(Bytes(1))]
+d [Some(Date(2026, 1, 2))]
+ts [Some(LocalDateTime(2026, 1, 2, 3, 4, 5, 0))]
+tz [Some(Instant(1767323045000000))]
+u [Some(7d444840-9dc0-11d1-b245-5ffdce74fad2)]
+j [Some({"a":"b"})]
+square PostgresArray([2, 2], [1, 1], [Some(1), Some(2), Some(3), Some(4)])
+shifted PostgresArray([2], [0], [Some(5), Some(6)])
+i E_POSTGRES_TYPE: column `i` is not an integer: its type has the OID 1007
+-- kept
+14
+INSERT 0 1
+1
+23505 ERROR kept kept_pkey Key (id)=(1) already exists.
+E_POSTGRES_ARGUMENT: the statement takes 14 values, not 1
+E_POSTGRES_SERVER 26000
+true
+-9223372036854775808
+0.1
+true
+tab	line
+back\slash 'quote' $1 é 😀
+[0, 92, 39, 255]
+Date(1999, 12, 31)
+LocalDateTime(2026, 1, 2, 3, 4, 5, 60)
+Instant(-1)
+7d444840-9dc0-11d1-b245-5ffdce74fad2
+{"k":[1,"é",null]}
+[Some(a,b), Some(q"\), None, Some(NULL), Some()]
+[Some(1), None, Some(-3)]
+2
+-- failures
+[selec 1] E_POSTGRES_SERVER 42601 at 1
+[select * from nowhere] E_POSTGRES_SERVER 42P01 at 15
+[select 1/0] E_POSTGRES_SERVER 22012 at 0
+[select $1] E_POSTGRES_SERVER 08P01 at 0
+[]  0
+[select 1; select 2] E_POSTGRES_SERVER 42601 at 0
+[copy kept to stdout] E_POSTGRES_STATE: the statement gives data: use postgres_copy_out at 0
+[copy kept from stdin] E_POSTGRES_STATE: the statement takes data: use postgres_copy_in at 0
+[select 'é' ||| 1] E_POSTGRES_SERVER 42883 at 12
+E_POSTGRES_SERVER 42P18
+E_POSTGRES_ARGUMENT: PostgreSQL's text holds no NUL; sql_blob does
+ZZ001 told more try s t c d k | PL/pgSQL function inline_code_block line 1 at RAISE
+in step
+-- several
+SELECT 2 2 2 1 0 idle
+CREATE TABLE 0 0 0 0 idle
+INSERT 0 3 3 0 0 0 idle
+DO 0 0 0 1 idle
+SELECT 0 0 0 1 0 idle
+hello 5
+1
+E_POSTGRES_SERVER 22012
+3
+-- transactions
+open
+1
+idle
+0
+E_POSTGRES_SERVER 25006
+E_POSTGRES_ROLLED_BACK: a statement of the transaction had failed, so the server rolled it back
+2
+E_POSTGRES_SERVER 22P02
+2
+false
+-- streams
+2
+312512500 in 26 batches
+2 2 2 4
+true
+other
+E_POSTGRES_SERVER 34000
+E_POSTGRES_SERVER 42703
+E_POSTGRES_STATE: the statement is a COPY: use postgres_copy_in or postgres_copy_out
+E_POSTGRES_STATE: the statement is a COPY: use postgres_copy_in or postgres_copy_out
+1
+1
+E_POSTGRES_SERVER 22012
+0 true 3
+-- copies
+20001
+20001 20000 \N true
+true
+[Some(7), Some(line 7	\ 
+ é), Some(\x075c)]
+[None, Some(\N), None]
+10
+1
+E_POSTGRES_SERVER 22P02
+E_POSTGRES_SERVER 22P04
+20002
+E_POSTGRES_STATE: the statement is not `copy ... from stdin`
+E_POSTGRES_STATE: the statement is not `copy ... from stdin`
+E_POSTGRES_STATE: the statement is not `copy ... from stdin`
+E_POSTGRES_SERVER 42P01
+E_POSTGRES_STATE: the statement is not `copy ... from stdin`
+E_POSTGRES_STATE: the statement is not `copy ... to stdout`
+E_POSTGRES_STATE: the statement is not `copy ... to stdout`
+E_POSTGRES_SERVER 22012
+in step
+-- binary
+binary E_POSTGRES_TYPE: column `n` is in the server's binary form, which only `values` gives
+[0, 0, 1, 2]
+-- channels
+None
+news "of the day" é 1 true
+1
+None
+E_POSTGRES_SERVER 57P01
+E_POSTGRES_CLOSED
+-- stopping
+true
+E_POSTGRES_SERVER 57014
+usable
+true
+E_POSTGRES_SERVER 57014
+usable
+E_POSTGRES_SERVER 57014
+usable
+-- limits
+E_POSTGRES_LIMIT: a message of 3006 bytes is over max_message, 2000
+E_POSTGRES_CLOSED
+E_POSTGRES_LIMIT
+E_POSTGRES_STATE: a COPY was not finished; the connection is closed
+E_POSTGRES_CLOSED
+E_POSTGRES_PROTOCOL: a message came out of turn
+E_POSTGRES_CLOSED
+E_POSTGRES_STATE: client_encoding became LATIN1; Guion's text is UTF-8, so the connection is closed
+-- end

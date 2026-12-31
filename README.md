@@ -27,7 +27,7 @@
 
 Guion (say GUY-on) is a programming language for everyday work: scripts, command-line tools, data processing, web requests, and full applications. It aims to be easy to read, hard to get wrong, and fast to run.
 
-Guion is young. Version 0.17.0 is out for Linux, macOS (Apple Silicon and Intel) and Windows, with a written [stability policy](docs/stability-policy.md) for what stays compatible between releases. The language is still changing between minor releases. Every speed and quality claim the project makes is measured, and the results are published with their raw data, including the places where Guion still falls short.
+Guion is young. Version 0.18.0 is out for Linux, macOS (Apple Silicon and Intel) and Windows, with a written [stability policy](docs/stability-policy.md) for what stays compatible between releases. The language is still changing between minor releases. Every speed and quality claim the project makes is measured, and the results are published with their raw data, including the places where Guion still falls short.
 
 ## A first look
 
@@ -91,7 +91,7 @@ It picks the archive for your machine, checks its checksum and installs under `~
 
 ### Download an archive
 
-Every archive is on the [v0.17.0 release](https://github.com/rmichaelthomas/guion/releases/tag/v0.17.0) with a matching `.sha256` file. You don't need Rust or Python installed.
+Every archive is on the [v0.18.0 release](https://github.com/rmichaelthomas/guion/releases/tag/v0.18.0) with a matching `.sha256` file. You don't need Rust or Python installed.
 
 | Machine | Archive |
 |---|---|
@@ -152,7 +152,7 @@ Earlier tests on a Mac found Guion 2.7× faster on the Richards benchmark and fa
 
 Python is mature and widely used. Here is where it's still ahead of Guion today:
 
-- **Libraries and packages.** Guion ships 92 standard-library modules, including JSON, CSV, TOML, XML, mail, SQLite, HTTP, files, text, time, random and regex, plus a package manager and a package registry with a signed log. The registry is live and holds four packages: `frames` (`guion add frames`), `web` (`guion add web --approve-capabilities`), `beacons` (`guion add beacons --approve-capabilities`) and `plots`, charts as SVG (`guion add plots`).
+- **Libraries and packages.** Guion ships 94 standard-library modules, including JSON, CSV, TOML, XML, mail, SQLite, HTTP, files, text, time, random and regex, plus a package manager and a package registry with a signed log. The registry is live and holds four packages: `frames` (`guion add frames`), `web` (`guion add web --approve-capabilities`), `beacons` (`guion add beacons --approve-capabilities`) and `plots`, charts as SVG (`guion add plots`).
 - **Arrays and data science.** Guion has native n-dimensional arrays and a first-party `frames` data-frame library, but both are young. In the committed reports on one Apple M1 Pro, `frames` finishes five tested CSV workloads before pandas does end to end (mostly because pandas takes about 0.27 s to load). On compute alone, against pandas 3.1.1 and NumPy 2.5.4 and with a development build of 0.9.1, Guion is ahead on four tests: reading a 1,000,000-row CSV takes 0.77 times what pandas takes (for repeated reads in one process; the first read in a process measured 0.93), element-wise maths 0.77 times what NumPy takes, summing 0.83 times, and sorting a million numbers 0.68 times. Matrix multiplication takes 1.96 times what NumPy takes: Guion uses only documented processor instructions, while NumPy's library on Apple M1 to M3 uses an undocumented matrix unit ([speed report](evaluation/completion/results/2026-11-25-speed-report.md)). Against other interpreters on the same machine, Guion was faster than CPython 3.14.7 and free-threaded CPython 3.14.10 on all 10 small programs tried and on bare start-up (array work written as plain Python loops, without NumPy, and short scripts dominated by start-up), and faster than PyPy 3.11.17 on all 10 programs and on start-up (the array loop program, where PyPy had been faster, now takes 0.44 of PyPy's time) ([comparison](evaluation/development/interpreters/README.md)).
 - **Long-term stability.** There is a written [stability policy](docs/stability-policy.md), but Guion is pre-1.0 with a short track record, and the Intel Mac and Windows builds are new and lightly tested.
 
@@ -161,7 +161,7 @@ Python is mature and widely used. Here is where it's still ahead of Guion today:
 - [Getting started](docs/getting-started.md)
 - [Language and command reference](docs/reference.md)
 - [Language specification](language/spec.md)
-- [Guide for AI coding assistants](docs/agents/start-here.md) and [runnable recipes](docs/agents/recipes.md)
+- [Guide for AI coding assistants](docs/agents/start-here.md), the one-page [core reference](docs/agents/guion-core.md) and [runnable recipes](docs/agents/recipes.md)
 - [Architecture](docs/architecture.md)
 - [Browser WebAssembly interface](docs/browser-wasm-abi/README.md)
 - [Compatibility and migration](docs/compatibility-and-migrations.md)

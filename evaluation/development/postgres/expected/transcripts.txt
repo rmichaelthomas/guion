@@ -1,0 +1,97 @@
+channel: "UTF8 | SELECT 1 [] idle pg_notify:2278 told news=one"
+  546 pauses, 547 ends, 100 changes
+copy: "UTF8 | 2 | 1\tone\n2\t\\N\n | ! E_POSTGRES_SERVER 22P02 invalid input syntax for type integer: \"x\" COPY c, line 1, column a: \"x\""
+  701 pauses, 702 ends, 100 changes
+prepared: "UTF8 | [20] next | SELECT 1 [42] idle next:20"
+  565 pauses, 566 ends, 100 changes
+query: "UTF8 | SELECT 1 [5,é,NULL] idle a:23 b:25 c:25 | ! E_POSTGRES_SERVER 42P01 relation \"nowhere\" does not exist at 15 | 3"
+  773 pauses, 774 ends, 100 changes
+rows: "UTF8 | 2 false | 2 false | 1 true"
+  566 pauses, 567 ends, 100 changes
+several: "UTF8 | SELECT 1 [1] idle x:23 | DO [] idle notice hello | SELECT 1 [b,2.5] idle y:25 z:1700"
+  704 pauses, 705 ends, 100 changes
+transaction: "UTF8 | ! E_POSTGRES_SERVER 22012 division by zero | ! E_POSTGRES_ROLLED_BACK  a statement of the transaction had failed, so the server rolled it back"
+  548 pauses, 549 ends, 100 changes
+greeting, another protocol: ! E_POSTGRES_LIMIT  a message of 1414811691 bytes is over max_message, 1048576
+greeting, nothing: ! E_POSTGRES_CLOSED  the server closed the connection
+greeting, a length below 4: ! E_POSTGRES_PROTOCOL  the other end does not speak PostgreSQL's protocol
+greeting, a length of 2 GB: ! E_POSTGRES_LIMIT  a message of 2147483643 bytes is over max_message, 1048576
+greeting, a length of 4 GB: ! E_POSTGRES_LIMIT  a message of 4294967291 bytes is over max_message, 1048576
+greeting, a password in the clear, none given: ! E_POSTGRES_AUTH  the server asks for a password
+greeting, Kerberos: ! E_POSTGRES_AUTH  the server asks for a way of signing in that is not offered here (number 2)
+greeting, GSSAPI: ! E_POSTGRES_AUTH  the server asks for a way of signing in that is not offered here (number 7)
+greeting, SSPI: ! E_POSTGRES_AUTH  the server asks for a way of signing in that is not offered here (number 9)
+greeting, a request of no kind: ! E_POSTGRES_PROTOCOL  a request to sign in cannot be read
+greeting, SCRAM's second message first: ! E_POSTGRES_PROTOCOL  a message of SCRAM came out of turn
+greeting, SCRAM's last message first: ! E_POSTGRES_PROTOCOL  a message of SCRAM came out of turn
+greeting, ready before signed in: ! E_POSTGRES_PROTOCOL  a message came out of turn while signing in
+greeting, a key before signed in: ! E_POSTGRES_PROTOCOL  a message came out of turn while signing in
+greeting, a short key: ! E_POSTGRES_PROTOCOL  the key for cancelling cannot be read
+greeting, an error without an end: ! E_POSTGRES_PROTOCOL  an error cannot be read
+greeting, an error with half a field: ! E_POSTGRES_PROTOCOL  an error cannot be read
+greeting, a fatal error: ! E_POSTGRES_SERVER 53300 too many
+greeting, another encoding: ! E_POSTGRES_STATE  client_encoding became LATIN1; Guion's text is UTF-8, so the connection is closed
+greeting, a parameter without a value: ! E_POSTGRES_PROTOCOL  a parameter's status cannot be read
+greeting, a newer protocol refused, then welcome: ! E_POSTGRES_SERVER 00000 the client is signed in
+statement, a row before its columns: ! E_POSTGRES_PROTOCOL  a row cannot be read
+statement, a row of too many values: ! E_POSTGRES_PROTOCOL  a row cannot be read
+statement, a value past the end of its row: ! E_POSTGRES_PROTOCOL  a row cannot be read
+statement, a value of a negative length: ! E_POSTGRES_PROTOCOL  a row cannot be read
+statement, a row with more after its values: ! E_POSTGRES_PROTOCOL  a row cannot be read
+statement, an empty row message: ! E_POSTGRES_PROTOCOL  a row cannot be read
+statement, a row of 1 GB: ! E_POSTGRES_LIMIT  a message of 1073741819 bytes is over max_message, 67108864
+statement, columns that are not there: ! E_POSTGRES_PROTOCOL  the columns cannot be read
+statement, columns without a count: ! E_POSTGRES_PROTOCOL  the columns cannot be read
+statement, a column's name without an end: ! E_POSTGRES_PROTOCOL  the columns cannot be read
+statement, a command without an end: ! E_POSTGRES_PROTOCOL  the end of a command cannot be read
+statement, a state that is none: ! E_POSTGRES_PROTOCOL  the server's state cannot be read
+statement, a state of two bytes: ! E_POSTGRES_PROTOCOL  the server's state cannot be read
+statement, a message of no kind: ! E_POSTGRES_PROTOCOL  the other end does not speak PostgreSQL's protocol
+statement, a request to sign in: ! E_POSTGRES_PROTOCOL  a message came out of turn
+statement, a piece of a COPY: ! E_POSTGRES_PROTOCOL  a message came out of turn
+statement, an error, then nothing: ! E_POSTGRES_SERVER 57P01 going away
+statement, a notice that cannot be read: ! E_POSTGRES_PROTOCOL  a notice cannot be read
+statement, a notification that cannot be read: ! E_POSTGRES_PROTOCOL  a notification cannot be read
+statement, a position that is no number: ! E_POSTGRES_PROTOCOL  an error cannot be read
+statement, types that are not there: ! E_POSTGRES_PROTOCOL  the parameters' types cannot be read
+TLS prefer, answer 'N': ! E_POSTGRES_CLOSED  the server closed the connection
+TLS require, answer 'N': ! E_POSTGRES_TLS  the server does not offer TLS
+TLS verify-full, answer 'N': ! E_POSTGRES_TLS  the server does not offer TLS
+TLS require, answer 'E': ! E_POSTGRES_PROTOCOL  the other end does not speak PostgreSQL's protocol
+TLS prefer, answer 'H': ! E_POSTGRES_PROTOCOL  the other end does not speak PostgreSQL's protocol
+TLS prefer, answer '': ! E_POSTGRES_CLOSED  the server closed the connection
+TLS require, answer 'S': ! E_TLS_HANDSHAKE  TLS handshake failed: unexpected end of file
+TLS require, answer 'S' and more: ! E_TLS_HANDSHAKE  TLS handshake failed: received corrupt message of type InvalidContentType
+TLS prefer, answer 'N': ! E_POSTGRES_TLS  the server asks for the password in the clear, and the connection is not under TLS
+TLS prefer, answer 'N': ! E_POSTGRES_PROTOCOL  a request to sign in cannot be read
+TLS prefer, answer 'N': ! E_POSTGRES_PROTOCOL  the server asked for the password twice
+TLS prefer, answer 'N': ! E_POSTGRES_AUTH  the server offers no way of signing in that is known here: SCRAM-SHA-256-PLUS
+TLS prefer, answer 'N': ! E_POSTGRES_AUTH  the server offers no way of signing in that is known here: PLAIN
+SCRAM, pencil: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, I\xadX: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \xaa: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \u2168: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, a\xa0b: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \u06271: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, e\u0301: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \xaa\x07: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \xaa\U0001f600: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \u05d0\xaa: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \xad: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, \xaa\ue000: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, p\xe4ss, =: ! E_POSTGRES_SERVER 00000 the client is signed in
+SCRAM, another nonce: ! E_POSTGRES_AUTH  the server's SCRAM challenge is not an answer to ours
+SCRAM, our nonce and nothing more: ! E_POSTGRES_AUTH  the server's SCRAM challenge is not an answer to ours
+SCRAM, no rounds: ! E_POSTGRES_AUTH  the server's SCRAM challenge asks for no work, or for too much
+SCRAM, a thousand million rounds: ! E_POSTGRES_AUTH  the server's SCRAM challenge asks for no work, or for too much
+SCRAM, rounds that are no number: ! E_POSTGRES_AUTH  the server's SCRAM challenge cannot be read
+SCRAM, a salt that is not base64: ! E_POSTGRES_AUTH  the server's SCRAM challenge cannot be read
+SCRAM, no salt: ! E_POSTGRES_AUTH  the server's SCRAM challenge asks for no work, or for too much
+SCRAM, an extension: ! E_POSTGRES_AUTH  the server's SCRAM challenge cannot be read
+SCRAM, nothing: ! E_POSTGRES_AUTH  the server's SCRAM challenge cannot be read
+SCRAM, a wrong proof: ! E_POSTGRES_AUTH  the server did not prove that it knows the password
+SCRAM, a short proof: ! E_POSTGRES_AUTH  the server did not prove that it knows the password
+SCRAM, an error for a proof: ! E_POSTGRES_AUTH  the server did not prove that it knows the password
+SCRAM, no text in the last message: ! E_POSTGRES_AUTH  the server did not prove that it knows the password
+SCRAM, no proof: ! E_POSTGRES_AUTH  the server did not prove that it knows the password
+SCRAM, wrong password: ! E_POSTGRES_SERVER 28P01 wrong password

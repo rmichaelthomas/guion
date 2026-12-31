@@ -1,0 +1,233 @@
+import "std:types"
+import "std:text"
+import "std:encoding"
+
+# The values of the models package: the client, the request, the response, errors and events, and
+# the functions that build them. Nothing here touches the network.
+
+# A client. `format` is "anthropic" (the Messages API) or "openai" (chat completions, which many
+# other providers and local servers also speak). The key is held inside a function value, so a
+# client cannot be printed, turned into JSON or written to a file: the compiler refuses
+# (E_FN_NOT_SERIALIZABLE). Build one with anthropic_client, openai_client or model_client, then
+# change fields with `set client.timeout_ms = 120000`.
+pub record ModelClient:
+    format: Text
+    base_url: Text
+    key_source: fn() -> Text
+    # Extra request headers. A recorded tape leaves out the values of those whose names say they are
+    # secret (x-api-key, anything ending in -key, -token or -secret, ...) and keeps the others.
+    headers: Map[Text, Text]
+    # The deadline of one non-streaming request. The effective deadline is the smaller of this and
+    # [network].timeout_ms in guion.toml (15000 when that is not set).
+    timeout_ms: Int
+    # Streaming only. The answer has to begin within the two together, and nothing may be silent for
+    # longer than idle_timeout_ms after that. [network].timeout_ms in guion.toml (15000 when that is
+    # not set) shortens each wait that is longer.
+    connect_timeout_ms: Int
+    idle_timeout_ms: Int
+    max_retries: Int
+    retry_base_ms: Int
+    # A retry is not made when the server asks for a longer wait than this.
+    retry_max_ms: Int
+    # The anthropic-version header. Unused by the openai format.
+    api_version: Text
+    # The name of the output limit in an openai request. Some servers only know "max_tokens".
+    openai_max_tokens_field: Text
+    # Ask an openai stream for token counts (stream_options). Some servers refuse the field.
+    openai_stream_usage: Bool
+    # A stream longer than this many bytes is stopped (E_MODEL_TOO_LARGE), as is one longer than
+    # [network].max_stream_bytes (67108864 when that is not set).
+    max_stream_bytes: Int
+    # Certificate authorities trusted for streaming, besides the built-in ones (PEM, "" for none).
+    extra_ca_pem: Text
+    # A key is sent over plain http only to this machine, unless this is true.
+    allow_plain_http: Bool
+
+fn mdl_key_holder(key: Text) -> fn() -> Text:
+    return fn() -> Text: key
+
+pub fn model_client(format: Text, base_url: Text, key: Text) -> ModelClient:
+    return ModelClient(format, base_url, mdl_key_holder(key), {}, 600000, 10000, 30000, 2, 500, 60000, "2026-10-21", "max_completion_tokens", true, 67108864, "", false)
+
+pub fn anthropic_client(key: Text) -> ModelClient:
+    return model_client("anthropic", "https://api.anthropic.com", key)
+
+pub fn openai_client(key: Text) -> ModelClient:
+    return model_client("openai", "https://api.openai.com/v1", key)
+
+# The key in ANTHROPIC_API_KEY or OPENAI_API_KEY. Needs [environment].variables in guion.toml to
+# name it. A recorded tape keeps the values of environment reads: also add the name to
+# [record] redact. For another variable, call env yourself and pass the text to the client.
+pub fn anthropic_env_key() -> Result[Text, ModelError]:
+    return mdl_key_of(env("ANTHROPIC_API_KEY"), "ANTHROPIC_API_KEY")
+
+pub fn openai_env_key() -> Result[Text, ModelError]:
+    return mdl_key_of(env("OPENAI_API_KEY"), "OPENAI_API_KEY")
+
+fn mdl_key_of(found: Option[Text], name: Text) -> Result[Text, ModelError]:
+    match found:
+        Some(value):
+            if text_trim(value) != "":
+                return Ok(text_trim(value))
+            return Err(mdl_error("E_MODEL_KEY", f"the environment variable {name} is empty"))
+        None:
+            return Err(mdl_error("E_MODEL_KEY", f"the environment variable {name} is not set, or guion.toml does not grant it"))
+
+# Errors. `code` is one of E_MODEL_HTTP (any other error answer), E_MODEL_RATE_LIMIT,
+# E_MODEL_OVERLOADED, E_MODEL_TIMEOUT, E_MODEL_NETWORK, E_MODEL_DENIED, E_MODEL_MALFORMED,
+# E_MODEL_TOO_LARGE, E_MODEL_STREAM (cut off or ended early), E_MODEL_REQUEST (the request was
+# refused before sending), E_MODEL_KEY and E_MODEL_STEPS. `status` is 0 with no HTTP answer,
+# `error_type` is the provider's own name, `retry_after_ms` is -1 when the server gave none.
+pub record ModelError:
+    code: Text
+    status: Int
+    error_type: Text
+    message: Text
+    retry_after_ms: Int
+    request_id: Text
+
+pub fn mdl_error(code: Text, message: Text) -> ModelError:
+    return ModelError(code, 0, "", message, -1, "")
+
+# The key never leaves in an error, even when a server echoes it back.
+pub fn mdl_scrub(error: ModelError, key: Text) -> ModelError:
+    if len(key) < 4:
+        return error
+    var clean = error
+    set clean.message = text_replace(clean.message, key, "<key>")
+    set clean.error_type = text_replace(clean.error_type, key, "<key>")
+    set clean.request_id = text_replace(clean.request_id, key, "<key>")
+    return clean
+
+# One piece of a message: kind "text", "image" (media_type and base64 data) or "image_url" (data is
+# the address).
+pub record ModelPart:
+    kind: Text
+    text: Text
+    media_type: Text
+    data: Text
+
+pub fn text_part(text: Text) -> ModelPart:
+    return ModelPart("text", text, "", "")
+
+# An image the request carries. `media_type` is image/jpeg, image/png, image/gif or image/webp.
+pub fn image_part(media_type: Text, data: Bytes) -> ModelPart:
+    return ModelPart("image", "", media_type, base64_encode(data))
+
+# An image the provider fetches itself.
+pub fn image_url_part(url: Text) -> ModelPart:
+    return ModelPart("image_url", "", "", url)
+
+# The answer to one tool call.
+pub record ModelToolResult:
+    id: Text
+    content: Text
+    is_error: Bool
+
+# role is "user", "assistant" or "tool_results". `raw` holds a model reply exactly as it came, so
+# that it goes back unchanged (thinking blocks included).
+pub record ModelMessage:
+    role: Text
+    parts: List[ModelPart]
+    raw: Json
+    results: List[ModelToolResult]
+
+pub record ModelTool:
+    name: Text
+    description: Text
+    schema: Json
+    strict: Bool
+
+pub record ModelRequest:
+    model: Text
+    max_tokens: Int
+    system: Text
+    messages: List[ModelMessage]
+    temperature: Option[Float64]
+    stop_sequences: List[Text]
+    tools: List[ModelTool]
+    # "" (not sent), "auto", "none", "any" (some tool must be called) or "tool" (tool_name must be).
+    tool_choice: Text
+    tool_name: Text
+    # A JSON schema the answer must follow, or json_null() for free text.
+    output_schema: Json
+    output_name: Text
+    # Further members of the request body, for what this package does not model. A JSON object;
+    # its members replace those the package wrote.
+    extra: Json
+
+pub fn model_request(model: Text, max_tokens: Int) -> ModelRequest:
+    return ModelRequest(model, max_tokens, "", [], None, [], [], "", "", json_null(), "answer", json_object())
+
+pub fn request_system(request: ModelRequest, system: Text) -> ModelRequest:
+    var next = request
+    set next.system = system
+    return next
+
+fn mdl_add(request: ModelRequest, message: ModelMessage) -> ModelRequest:
+    var next = request
+    set next.messages = list_push(next.messages, message)
+    return next
+
+pub fn request_user(request: ModelRequest, text: Text) -> ModelRequest:
+    return mdl_add(request, ModelMessage("user", [text_part(text)], json_null(), []))
+
+pub fn request_user_parts(request: ModelRequest, parts: List[ModelPart]) -> ModelRequest:
+    return mdl_add(request, ModelMessage("user", parts, json_null(), []))
+
+# An assistant turn written by the program. For a turn the model wrote, use request_reply.
+pub fn request_assistant(request: ModelRequest, text: Text) -> ModelRequest:
+    return mdl_add(request, ModelMessage("assistant", [text_part(text)], json_null(), []))
+
+pub fn request_reply(request: ModelRequest, response: ModelResponse) -> ModelRequest:
+    return mdl_add(request, ModelMessage("assistant", [], response.message, []))
+
+pub fn request_tool_results(request: ModelRequest, results: List[ModelToolResult]) -> ModelRequest:
+    return mdl_add(request, ModelMessage("tool_results", [], json_null(), results))
+
+pub fn request_tool(request: ModelRequest, name: Text, description: Text, schema: Json) -> ModelRequest:
+    var next = request
+    set next.tools = list_push(next.tools, ModelTool(name, description, schema, false))
+    return next
+
+# One call the model asked for. `input_text` is the arguments as sent; `valid` is false when they
+# are not a JSON object (`input` is then json_null()).
+pub record ModelToolCall:
+    id: Text
+    name: Text
+    input: Json
+    input_text: Text
+    valid: Bool
+
+# Token counts as the provider reports them. Anthropic's input_tokens leaves out the cached ones;
+# the openai format's includes them.
+pub record ModelUsage:
+    input_tokens: Int
+    output_tokens: Int
+    cache_read_tokens: Int
+    cache_write_tokens: Int
+
+# `stop` is "end", "max_tokens", "stop_sequence", "tool_use", "refusal", "pause",
+# "context_window", "schema_failed", "content_filter" or "other"; `stop_raw` is the provider's word.
+# `message` is the assistant turn to send back, `raw` the whole answer. From a stream `raw` is a
+# rebuilt answer holding what the events carried.
+pub record ModelResponse:
+    id: Text
+    model: Text
+    text: Text
+    refusal: Text
+    tool_calls: List[ModelToolCall]
+    stop: Text
+    stop_raw: Text
+    usage: ModelUsage
+    message: Json
+    raw: Json
+
+# One step of a stream: kind "text", "thinking", "tool_start" (index, id, name), "tool_input"
+# (index, text: a piece of the arguments) or "done" (nothing more follows).
+pub record ModelEvent:
+    kind: Text
+    text: Text
+    index: Int
+    id: Text
+    name: Text

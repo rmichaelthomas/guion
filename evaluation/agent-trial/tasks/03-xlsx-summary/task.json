@@ -1,0 +1,12 @@
+{
+ "id": "03-xlsx-summary",
+ "title": "Markdown summary of an .xlsx workbook",
+ "max_turns": 35,
+ "tags": [
+  "files",
+  "spreadsheet"
+ ],
+ "needs": [
+  "std:workbook"
+ ]
+}

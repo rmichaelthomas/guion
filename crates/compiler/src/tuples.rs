@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 /// The hidden call a tuple written in the source parses to.
 pub(super) const TUPLE: &str = "%tuple";
+/// The value of type `Unit`, written `()`.
+pub(super) const UNIT_VALUE: &str = "%unit";
 /// Item `i` of a tuple of `n`, as `let a, b = t` reads it: the tuple, `i` and `n`.
 const ITEM: &str = "%item";
 /// The same for a tuple pattern of a `match`, which words a wrong type as a match does.
@@ -40,6 +42,14 @@ fn item_of(call: &str, tuple: &str, at: usize, count: usize, span: Span) -> Expr
 impl Parser {
     /// What follows a `(` in an expression: a grouped expression, or the items of a tuple.
     pub(super) fn group_or_tuple(&mut self, span: Span) -> Result<Expr, Diagnostic> {
+        if self.eat(")").is_some() {
+            return Ok(Expr::Call(
+                UNIT_VALUE.to_owned(),
+                Vec::new(),
+                Vec::new(),
+                span,
+            ));
+        }
         let first = self.expr(0)?;
         if !self.cur().is(",") {
             self.expect(")")?;
@@ -62,6 +72,13 @@ impl Parser {
 
     /// What follows a `(` where a type is written.
     pub(super) fn tuple_type(&mut self, span: Span) -> Result<Type, Diagnostic> {
+        if self.cur().is(")") {
+            return Err(diagnostic(
+                "E_SYNTAX",
+                "expected a type; the type with one value is written `Unit`, and `()` is that value",
+                span,
+            ));
+        }
         let mut items = vec![self.ty()?];
         while self.another(")") {
             items.push(self.ty()?);
@@ -69,9 +86,6 @@ impl Parser {
         self.expect(")")?;
         if items.len() == 1 {
             return Ok(items.remove(0));
-        }
-        if items.is_empty() {
-            return Err(diagnostic("E_SYNTAX", "expected a type", span));
         }
         Ok(Type::RecordApp("()".to_owned(), items))
     }
@@ -747,6 +761,10 @@ impl FnCompiler<'_> {
     ) -> Result<Option<Type>, Diagnostic> {
         match name {
             TUPLE => self.tuple(args, expected, span).map(Some),
+            UNIT_VALUE => {
+                self.emit(Op::Const(Value::Unit), span);
+                Ok(Some(Type::Unit))
+            }
             ITEM | MATCH_ITEM => {
                 let [value, Expr::Int(at, _), Expr::Int(count, _)] = args else {
                     unreachable!("the parser and the match lowering give three arguments");

@@ -566,3 +566,45 @@ fn a_repeat_offset_that_works_out_to_zero_is_corrupt() {
         "E_COMPRESS_CORRUPT"
     );
 }
+
+#[test]
+fn frames_that_arrive_in_pieces_decode_the_same() {
+    struct Trickle<'a>(&'a [u8], usize);
+    impl std::io::Read for Trickle<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let size = buffer.len().min(self.1).min(self.0.len());
+            buffer[..size].copy_from_slice(&self.0[..size]);
+            self.0 = &self.0[size..];
+            Ok(size)
+        }
+    }
+    let arriving = |data: &[u8], step| {
+        let mut out = Vec::new();
+        guion_vm_core::zstd::decompress_arriving(Trickle(data, step), 1 << 26, &mut |bytes| {
+            out.extend_from_slice(bytes);
+            Ok(())
+        })
+        .0
+        .map(|_| out)
+        .map_err(|error| error.code)
+    };
+    for (name, frame) in fuzz_frames() {
+        let whole = decompress(&frame, 1 << 26).map_err(|error| error.code);
+        for step in [1009, 1 << 17] {
+            assert!(arriving(&frame, step) == whole, "{name} by {step}");
+        }
+        for end in (0..frame.len()).step_by(1 + frame.len() / 40) {
+            assert_eq!(
+                arriving(&frame[..end], 1009).is_ok(),
+                decompress(&frame[..end], 1 << 26).is_ok(),
+                "{name} cut at {end}"
+            );
+        }
+    }
+    // Longer than its window many times over, so that history is dropped on the way.
+    let long: Vec<u8> = (0..3_000_000u32)
+        .map(|n| (n.wrapping_mul(n) >> 11) as u8)
+        .collect();
+    let packed = guion_vm_core::zstd::compress(&long, 1);
+    assert!(arriving(&packed, 4096) == Ok(long));
+}

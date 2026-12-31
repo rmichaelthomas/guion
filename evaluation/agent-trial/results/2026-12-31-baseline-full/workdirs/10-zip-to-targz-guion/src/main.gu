@@ -1,0 +1,88 @@
+# Repack the .txt files of a zip archive, upper-cased, into a .tar.gz.
+# The tar is built in memory so entry names are never touched by the filesystem
+# (which may fold case) and no directory entries or temporary files appear.
+import "std:compress"
+import "std:fs"
+import "std:text"
+import "std:zip"
+
+fn zeros(count: Int) -> Bytes:
+    var values: List[Int] = []
+    for i in range(count):
+        set values = values + [0]
+    return bytes_from_ints(values)
+
+# A text field padded with NUL bytes to its fixed width.
+fn field(value: Bytes, width: Int) -> Bytes:
+    return bytes_join([value, zeros(width - len(value))])
+
+# A NUL-terminated, zero-padded octal number.
+fn octal(value: Int, width: Int) -> Bytes:
+    var digits = int_to_text_radix(value, 8)
+    while len(digits) < width - 1:
+        set digits = "0" + digits
+    return field(bytes_from_text(digits), width)
+
+fn header(name: Bytes, size: Int, kind: Text) -> Bytes:
+    let before = bytes_join([field(name, 100), octal(420, 8), octal(0, 8), octal(0, 8), octal(size, 12), octal(0, 12)])
+    let after = bytes_join([bytes_from_text(kind), zeros(100), bytes_from_text("ustar"), zeros(1), bytes_from_text("00"), zeros(247)])
+    # The checksum is computed with its own field read as eight spaces.
+    var sum = 8 * 32
+    for byte in bytes_to_ints(before):
+        set sum = sum + byte
+    for byte in bytes_to_ints(after):
+        set sum = sum + byte
+    return bytes_join([before, octal(sum, 7), bytes_from_text(" "), after])
+
+fn block(name: Bytes, data: Bytes, kind: Text) -> Bytes:
+    return bytes_join([header(name, len(data), kind), data, zeros((512 - len(data) % 512) % 512)])
+
+# A pax record is "LENGTH path=NAME\n", where LENGTH counts itself.
+fn pax_path(name: Text) -> Bytes:
+    let body = " path=" + name + "\n"
+    let body_size = len(bytes_from_text(body))
+    var total = body_size + 1
+    while total != body_size + len(int_to_text(total)):
+        set total = body_size + len(int_to_text(total))
+    return bytes_from_text(int_to_text(total) + body)
+
+# Names that are long or not ASCII are carried by a pax extended header.
+fn tar_entry(name: Text, data: Bytes) -> Bytes:
+    let raw = bytes_from_text(name)
+    if len(raw) <= 100 and len(raw) == len(name):
+        return block(raw, data, "0")
+    let short = bytes_from_text("pax-entry")
+    return bytes_join([block(short, pax_path(name), "x"), block(short, data, "0")])
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 2:
+        eprint("usage: PROGRAM input.zip output.tar.gz")
+        return 2
+    let source = arguments[0]
+    let target = arguments[1]
+
+    var converted: Map[Text, Bytes] = {}
+    for entry in unwrap(zip_list(source)):
+        if entry.kind == "file" and text_ends_with(entry.name, ".txt"):
+            let data = unwrap(zip_read_entry(source, entry.name, entry.size))
+            match text_from_bytes(data):
+                Some(content):
+                    let name = text_slice(entry.name, 0, len(entry.name) - 4) + ".upper.txt"
+                    set converted[name] = bytes_from_text(text_upper(content))
+                None:
+                    eprint("not valid UTF-8: " + entry.name)
+                    return 1
+
+    var parts: List[Bytes] = []
+    var manifest = ""
+    for name in sort(map_keys(converted)):
+        set parts = parts + [tar_entry(name, converted[name])]
+        set manifest = manifest + name + " " + int_to_text(len(converted[name])) + "\n"
+    set parts = parts + [tar_entry("MANIFEST.txt", bytes_from_text(manifest)), zeros(1024)]
+
+    let writer = unwrap(fs_open_writer(target))
+    unwrap(fs_write_bytes(writer, gzip_compress(bytes_join(parts))))
+    unwrap(fs_close_writer(writer))
+    print("files=" + int_to_text(len(converted)))
+    return 0

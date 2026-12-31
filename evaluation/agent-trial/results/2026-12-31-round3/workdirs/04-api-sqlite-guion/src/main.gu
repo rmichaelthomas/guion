@@ -1,0 +1,106 @@
+import "std:sqlite"
+import "std:text"
+import "std:types"
+
+record Item:
+    id: Int
+    name: Text
+    category: Text
+    price_cents: Int
+
+record Page:
+    items: List[Item]
+    next_page: Option[Int]
+
+record Total:
+    count: Int
+    cents: Int
+
+fn parse_item(value: Json) -> Result[Item, JsonError]:
+    return Ok(Item(json_try_get_int(value, "id")?, json_try_get_text(value, "name")?, json_try_get_text(value, "category")?, json_try_get_int(value, "price_cents")?))
+
+fn parse_page(body: Text) -> Result[Page, JsonError]:
+    let root = json_parse(body)?
+    let entries = json_try_get(root, "items")?
+    var items: List[Item] = []
+    for i in range(0, json_len(entries)):
+        set items = list_push(items, parse_item(json_try_index(entries, i)?)?)
+    let following = json_try_get(root, "next_page")?
+    if json_is_null(following):
+        return Ok(Page(items, None))
+    return Ok(Page(items, Some(json_try_int(following)?)))
+
+fn fetch_items(base_url: Text) -> Result[List[Item], StdError]:
+    var base = base_url
+    if text_ends_with(base, "/"):
+        set base = text_slice(base, 0, len(base) - 1)
+    var items: List[Item] = []
+    var number = 1
+    while true:
+        match http_get(f"{base}/items?page={number}"):
+            Err(problem):
+                return Err(std_error(problem.code, f"page {number}: {problem.message}"))
+            Ok(body):
+                match parse_page(body):
+                    Err(problem):
+                        return Err(std_error(problem.code, f"page {number}: {problem.message}"))
+                    Ok(page):
+                        for item in page.items:
+                            set items = list_push(items, item)
+                        match page.next_page:
+                            None:
+                                break
+                            Some(following):
+                                set number = following
+    return Ok(items)
+
+fn store(path: Text, items: List[Item]) -> Result[Unit, StdError]:
+    let database = sqlite_open(path)?
+    let transaction = sqlite_begin(database)?
+    sqlite_execute(transaction, "CREATE TABLE items (id INTEGER, name TEXT, category TEXT, price_cents INTEGER)", [])?
+    for item in items:
+        sqlite_execute(transaction, "INSERT INTO items (id, name, category, price_cents) VALUES (?, ?, ?, ?)", [sql_integer(item.id), sql_text(item.name), sql_text(item.category), sql_integer(item.price_cents)])?
+    sqlite_commit(transaction)?
+    sqlite_close(database)?
+    return Ok(())
+
+fn summary(items: List[Item], minimum: Int) -> List[Text]:
+    var totals: Map[Text, Total] = {}
+    for item in items:
+        if item.price_cents >= minimum:
+            var total = Total(0, 0)
+            if item.category in totals:
+                set total = totals[item.category]
+            set totals[item.category] = Total(total.count + 1, total.cents + item.price_cents)
+    var lines: List[Text] = []
+    for category, total in totals:
+        set lines = list_push(lines, f"{category} count={total.count} total_cents={total.cents}")
+    return lines
+
+fn run(base_url: Text, path: Text, minimum: Int) -> Result[Unit, StdError]:
+    let items = fetch_items(base_url)?
+    store(path, items)?
+    for line in summary(items, minimum):
+        print(line)
+    return Ok(())
+
+fn main() -> Int:
+    let arguments = args()
+    if len(arguments) != 3:
+        eprint("usage: PROGRAM BASE_URL DATABASE MIN_PRICE_CENTS")
+        return 2
+    match text_parse_int(arguments[2]):
+        Err(_):
+            eprint("MIN_PRICE_CENTS must be an integer")
+            return 2
+        Ok(minimum):
+            match run(arguments[0], arguments[1], minimum):
+                Err(problem):
+                    eprint(f"{problem.code}: {problem.message}")
+                    return 1
+                Ok(_):
+                    return 0
+
+fn test_summary() -> Unit:
+    let items = [Item(1, "a", "office", 1000), Item(2, "b", "home", 999), Item(3, "c", "garden", 2000), Item(4, "d", "office", 1500)]
+    assert(summary(items, 1000) == ["garden count=1 total_cents=2000", "office count=2 total_cents=2500"])

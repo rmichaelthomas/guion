@@ -1,0 +1,9 @@
+{
+ "args": [
+  "--config",
+  "app.toml",
+  "list",
+  "--tag",
+  "public"
+ ]
+}

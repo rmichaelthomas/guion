@@ -1,0 +1,15 @@
+{
+ "id": "12-jwt",
+ "title": "Sign and verify HS256 tokens",
+ "max_turns": 40,
+ "tags": [
+  "crypto",
+  "json"
+ ],
+ "needs": [
+  "std:crypto",
+  "std:encoding",
+  "std:json",
+  "std:text"
+ ]
+}

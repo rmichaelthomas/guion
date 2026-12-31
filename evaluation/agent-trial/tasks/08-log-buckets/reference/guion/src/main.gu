@@ -1,0 +1,47 @@
+import "std:fs"
+import "std:regex"
+
+record Bucket:
+    info: Int
+    warn: Int
+    error: Int
+    max: Int
+
+fn added(bucket: Bucket, level: Text, took: Int) -> Bucket:
+    var slowest = bucket.max
+    if took > slowest:
+        set slowest = took
+    if level == "INFO":
+        return Bucket(bucket.info + 1, bucket.warn, bucket.error, slowest)
+    if level == "WARN":
+        return Bucket(bucket.info, bucket.warn + 1, bucket.error, slowest)
+    return Bucket(bucket.info, bucket.warn, bucket.error + 1, slowest)
+
+fn main() -> Int:
+    let pattern = "^(\\d{4}-\\d{2}-\\d{2}T\\d{2}):(\\d{2}):\\d{2}Z (INFO|WARN|ERROR) \\[[a-z]+\\] .* took=(\\d+)ms$"
+    let reader = unwrap(fs_open_lines(args()[0]))
+    var buckets: Map[Text, Bucket] = {}
+    var skipped = 0
+    var more = true
+    while more:
+        match unwrap(fs_next_line(reader)):
+            Some(line):
+                match unwrap(regex_find(pattern, line.text)):
+                    Some(groups):
+                        let minute = unwrap(text_parse_int(groups[2])) // 15 * 15
+                        var label = int_to_text(minute)
+                        if minute < 10:
+                            set label = "0" + label
+                        let key = f"{groups[1]}:{label}Z"
+                        var bucket = Bucket(0, 0, 0, 0)
+                        if key in buckets:
+                            set bucket = buckets[key]
+                        set buckets[key] = added(bucket, groups[3], unwrap(text_parse_int(groups[4])))
+                    None:
+                        set skipped = skipped + 1
+            None:
+                set more = false
+    for key, bucket in buckets:
+        print(f"{key} info={bucket.info} warn={bucket.warn} error={bucket.error} max_ms={bucket.max}")
+    print(f"skipped={skipped}")
+    return 0

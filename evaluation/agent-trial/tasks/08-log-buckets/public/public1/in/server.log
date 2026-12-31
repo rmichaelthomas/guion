@@ -1,0 +1,14 @@
+2026-03-05T09:06:31Z INFO [billing] request 702 done took=222ms
+2026-03-05T09:16:07Z ERROR [auth] request 540 done took=228ms
+2026-03-05T09:36:54Z ERROR [billing] request 566 done took=239ms
+2026-03-05T09:37:06Z WARN [auth] request 693 done took=225ms
+2026-03-05T09:41:34Z ERROR [billing] request 948 done took=23ms
+2026-03-05T09:44:28Z ERROR [auth] request 190 done took=645ms
+2026-03-05T09:57:53Z WARN [auth] request 760 done took=341ms
+2026-03-05T10:01:01Z ERROR [auth] request 310 done took=291ms
+  at handler.go:42
+2026-03-05T10:27:38Z ERROR [billing] request 603 done took=874ms
+2026-03-05T10:41:24Z INFO [billing] request 248 done took=762ms
+Traceback (most recent call last):
+2026-03-05T10:46:51Z ERROR [billing] request 680 done took=178ms
+2026-03-05T10:48:28Z WARN [billing] request 88 done took=450ms

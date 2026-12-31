@@ -166,3 +166,19 @@ fn before_labels(bytes: &[u8]) -> Vec<u8> {
         .to_bytes()
         .expect("no labels and nothing newer than format 105")
 }
+
+/// The getters from before format 102 follow array positions like the newer ones, and a path that
+/// leads nowhere says why instead of naming a type the value does have.
+#[test]
+fn every_getter_follows_array_positions() {
+    let out = stdout_of(
+        "toml-positions",
+        &format!(
+            "{HEAD}fn why(result: Result[Text, StdError]) -> Text:\n    match result:\n        Ok(text):\n            return text\n        Err(problem):\n            return problem.code + \": \" + problem.message\n\nfn main() -> Int:\n    let d = unwrap(toml_parse(\"a = [\\\"x\\\"]\\n\\n[[s]]\\nname = \\\"web\\\"\\nport = 80\\non = true\\ntags = [\\\"t\\\"]\\n\"))\n    print(why(toml_get_text(d, [\"a\", \"0\"])))\n    print(why(toml_get_text(d, [\"s\", \"0\", \"name\"])))\n    print(unwrap(toml_get_int(d, [\"s\", \"0\", \"port\"])))\n    print(unwrap(toml_get_bool(d, [\"s\", \"0\", \"on\"])))\n    print(len(unwrap(toml_get_text_list(d, [\"s\", \"0\", \"tags\"]))))\n    print(len(unwrap(toml_keys(d, [\"s\", \"0\"]))))\n    print(toml_has(d, [\"s\", \"0\", \"name\"]))\n    print(toml_has(d, [\"s\", \"1\", \"name\"]))\n    print(why(toml_get_text(d, [\"s\", \"1\", \"name\"])))\n    print(why(toml_get_text(d, [\"s\", \"name\"])))\n    print(why(toml_get_text(d, [\"a\", \"0\", \"b\"])))\n    print(why(toml_kind(d, [\"s\", \"0\", \"nope\"])))\n    print(unwrap(toml_put_text(d, [\"s\", \"0\", \"name\"], \"api\")) == unwrap(toml_put_int(d, [\"s\", \"0\", \"extra\"], 1)))\n    print(why(toml_get_text(d, [\"s\", \"0\", \"name\"])))\n    print(unwrap(toml_get_int(d, [\"s\", \"0\", \"extra\"])))\n    return 0\n"
+        ),
+    );
+    assert_eq!(
+        out,
+        "x\nweb\n80\ntrue\n1\n4\ntrue\nfalse\nE_TOML_TYPE: there is no value at s.1.name: s has 1 item, counted from 0\nE_TOML_TYPE: there is no value at s.name: s is an array, so `name` must be a position such as `0`\nE_TOML_TYPE: there is no value at a.0.b: a.0 is a string, which holds no other values\nE_TOML_MISSING: there is no value at s.0.nope: s.0 has no key `nope`\ntrue\napi\n1\n"
+    );
+}

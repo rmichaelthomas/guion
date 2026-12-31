@@ -46,7 +46,9 @@ const RELEASE_DOCS: &[&str] = &[
     "self-hosted-compiler.md",
     "agents/start-here.md",
     "agents/recipes.md",
+    "agents/guion-core.md",
     "agents/guion-reference.md",
+    "agents/mcp.md",
     "concurrency.md",
     "registry-protocol.md",
     "terms.md",
@@ -808,6 +810,10 @@ fn stage_package(
         &stage.join("bin/guion-reference.md"),
     )?;
     copy_tree(
+        &root.join("docs/agents/guion-core.md"),
+        &stage.join("bin/guion-core.md"),
+    )?;
+    copy_tree(
         &root.join("language/artifact-format.md"),
         &share.join("artifact-format.md"),
     )?;
@@ -894,7 +900,14 @@ fn pack_archive(
         output.to_str().ok_or("release path is not UTF-8")?,
         package_name,
     ];
-    let packed = run(root, "tar", &args)?;
+    // Without COPYFILE_DISABLE, macOS tar adds a `._` file beside each file that has extended
+    // attributes, which no manifest lists.
+    let packed = Command::new("tar")
+        .current_dir(root)
+        .env("COPYFILE_DISABLE", "1")
+        .args(args)
+        .output()
+        .map_err(|error| format!("start tar: {error}"))?;
     if !packed.status.success() {
         return Err(format!(
             "tar archive failed: {}",
@@ -1897,6 +1910,7 @@ mod tests {
         let listed = manifest_files(&manifest);
         for path in [
             "bin/guion.exe",
+            "bin/guion-core.md",
             "bin/guion-reference.md",
             "share/guion/README.md",
             "share/guion/LICENSE",

@@ -1,0 +1,34 @@
+[
+ {
+  "status": 404,
+  "body": {
+   "error": "not found"
+  }
+ },
+ {
+  "status": 404,
+  "body": {
+   "error": "not found"
+  }
+ },
+ {
+  "status": 200,
+  "body": {
+   "id": 2,
+   "name": "desk",
+   "price_cents": 9000
+  }
+ },
+ {
+  "status": 404,
+  "body": {
+   "error": "not found"
+  }
+ },
+ {
+  "status": 200,
+  "body": {
+   "status": "ok"
+  }
+ }
+]

@@ -1491,6 +1491,40 @@ fn verify_stack_in_order(
                 }
                 state.stack.push(result);
             }
+            Op::HttpStream(function) => {
+                use guion_model::HttpStreamFunction as Stream;
+                let (expected, result): (&[Type], Type) = match function {
+                    Stream::Open => (
+                        &[
+                            Type::Text,
+                            Type::Text,
+                            Type::Map(Box::new(Type::Text)),
+                            Type::Bytes,
+                            Type::Int,
+                            Type::Text,
+                        ],
+                        Type::Record("HttpStream".into()),
+                    ),
+                    Stream::Read => (&[Type::Int, Type::Int, Type::Int], Type::Bytes),
+                    Stream::ReadLine => (
+                        &[Type::Int, Type::Int, Type::Int],
+                        Type::Option(Box::new(Type::Text)),
+                    ),
+                    Stream::Close => (&[Type::Int], Type::Unit),
+                };
+                for expected in expected.iter().rev() {
+                    if pop_type(&mut state.stack, pc)? != *expected {
+                        return Err(format!(
+                            "{} received an operand of the wrong type at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(match function {
+                    Stream::Close => result,
+                    _ => Type::Result(Box::new(result), Box::new(Type::HttpError)),
+                });
+            }
             Op::Tls(function) => {
                 let expected: &[Type] = match function {
                     guion_model::TlsFunction::Connect => {
@@ -1510,6 +1544,16 @@ fn verify_stack_in_order(
                     guion_model::TlsFunction::AcceptVerified => {
                         &[Type::Int, Type::Int, Type::Text, Type::Text, Type::Text]
                     }
+                    guion_model::TlsFunction::Upgrade => &[
+                        Type::Int,
+                        Type::Text,
+                        Type::Int,
+                        Type::Text,
+                        Type::Text,
+                        Type::Text,
+                        Type::Bool,
+                    ],
+                    guion_model::TlsFunction::ServerEndPoint => &[Type::Int],
                 };
                 for expected in expected.iter().rev() {
                     if pop_type(&mut state.stack, pc)? != *expected {
@@ -1520,7 +1564,10 @@ fn verify_stack_in_order(
                     }
                 }
                 state.stack.push(Type::Result(
-                    Box::new(Type::Int),
+                    Box::new(match function {
+                        guion_model::TlsFunction::ServerEndPoint => Type::Bytes,
+                        _ => Type::Int,
+                    }),
                     Box::new(Type::List(Box::new(Type::Text))),
                 ));
             }

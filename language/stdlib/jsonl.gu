@@ -1,3 +1,4 @@
+# std:jsonl: JSON Lines files.
 import "std:fs"
 import "std:json"
 

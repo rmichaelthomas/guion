@@ -578,3 +578,130 @@ fn bytes_index_gives_an_int_byte_and_checks_bounds() {
         "{err}"
     );
 }
+
+/// What an agent wrote in the second trial round, and what the compiler now says to write.
+#[test]
+fn a_mistake_says_what_to_write() {
+    let cases = [
+        (
+            "fn main() -> Unit:\n    let x = \"a\"\n    print(x.len())\n",
+            "write `len(x)`",
+        ),
+        (
+            "fn main() -> Unit:\n    var x = [1]\n    x.append(2)\n",
+            "set x = list_push(x, item)",
+        ),
+        (
+            "fn main() -> Unit:\n    let x = [1]\n    print(x.length)\n",
+            "this is List[Int]: write `len(value)`",
+        ),
+        (
+            "fn main() -> Unit:\n    let x: Option[Int] = None\n    print(x.name)\n",
+            "take the value out first",
+        ),
+        ("fn main() -> Unit:\n    let x = unit\n", "is written `()`"),
+        (
+            "fn f() -> Result[(), Text]:\n    return Ok(())\nfn main() -> Unit:\n    pass\n",
+            "written `Unit`",
+        ),
+        (
+            "fn main() -> Unit:\n    let s = \"\\u00e9\"\n",
+            "write `\\\\u`",
+        ),
+        (
+            "import \"std:workbook\"\nfn main() -> Unit:\n    let c = Number(1.0)\n",
+            "did you mean `NumberCell`?",
+        ),
+    ];
+    for (source, expected) in cases {
+        let (ok, _, err) = run(source);
+        assert!(!ok, "{source}");
+        assert!(err.contains(expected), "{source}\n{err}");
+    }
+}
+
+#[test]
+fn the_formatter_keeps_the_unit_value_and_error_fields() {
+    let directory = std::env::temp_dir().join(format!("guion-unit-fmt-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = "fn done() -> Result[Unit, Text]:\n    return Ok(())\n\nfn main() -> Unit:\n    match read_text(\"none\"):\n        Ok(_):\n            pass\n        Err(problem):\n            print(problem.message)\n";
+    std::fs::write(directory.join("main.gu"), source).unwrap();
+    for command in ["fmt", "lint", "check"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args([command, "main.gu"])
+            .current_dir(&directory)
+            .output()
+            .expect("guion starts");
+        assert!(output.status.success(), "{command}: {output:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(directory.join("main.gu")).unwrap(),
+        source
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn a_single_underscore_parameter_is_still_read() {
+    let (ok, out, err) =
+        run("fn same(_: Int) -> Int:\n    return _\n\nfn main() -> Unit:\n    print(same(4))\n");
+    assert!(ok, "{err}");
+    assert_eq!(out, "4\n");
+}
+
+#[test]
+fn text_inside_a_hole_is_read_and_what_is_still_wrong_is_named() {
+    let (ok, out, err) = run(
+        "fn main() -> Unit:\n    let m = {\"k\": 1}\n    print(f\"{m[\"k\"]}{\"a b\"}{f\"{m[\"k\"]}\"}\")\n",
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "1a b1\n");
+    for (hole, expected) in [
+        ("f\"{abc\"", "is not closed; write `{{`"),
+        (
+            "f\"{ \"ab }",
+            "a string inside this f-text hole is not closed",
+        ),
+        ("f\"{\\\"a\\\"}\"", "without a `\\`"),
+        ("f\"{}\"", "holds one expression"),
+        ("f\"{ \"a\\q\" }\"", "E_STRING_ESCAPE"),
+    ] {
+        let source = format!("fn main() -> Unit:\n    let x = {hole}\n");
+        let (ok, _, err) = run(&source);
+        assert!(!ok, "{source}");
+        assert!(
+            err.contains(expected) && err.contains(":2:"),
+            "{source}\n{err}"
+        );
+    }
+}
+
+/// Every tool that reads a source a line at a time agrees with the compiler about where f-text ends.
+#[test]
+fn format_and_lint_read_text_inside_holes() {
+    let directory = std::env::temp_dir().join(format!("guion-nested-fmt-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = "import \"std:text\"\n\nfn main() -> Unit:\n    let   used=\"seen\"\n    let many = [\n        f\"{\"]\"}{text_trim(used)}\",   # a ) comment\n        f\"{\"# not (\"}\"]\n    print(  many  )   # c\n";
+    let formatted = "import \"std:text\"\n\nfn main() -> Unit:\n    let used = \"seen\"\n    let many = [\n        f\"{\"]\"}{text_trim(used)}\", # a ) comment\n        f\"{\"# not (\"}\"]\n    print(many) # c\n";
+    std::fs::write(directory.join("main.gu"), source).unwrap();
+    let guion = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+            .args(args)
+            .current_dir(&directory)
+            .output()
+            .expect("guion starts");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    for _ in 0..2 {
+        guion(&["fmt", "main.gu"]);
+        assert_eq!(
+            std::fs::read_to_string(directory.join("main.gu")).unwrap(),
+            formatted
+        );
+    }
+    let linted = guion(&["lint", "main.gu"]);
+    assert!(linted.contains("no warnings"), "{linted}");
+    assert_eq!(guion(&["run", "main.gu"]), "[]seen, # not (]\n");
+    let _ = std::fs::remove_dir_all(&directory);
+}

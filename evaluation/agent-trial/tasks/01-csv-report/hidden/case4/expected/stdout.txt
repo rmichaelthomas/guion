@@ -1,0 +1,3 @@
+region,orders,total_cents
+alpha,1,100
+zeta,1,100

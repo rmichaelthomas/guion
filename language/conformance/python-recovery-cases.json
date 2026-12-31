@@ -63,6 +63,20 @@
       "diagnostic_code": null,
       "message_contains": null,
       "replacement": null
+    },
+    {
+      "id": "match-case",
+      "source": "fn main() -> Int:\n    match text_parse_int(\"4\"):\n        case Ok(value):\n            return value\n        case Err(problem):\n            return 0\n",
+      "diagnostic_code": "E_PYTHON_CASE",
+      "message_contains": "have no `case`",
+      "replacement": "fn main() -> Int:\n    match text_parse_int(\"4\"):\n        Ok(value):\n            return value\n        Err(problem):\n            return 0\n"
+    },
+    {
+      "id": "conditional-expression",
+      "source": "fn main() -> Int:\n    let ready = true\n    let code = 0 if ready else 1\n    return code\n",
+      "diagnostic_code": "E_PYTHON_CONDITIONAL",
+      "message_contains": "use an `if` statement",
+      "replacement": "fn main() -> Int:\n    let ready = true\n    var code = 1\n    if ready:\n        set code = 0\n    return code\n"
     }
   ]
 }

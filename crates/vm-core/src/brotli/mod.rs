@@ -143,3 +143,14 @@ pub fn decompress_stream<R: std::io::Read>(
 ) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
     decode::decompress_stream(reader, limit, max_window_log, sink)
 }
+
+/// [`decompress_stream`] for data that arrives slowly: everything a sender has flushed is handed
+/// over before more is read.
+pub fn decompress_arriving<R: std::io::Read>(
+    reader: R,
+    limit: u64,
+    max_window_log: u32,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
+    decode::decompress_arriving(reader, limit, max_window_log, sink)
+}

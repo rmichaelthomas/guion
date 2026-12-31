@@ -1,0 +1,31 @@
+{
+ "task": "01-csv-report",
+ "language": "python",
+ "model": "sonnet",
+ "reference": null,
+ "stub": false,
+ "needs": [
+  "std:csv"
+ ],
+ "wall_seconds": 9.7,
+ "agent_exit": 0,
+ "agent_timed_out": false,
+ "agent_stderr": "",
+ "agent_output": "01-csv-report-python.agent.jsonl",
+ "turns": 5,
+ "tokens": {
+  "input": 8,
+  "output": 1238,
+  "cache_read": 32953,
+  "cache_creation": 2723
+ },
+ "cost_usd": 0.026583300000000004,
+ "duration_ms": 9031,
+ "end": "success",
+ "tainted": [],
+ "python_calls_by_agent": 1,
+ "cases": 4,
+ "failed_cases": {},
+ "passed": true,
+ "guion_version": "guion 0.17.0 (artifact format 119, timezone data 2026c)"
+}

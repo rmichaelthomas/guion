@@ -1,0 +1,16 @@
+{
+ "id": "10-zip-to-targz",
+ "title": "Unzip, transform, write tar.gz",
+ "max_turns": 35,
+ "tags": [
+  "files",
+  "archive"
+ ],
+ "needs": [
+  "std:zip",
+  "std:tar",
+  "std:fs",
+  "std:path",
+  "std:text"
+ ]
+}

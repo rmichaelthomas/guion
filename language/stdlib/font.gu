@@ -1,10 +1,11 @@
+# std:font: read, subset and instance OpenType fonts.
 import "std:types"
 pub import "std:http_types"
 import "std:compress"
 import "std:math"
 import "std:text"
 
-# std:font: reading OpenType fonts, instancing variable fonts, subsetting, and the MATH table.
+# reading OpenType fonts, instancing variable fonts, subsetting, and the MATH table.
 # Written in Guion over std:compress (Brotli for WOFF2, zlib for WOFF); no artifact format.
 #
 # Reading. font_read(bytes) takes TrueType or OpenType (glyf or CFF outlines), WOFF or WOFF2 (the

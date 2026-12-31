@@ -1,0 +1,9 @@
+{
+ "args": [
+  "sales.xlsx",
+  "summary.md"
+ ],
+ "outputs": [
+  "summary.md"
+ ]
+}

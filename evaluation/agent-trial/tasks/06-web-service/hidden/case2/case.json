@@ -1,0 +1,37 @@
+{
+ "args": [
+  "serve",
+  "{port}"
+ ],
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/sum",
+   "body": "{\"numbers\":[]}"
+  },
+  {
+   "method": "POST",
+   "path": "/sum",
+   "body": "{\"numbers\":[-5,10,1000000000000]}"
+  },
+  {
+   "method": "POST",
+   "path": "/sum",
+   "body": "nonsense"
+  },
+  {
+   "method": "POST",
+   "path": "/sum",
+   "body": "{\"nums\":[1]}"
+  },
+  {
+   "method": "POST",
+   "path": "/sum",
+   "body": "{\"numbers\":[\"1\"]}"
+  },
+  {
+   "method": "GET",
+   "path": "/health"
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+order_id,region,customer,status,quantity,unit_price_cents
+1,North,Ada,shipped,2,100000
+2,South,Grace,cancelled,4,99
+3,South,Ada,cancelled,7,99
+4,South,"The ""Best"" Shop",paid,2,1999
+5,North,Ada,paid,9,99
+6,South,"Lovelace, Ltd",cancelled,1,250
+7,South,Grace,paid,6,250
+8,North,Grace,shipped,1,100000
+9,North,"Lovelace, Ltd",shipped,2,1999
+10,South,"Lovelace, Ltd",shipped,5,100000
+11,South,Ada,cancelled,4,100000
+12,South,"Lovelace, Ltd",shipped,9,1999

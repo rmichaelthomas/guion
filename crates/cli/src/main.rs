@@ -15,6 +15,7 @@ mod flows;
 mod grants;
 mod lsp;
 mod manifest_edit;
+mod mcp;
 mod native_dependencies;
 mod native_packages;
 mod package_capabilities;
@@ -54,7 +55,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|terms|doctor|install|publish|yank|token|lsp|repl|cache> [path]";
+const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|terms|doctor|install|publish|yank|token|lsp|mcp|repl|cache> [path]";
 
 const HELP: &str = "\
 new        create a project (guion new <dir>, or --lib for a library)
@@ -82,6 +83,8 @@ terms      check what a program can do with data against terms its owner wrote
            see docs/terms.md)
 doctor     report the current host and enabled profile
 lsp        language server for editors, over standard input and output
+mcp        server for coding agents (Model Context Protocol) over standard input and output:
+           the agent reference, doc, check, fmt and inspect; it runs no program
 repl       interactive prompt; takes the same permission flags as run
 install    install a library package
 publish    publish a package to a registry; yank withdraws a version; token manages publisher tokens
@@ -127,6 +130,13 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         }
         if command == "test" {
             return test_command(&args[1..]);
+        }
+        if command == "mcp" {
+            if args.len() > 1 {
+                return Err("usage: guion mcp".into());
+            }
+            mcp::run_stdio()?;
+            return Ok(ExitCode::SUCCESS);
         }
     }
     let phase_timings_enabled = env::var_os("GUION_PHASE_TIMINGS").is_some();
@@ -324,11 +334,16 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             return Err("usage: guion new <directory> | guion new --lib <directory>".into());
         };
         let root = std::path::Path::new(name);
-        if root.exists() {
-            return Err(format!("project path already exists: {}", root.display()));
-        }
+        refuse_unless_new_or_empty(root)?;
         fs::create_dir_all(root.join("src")).map_err(|e| format!("cannot create project: {e}"))?;
-        let project_name = project_name(root);
+        // `guion new .` has no name in the path as written.
+        let named = match root.file_name() {
+            Some(_) => root.to_path_buf(),
+            None => root
+                .canonicalize()
+                .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?,
+        };
+        let project_name = project_name(&named);
         let source = "fn main() -> Int:\n    print(\"Hello, Guion!\")\n    return 0\n\nfn test_starter() -> Unit:\n    assert(1 + 1 == 2)\n";
         fs::write(root.join("src/main.gu"), source)
             .map_err(|e| format!("cannot write starter source: {e}"))?;
@@ -699,11 +714,28 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         return Err(format!("unknown command `{command}`\n{USAGE}"));
     }
     if command == "doc"
-        && args[1..]
-            .iter()
-            .any(|arg| arg == "--all" || arg.starts_with("std:"))
+        && args[1..].iter().any(|arg| {
+            arg == "--all"
+                || arg == "--list"
+                || arg == "--search"
+                || (arg.starts_with("std:") && !arg.contains('.'))
+        })
     {
         return doc_standard_library(&args[1..]);
+    }
+    // `guion doc NAME`: a word that names no file is a function or record to look up.
+    if command == "doc" {
+        if let [target] = &args[1..] {
+            let word = !target.is_empty()
+                && target
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_');
+            let symbol_in_a_module = target.starts_with("std:") && target.contains('.');
+            if symbol_in_a_module || (word && !Path::new(target).exists()) {
+                println!("{}", mcp::doc_text(target)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
     }
     let mut json_run = false;
     let mut no_source_cache = false;
@@ -931,6 +963,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
+        guion_compiler::take_redundant_catch_alls();
         if let Err(error) = compile_module(&source_path, &project_root) {
             if json_lint {
                 println!("{}", render_diagnostic_json(&path, &error));
@@ -938,7 +971,27 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
             return Err(render_diagnostic(&path, &error));
         }
-        let diagnostics = lint_source(&source, &source_path, &project_root);
+        let mut diagnostics = lint_source(&source, &source_path, &project_root);
+        // The compiler sees which `_` arms of an enum match take nothing; source 0 is this file.
+        for arm in guion_compiler::take_redundant_catch_alls() {
+            if arm.span.source_id == 0 {
+                diagnostics.push(lint_diagnostic(
+                    "W_REDUNDANT_CATCH_ALL",
+                    format!(
+                        "this `_` arm takes nothing: the other arms name every variant of `{}`",
+                        arm.enum_name
+                    ),
+                    arm.span.line,
+                    arm.span.column,
+                ));
+            }
+        }
+        diagnostics.sort_by_key(|diagnostic| {
+            (
+                diagnostic["line"].as_u64().unwrap_or(0),
+                diagnostic["column"].as_u64().unwrap_or(0),
+            )
+        });
         if json_lint {
             println!(
                 "{}",
@@ -1049,29 +1102,12 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     }
     match command {
         "check" => {
-            let check_inspection = inspection_report(&path, &artifact, &project_root, false);
-            let writes_files = entry_writes_files(&check_inspection);
-            let host_calls = check_inspection["host_calls"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|call| call["reachable_from_entry"] == true)
-                .filter_map(|call| call["function"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
+            let (writes_files, host_calls) = check_facts(&path, &artifact, &project_root);
             if json_check {
-                let mut report = guion_json::json!({
-                    "schema_version": 1,
-                    "kind": "guion_check_report",
-                    "source": path,
-                    "status": "passed",
-                    "function_count": artifact.functions.len(),
-                    "writes_files": writes_files
-                });
-                if !host_calls.is_empty() {
-                    report["effects"] = guion_json::json!(["host.call"]);
-                    report["host_calls"] = guion_json::json!(host_calls);
-                }
-                println!("{report}");
+                println!(
+                    "{}",
+                    check_report(&path, &artifact, writes_files, &host_calls)
+                );
             } else {
                 println!("checked {} ({} functions)", path, artifact.functions.len());
                 if !host_calls.is_empty() {
@@ -1084,37 +1120,17 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     println!("{}", file_write_notice(&project_root));
                 }
             }
-            if let Some(report) = native_packages::check_library_surface(&project_root)? {
+            if let Some(library) = check_library(&path, &artifact, &project_root)? {
                 if !json_check {
-                    println!("{report}");
+                    if let Some(surface) = &library.surface {
+                        println!("{surface}");
+                    }
                 }
-                if let Some((exports, declared)) =
-                    native_packages::library_declaration(&project_root)?
-                {
-                    let used = library_used_effects(&path, &artifact, &project_root, &exports);
-                    let (mut errors, mut warnings) = declared.compare_with_effects(&used);
-                    let used_host_calls =
-                        library_used_host_calls(&path, &artifact, &project_root, &exports);
-                    let (call_errors, call_warnings) =
-                        declared.compare_with_host_calls(&used_host_calls);
-                    errors.extend(call_errors);
-                    warnings.extend(call_warnings);
-                    let declared_hosts: BTreeSet<String> = declared
-                        .network
-                        .iter()
-                        .map(|host| host.to_ascii_lowercase())
-                        .collect();
-                    let hosts =
-                        library_literal_hosts(&artifact, &project_root, &exports, &declared_hosts);
-                    let (host_errors, host_warnings) = declared.compare_with_hosts(&used, &hosts);
-                    errors.extend(host_errors);
-                    warnings.extend(host_warnings);
-                    for warning in &warnings {
-                        eprintln!("warning: {warning}");
-                    }
-                    if !errors.is_empty() {
-                        return Err(errors.join("\n"));
-                    }
+                for warning in &library.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                if !library.errors.is_empty() {
+                    return Err(library.errors.join("\n"));
                 }
             }
         }
@@ -1184,11 +1200,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         }
         "inspect" => {
             if json_inspect {
-                let mut report =
-                    inspection_report(&path, &artifact, &project_root, path.ends_with(".gub"));
-                report["package_effects"] =
-                    api_report(&path, &project_root, &artifact)["package_effects"].clone();
-                println!("{report}");
+                println!("{}", inspect_report(&path, &artifact, &project_root));
                 return Ok(ExitCode::SUCCESS);
             }
             let effects_report =
@@ -1355,7 +1367,13 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 (_, Some(file)) => runtime.with_tape(guion_runtime::TapeMode::Replay(file.into())),
                 _ => runtime,
             };
-            let program_args = args.iter().skip(path_index + 1).cloned().collect();
+            // A `--` right after the path separates the program's arguments and is not one of
+            // them; any later one is the program's.
+            let after_path = args.get(path_index + 1..).unwrap_or_default();
+            let program_args = after_path
+                .strip_prefix(&["--".to_owned()])
+                .unwrap_or(after_path)
+                .to_vec();
             if sealed
                 && (!http_host_overrides.is_empty()
                     || clock_override
@@ -1788,7 +1806,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             .map_err(|error| format!("cannot locate the Guion runtime executable: {error}"))?;
         fs::copy(&executable, stage.join("guion"))
             .map_err(|error| format!("cannot copy the Guion runtime: {error}"))?;
-        let rust_notices = copy_rust_notices(executable.parent().unwrap(), &stage)?;
+        let rust_notices = distribution_rust_notices(&executable, &stage)?;
         let (runtime_sha256, runtime_size_bytes) = sha256_path(&stage.join("guion"))?;
         #[cfg(feature = "python-interop")]
         let python_bundle = dependencies::bundle_python(&root, &stage)?;
@@ -1832,7 +1850,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             }));
         }
         let native_report_sha256 = native_dependencies::write_report(&stage)?;
-        let launcher = "#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nif [ \"${GUION_VERIFY_PACKAGE:-0}\" = \"1\" ]; then\n  \"$HERE/guion\" verify-package \"$HERE\" >/dev/null\nfi\nif [ -x \"$HERE/toolchains/uv\" ]; then\n  export GUION_UV=\"$HERE/toolchains/uv\"\n  export UV_PYTHON_INSTALL_DIR=\"$HERE/python\"\n  if [ -w \"$HERE/.uv-cache\" ]; then\n    export UV_CACHE_DIR=\"$HERE/.uv-cache\"\n  else\n    UV_CACHE_DIR=$(mktemp -d \"${TMPDIR:-/tmp}/guion-uv-cache.XXXXXX\")\n    export UV_CACHE_DIR\n    trap 'rm -rf \"$UV_CACHE_DIR\"' EXIT\n  fi\n  export UV_OFFLINE=1\nfi\n\"$HERE/guion\" run --file-root \"${GUION_FILE_ROOT:-$PWD}\" \"$HERE/app.gub\" \"$@\"\n";
+        let launcher = "#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nif [ \"${GUION_VERIFY_PACKAGE:-0}\" = \"1\" ]; then\n  \"$HERE/guion\" verify-package \"$HERE\" >/dev/null\nfi\nif [ -x \"$HERE/toolchains/uv\" ]; then\n  export GUION_UV=\"$HERE/toolchains/uv\"\n  export UV_PYTHON_INSTALL_DIR=\"$HERE/python\"\n  if [ -w \"$HERE/.uv-cache\" ]; then\n    export UV_CACHE_DIR=\"$HERE/.uv-cache\"\n  else\n    UV_CACHE_DIR=$(mktemp -d \"${TMPDIR:-/tmp}/guion-uv-cache.XXXXXX\")\n    export UV_CACHE_DIR\n    trap 'rm -rf \"$UV_CACHE_DIR\"' EXIT\n  fi\n  export UV_OFFLINE=1\nfi\n\"$HERE/guion\" run --file-root \"${GUION_FILE_ROOT:-$PWD}\" \"$HERE/app.gub\" -- \"$@\"\n";
         fs::write(stage.join("run"), launcher)
             .map_err(|error| format!("cannot write package launcher: {error}"))?;
         #[cfg(unix)]
@@ -2301,13 +2319,16 @@ fn publish_package_stage(stage: &std::path::Path, output: &std::path::Path) -> s
         )
     })?;
     // RENAME_NOREPLACE makes destination validation and publication one kernel operation.
+    // Called by number: musl has no `renameat2` function, so a static build would not link.
+    // SAFETY: both paths are NUL-terminated and live until the call returns.
     let result = unsafe {
-        libc::renameat2(
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             stage.as_ptr(),
             libc::AT_FDCWD,
             output.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            1 as libc::c_uint, // RENAME_NOREPLACE
         )
     };
     if result == 0 {
@@ -2332,6 +2353,27 @@ struct RustNoticeBundle {
     inventory_sha256: String,
     files_sha256: String,
     files_size_bytes: u64,
+}
+
+/// Copies the Rust dependency notices that came with this `guion` into a package. A prepared
+/// distribution keeps them beside the binary; an installed release or wheel, under `share/guion`.
+fn distribution_rust_notices(
+    executable: &Path,
+    package_root: &Path,
+) -> Result<Option<RustNoticeBundle>, String> {
+    let executable = executable
+        .canonicalize()
+        .unwrap_or_else(|_| executable.to_path_buf());
+    let Some(directory) = executable.parent() else {
+        return Ok(None);
+    };
+    match copy_rust_notices(directory, package_root)? {
+        Some(notices) => Ok(Some(notices)),
+        None => match directory.parent() {
+            Some(prefix) => copy_rust_notices(&prefix.join("share/guion"), package_root),
+            None => Ok(None),
+        },
+    }
 }
 
 fn copy_rust_notices(
@@ -3159,15 +3201,55 @@ fn display_type(ty: &guion_model::Type) -> String {
     }
 }
 
-/// Effects (including those of callees) found in the library's own exported modules. A function
-/// belongs to the library when it is declared in an exported file; modules whose names clash get
-/// an `@module/N/` prefix that points back at their source.
-/// The functions declared in the library's exported modules.
+/// The library's exported modules and every module of its own that they offer on with
+/// `pub import`, at any depth, as paths from the library's root. What another package or the
+/// standard library declares is not the library's.
+fn offered_modules(project_root: &Path, exports: &[String]) -> Vec<String> {
+    let mut offered = exports.to_vec();
+    let mut at = 0;
+    while let Some(module) = offered.get(at) {
+        at += 1;
+        let module_path = project_root.join(module);
+        let Ok(source) = fs::read_to_string(&module_path) else {
+            continue;
+        };
+        for line in source.lines() {
+            let Some(import) = line
+                .trim()
+                .strip_prefix("pub ")
+                .and_then(|rest| import_path(rest.trim_start()))
+                .filter(|import| !import.starts_with("std:") && !import.starts_with("pkg:"))
+            else {
+                continue;
+            };
+            let Some((path, _)) = lint_import_source(import, &module_path, project_root) else {
+                continue;
+            };
+            // Import paths hold no `.` or `..`, so this is the name the compiler gives the module.
+            let Some(name) = path
+                .strip_prefix(project_root)
+                .ok()
+                .and_then(|path| path.to_str())
+                .map(|path| path.replace('\\', "/"))
+            else {
+                continue;
+            };
+            if !offered.contains(&name) {
+                offered.push(name);
+            }
+        }
+    }
+    offered
+}
+
+/// The functions the library offers: those declared in the modules of `offered_modules`. Modules
+/// whose names clash get an `@module/N/` prefix that points back at their source.
 fn library_functions<'a>(
     artifact: &'a Artifact,
     project_root: &Path,
     exports: &[String],
 ) -> Vec<&'a guion_model::Function> {
+    let exports = offered_modules(project_root, exports);
     let declared: BTreeSet<String> = exports
         .iter()
         .filter_map(|export| fs::read_to_string(project_root.join(export)).ok())
@@ -3195,6 +3277,7 @@ fn library_functions<'a>(
     functions
 }
 
+/// Effects (including those of callees) found in the functions the library offers.
 fn library_used_effects(
     source: &str,
     artifact: &Artifact,
@@ -3280,6 +3363,92 @@ fn bare_declared_host(text: &str, declared: &BTreeSet<String>) -> Option<String>
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     declared.contains(&host).then_some(host)
+}
+
+/// Whether what `main` reaches can change files, and the host functions it reaches.
+fn check_facts(path: &str, artifact: &Artifact, project_root: &Path) -> (bool, Vec<String>) {
+    let inspection = inspection_report(path, artifact, project_root, false);
+    let host_calls = inspection["host_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|call| call["reachable_from_entry"] == true)
+        .filter_map(|call| call["function"].as_str().map(str::to_owned))
+        .collect();
+    (entry_writes_files(&inspection), host_calls)
+}
+
+/// The `guion_check_report` of a program that compiled.
+fn check_report(
+    path: &str,
+    artifact: &Artifact,
+    writes_files: bool,
+    host_calls: &[String],
+) -> guion_json::Value {
+    let mut report = guion_json::json!({
+        "schema_version": 1,
+        "kind": "guion_check_report",
+        "source": path,
+        "status": "passed",
+        "function_count": artifact.functions.len(),
+        "writes_files": writes_files
+    });
+    if !host_calls.is_empty() {
+        report["effects"] = guion_json::json!(["host.call"]);
+        report["host_calls"] = guion_json::json!(host_calls);
+    }
+    report
+}
+
+/// What `check` finds about a library project beyond its compiling.
+struct LibraryCheck {
+    surface: Option<String>,
+    warnings: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// Checks a library's exports and compares what they reach with what the manifest declares. None
+/// for a project that is not a library.
+fn check_library(
+    path: &str,
+    artifact: &Artifact,
+    project_root: &Path,
+) -> Result<Option<LibraryCheck>, String> {
+    let Some(surface) = native_packages::check_library_surface(project_root)? else {
+        return Ok(None);
+    };
+    let mut library = LibraryCheck {
+        surface: Some(surface),
+        warnings: Vec::new(),
+        errors: Vec::new(),
+    };
+    if let Some((exports, declared)) = native_packages::library_declaration(project_root)? {
+        let used = library_used_effects(path, artifact, project_root, &exports);
+        let (mut errors, mut warnings) = declared.compare_with_effects(&used);
+        let used_host_calls = library_used_host_calls(path, artifact, project_root, &exports);
+        let (call_errors, call_warnings) = declared.compare_with_host_calls(&used_host_calls);
+        errors.extend(call_errors);
+        warnings.extend(call_warnings);
+        let declared_hosts: BTreeSet<String> = declared
+            .network
+            .iter()
+            .map(|host| host.to_ascii_lowercase())
+            .collect();
+        let hosts = library_literal_hosts(artifact, project_root, &exports, &declared_hosts);
+        let (host_errors, host_warnings) = declared.compare_with_hosts(&used, &hosts);
+        errors.extend(host_errors);
+        warnings.extend(host_warnings);
+        library.errors = errors;
+        library.warnings = warnings;
+    }
+    Ok(Some(library))
+}
+
+/// What `guion inspect --json` prints: the inspection report with each package's effects.
+fn inspect_report(path: &str, artifact: &Artifact, project_root: &Path) -> guion_json::Value {
+    let mut report = inspection_report(path, artifact, project_root, path.ends_with(".gub"));
+    report["package_effects"] = api_report(path, project_root, artifact)["package_effects"].clone();
+    report
 }
 
 fn inspection_report(
@@ -3849,26 +4018,19 @@ fn enforce_approved_package_effects(
 /// How many more brackets a line opens than it closes, and the line without its comment.
 pub(crate) fn line_brackets(line: &str) -> (isize, &str) {
     let mut open = 0;
-    let mut quoted = false;
-    let mut escaped = false;
-    for (at, character) in line.char_indices() {
-        if quoted {
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' {
-                quoted = false;
+    let mut at = 0;
+    while let Some(byte) = line.as_bytes().get(at) {
+        match byte {
+            b'"' => {
+                at = guion_compiler::scan_text(line.as_bytes(), at).end;
+                continue;
             }
-            continue;
-        }
-        match character {
-            '"' => quoted = true,
-            '#' => return (open, &line[..at]),
-            '(' | '[' | '{' => open += 1,
-            ')' | ']' | '}' => open -= 1,
+            b'#' => return (open, &line[..at]),
+            b'(' | b'[' | b'{' => open += 1,
+            b')' | b']' | b'}' => open -= 1,
             _ => {}
         }
+        at += 1;
     }
     (open, line)
 }
@@ -4006,6 +4168,42 @@ fn parse_deprecation_comment(line: &str) -> Option<(String, String)> {
         .then(|| (since.to_owned(), replacement.to_owned()))
 }
 
+/// What each public function does: the first sentence of the block of `#` lines directly above its
+/// `pub fn`.
+fn function_summaries(source: &str) -> BTreeMap<String, String> {
+    let lines = logical_lines(source)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
+    let mut summaries = BTreeMap::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(signature) = line.trim_start().strip_prefix("pub fn ") else {
+            continue;
+        };
+        let name = signature
+            .split(['(', '['])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let mut block = lines[..index]
+            .iter()
+            .rev()
+            .map(|above| above.trim())
+            .take_while(|above| above.starts_with('#'))
+            .filter(|above| parse_deprecation_comment(above).is_none())
+            .map(|above| above.trim_start_matches('#').trim())
+            .collect::<Vec<_>>();
+        block.reverse();
+        let text = block.join(" ");
+        let text = text.trim();
+        let first = text.find(". ").map_or(text, |end| &text[..=end]);
+        if !first.is_empty() {
+            summaries.insert(name.to_owned(), first.to_owned());
+        }
+    }
+    summaries
+}
+
 /// The deprecation markers of a module's public functions: name to (since, replacement). The
 /// marker is a comment line in the block of `#` lines directly above `pub fn`.
 fn function_deprecations(source: &str) -> BTreeMap<String, (String, String)> {
@@ -4044,16 +4242,13 @@ fn split_signature_parameters(text: &str) -> Option<Vec<&str>> {
     let mut result = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
-    let mut quoted = false;
-    let mut escaped = false;
+    let mut after_text = 0;
     for (index, character) in text.char_indices() {
-        if quoted {
-            quoted = escaped || character != '"';
-            escaped = !escaped && character == '\\';
+        if index < after_text {
             continue;
         }
         match character {
-            '"' => quoted = true,
+            '"' => after_text = guion_compiler::scan_text(text.as_bytes(), index).end,
             '[' | '(' | '{' => depth += 1,
             ')' if depth == 0 => {
                 if !text[start..index].trim().is_empty() {
@@ -4186,8 +4381,15 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         });
     }
     let deprecations = function_deprecations(&module_text);
+    let summaries = function_summaries(&module_text);
     if let Some(functions) = report["functions"].as_array_mut() {
         for function in functions {
+            if let Some(summary) = function["name"]
+                .as_str()
+                .and_then(|name| summaries.get(name))
+            {
+                function["summary"] = guion_json::json!(summary);
+            }
             let marker = function["name"]
                 .as_str()
                 .and_then(|name| deprecations.get(name))
@@ -4198,9 +4400,16 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         }
     }
     report["python_functions"] = guion_json::json!([]);
-    // The module's one-line summary: a leading `# std:NAME: ...` comment line, if it has one.
+    report["builtins"] = guion_json::Value::Array(lsp::module_builtins(name));
+    report["enums"] = enum_declarations(&module_text)
+        .into_iter()
+        .map(|(name, variants)| guion_json::json!({ "name": name, "variants": variants }))
+        .collect::<Vec<_>>()
+        .into();
+    // The module's summary: its leading `# std:NAME: ...` comment lines, the first being the
+    // one `guion doc --list` shows.
     let summary_prefix = format!("# std:{name}: ");
-    if let Some(summary) = module_text
+    let summary = module_text
         .lines()
         .take_while(|line| {
             line.starts_with('#')
@@ -4208,14 +4417,146 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
                 || line.starts_with("pub import ")
                 || line.is_empty()
         })
-        .find_map(|line| line.strip_prefix(summary_prefix.as_str()))
-    {
-        report["summary"] = guion_json::json!(summary.trim());
+        .filter_map(|line| line.strip_prefix(summary_prefix.as_str()))
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !summary.is_empty() {
+        report["summary"] = guion_json::json!(summary);
     }
     Ok(report)
 }
 
-/// `guion doc std:NAME [--json]` and `guion doc --all --json`.
+/// One line for each shipped module: its name and what it is for. The parts of `std:formula`,
+/// which have no summary of their own to list, share one line.
+fn std_module_list(known: &[String]) -> Result<String, String> {
+    let root = compiler_driver::standard_library_root()
+        .ok_or_else(|| "no standard-library root was found".to_owned())?;
+    let mut lines = Vec::new();
+    for name in known {
+        let text = fs::read_to_string(source_module_path(&root.join(name)))
+            .map_err(|error| format!("cannot read std:{name}: {error}"))?;
+        let prefix = format!("# std:{name}: ");
+        let summary = text
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .unwrap_or_default();
+        lines.push(format!("std:{name}  {summary}").trim_end().to_owned());
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The public enums a module declares, each with its variants as they are written.
+fn enum_declarations(source: &str) -> Vec<(String, Vec<String>)> {
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    let mut open = false;
+    for line in source.lines() {
+        if let Some(rest) = line.strip_prefix("pub enum ") {
+            let name = rest.split([':', '[']).next().unwrap_or_default().trim();
+            found.push((name.to_owned(), Vec::new()));
+            open = true;
+            continue;
+        }
+        let code = line_brackets(line).1.trim();
+        if code.is_empty() {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            open = false;
+        } else if open {
+            if let Some((_, variants)) = found.last_mut() {
+                variants.push(code.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// What `guion doc NAME` says about the built-in types that are not records.
+fn built_in_type_doc(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "FileError" => "built in type FileError: the failure of a file or text operation. Read `.code`, `.message`, `.line` and `.column`; `f\"{problem}\"` shows all of it.",
+        "JsonError" => "built in type JsonError: the failure of a JSON operation. Read `.code`, `.message`, `.line` and `.column`.",
+        "HttpError" => "built in type HttpError: the failure of an HTTP call. Read `.code` and `.message`.",
+        "TaskError" => "built in type TaskError: the failure of a task. Read `.code`, `.message` and `.index`.",
+        "Result" => "built in type Result[T, E]: `Ok(value)` or `Err(error)`. Take it apart with `match` or `?`; `is_ok`, `unwrap` and `error` test and take.",
+        "Option" => "built in type Option[T]: `Some(value)` or `None`. Take it apart with `match`; `is_some` and `unwrap` test and take.",
+        "Unit" => "built in type Unit: no value of interest. Its one value is `()`, as in `Ok(())`.",
+        _ => return None,
+    })
+}
+
+/// `guion doc --search WORD...`: every function, record, enum and built-in whose name or
+/// description holds all the words, those whose name does first.
+fn doc_search(words: &[String]) -> Result<String, String> {
+    const SHOWN: usize = 40;
+    let words = words
+        .iter()
+        .map(|word| word.to_lowercase())
+        .collect::<Vec<_>>();
+    let root = compiler_driver::standard_library_root()
+        .ok_or_else(|| "no standard-library root was found".to_owned())?;
+    let mut by_name = Vec::new();
+    let mut by_summary = Vec::new();
+    let mut consider = |name: &str, line: String, summary: &str| {
+        let name = name.to_lowercase();
+        if words.iter().all(|word| name.contains(word.as_str())) {
+            by_name.push(line);
+        } else {
+            let text = format!("{name} {}", summary.to_lowercase());
+            if words.iter().all(|word| text.contains(word.as_str())) {
+                by_summary.push(line);
+            }
+        }
+    };
+    for (name, signature, summary) in lsp::builtin_entries() {
+        let line = format!("built in: {signature}  {summary}");
+        consider(&name, line.trim_end().to_owned(), &summary);
+    }
+    for module in shipped_std_module_names()? {
+        let source = fs::read_to_string(source_module_path(&root.join(&module)))
+            .map_err(|error| format!("cannot read std:{module}: {error}"))?;
+        let summaries = function_summaries(&source);
+        for (_, line) in logical_lines(&source) {
+            let Some(declared) = line.strip_prefix("pub ") else {
+                continue;
+            };
+            let declared = line_brackets(declared).1.trim().trim_end_matches(':');
+            let (signature, rest) = if let Some(rest) = declared.strip_prefix("fn ") {
+                (rest, rest)
+            } else if let Some(rest) = declared
+                .strip_prefix("record ")
+                .or_else(|| declared.strip_prefix("enum "))
+            {
+                (declared, rest)
+            } else {
+                continue;
+            };
+            let name = rest.split(['(', '[']).next().unwrap_or_default().trim();
+            let summary = summaries.get(name).map_or("", String::as_str);
+            let line = format!("std:{module}: {signature}  {summary}");
+            consider(name, line.trim_end().to_owned(), summary);
+        }
+    }
+    by_name.append(&mut by_summary);
+    // The spreadsheet formula engine's internals share many words with everyday names.
+    by_name.sort_by_key(|line| line.starts_with("std:formula"));
+    if by_name.is_empty() {
+        return Err(format!(
+            "nothing is named or described with `{}`",
+            words.join(" ")
+        ));
+    }
+    let more = by_name.len().saturating_sub(SHOWN);
+    by_name.truncate(SHOWN);
+    if more > 0 {
+        by_name.push(format!("and {more} more; add a word to narrow the search"));
+    }
+    Ok(by_name.join("\n"))
+}
+
+/// `guion doc std:NAME [--json]`, `guion doc --list`, `guion doc --search WORD` and
+/// `guion doc --all --json`.
 fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     let json = args.iter().any(|arg| arg == "--json");
     let all = args.iter().any(|arg| arg == "--all");
@@ -4224,7 +4565,22 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
         .filter(|arg| !arg.starts_with("--"))
         .collect::<Vec<_>>();
     let known = shipped_std_module_names()?;
-    if all {
+    if args.first().is_some_and(|arg| arg == "--search") {
+        if args.len() < 2 || args[1..].iter().any(|arg| arg.starts_with("--")) {
+            return Err("usage: guion doc --search WORD...".into());
+        }
+        println!("{}", doc_search(&args[1..])?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.iter().any(|arg| arg == "--list") {
+        if json || all || !targets.is_empty() {
+            return Err("usage: guion doc --list".into());
+        }
+        println!("{}", std_module_list(&known)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    // `--all` with one module is the whole of that module, which is what is printed anyway.
+    if all && !(targets.len() == 1 && !json) {
         if !json || !targets.is_empty() {
             return Err("usage: guion doc --all --json".into());
         }
@@ -4239,6 +4595,8 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
                 "module": name,
                 "functions": functions,
                 "records": records,
+                "builtins": report["builtins"],
+                "enums": report["enums"],
             }));
         }
         println!(
@@ -4253,7 +4611,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     }
     let [target] = targets.as_slice() else {
         return Err(
-            "usage: guion doc [--json] <std:MODULE|source.gu> | guion doc --all --json".into(),
+            "usage: guion doc [--json] <std:MODULE|source.gu> | guion doc NAME | guion doc --list | guion doc --search WORD | guion doc --all --json".into(),
         );
     };
     let name = target.strip_prefix("std:").unwrap_or_default();
@@ -4271,18 +4629,47 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     if json {
         println!("{report}");
     } else {
-        print_std_report_human(&report);
+        println!("{}", std_report_text(&report));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_std_report_human(report: &guion_json::Value) {
-    println!("API for {}", report["source"].as_str().unwrap_or("std"));
+/// The text `guion doc std:NAME` prints.
+fn std_report_text(report: &guion_json::Value) -> String {
+    let mut lines = vec![format!(
+        "API for {}",
+        report["source"].as_str().unwrap_or("std")
+    )];
     if let Some(summary) = report["summary"].as_str() {
-        println!("{summary}");
+        lines.push(summary.to_owned());
     }
     for function in report["functions"].as_array().into_iter().flatten() {
-        println!("{}", api_function_line(function));
+        lines.push(api_function_line(function));
+        if let Some(summary) = function["summary"].as_str() {
+            lines.push(format!("    {summary}"));
+        }
+    }
+    for builtin in report["builtins"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "built in: {}",
+            builtin["signature"].as_str().unwrap_or("?")
+        ));
+        if let Some(summary) = builtin["summary"].as_str() {
+            lines.push(format!("    {summary}"));
+        }
+    }
+    for declared in report["enums"].as_array().into_iter().flatten() {
+        let variants = declared["variants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(guion_json::Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        lines.push(format!(
+            "enum {}: {variants}",
+            declared["name"].as_str().unwrap_or("?")
+        ));
     }
     for record in report["records"].as_array().into_iter().flatten() {
         let fields = record["fields"]
@@ -4298,11 +4685,12 @@ fn print_std_report_human(report: &guion_json::Value) {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        println!(
+        lines.push(format!(
             "record {}({fields})",
             record["name"].as_str().unwrap_or("?")
-        );
+        ));
     }
+    lines.join("\n")
 }
 
 fn api_function_line(function: &guion_json::Value) -> String {
@@ -4472,21 +4860,9 @@ fn format_source_line(line: &str, state: &mut FormatState) -> String {
             break;
         }
         if character == '"' {
-            let start = cursor;
-            cursor += 1;
-            let mut escaped = false;
-            while cursor < characters.len() {
-                let current = characters[cursor];
-                cursor += 1;
-                if escaped {
-                    escaped = false;
-                } else if current == '\\' {
-                    escaped = true;
-                } else if current == '"' {
-                    break;
-                }
-            }
-            tokens.push((characters[start..cursor].iter().collect(), 2));
+            let end = text_end(&characters, cursor);
+            tokens.push((characters[cursor..end].iter().collect(), 2));
+            cursor = end;
             continue;
         }
         if character.is_ascii_alphabetic() || character == '_' {
@@ -4502,19 +4878,7 @@ fn format_source_line(line: &str, state: &mut FormatState) -> String {
                 && characters[start] == 'f'
                 && characters.get(cursor) == Some(&'"')
             {
-                cursor += 1;
-                let mut escaped = false;
-                while cursor < characters.len() {
-                    let current = characters[cursor];
-                    cursor += 1;
-                    if escaped {
-                        escaped = false;
-                    } else if current == '\\' {
-                        escaped = true;
-                    } else if current == '"' {
-                        break;
-                    }
-                }
+                cursor = text_end(&characters, cursor);
                 tokens.push((characters[start..cursor].iter().collect(), 2));
                 continue;
             }
@@ -4699,11 +5063,13 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
         let leading = line.len() - trimmed.len();
         if let Some(declaration) = trimmed.strip_prefix("let ") {
             for name in declared_names(declaration) {
-                if identifiers
-                    .iter()
-                    .filter(|(identifier, _)| identifier == name)
-                    .count()
-                    == 1
+                // A name that starts with `_` says the value is not wanted.
+                if !name.starts_with('_')
+                    && identifiers
+                        .iter()
+                        .filter(|(identifier, _)| identifier == name)
+                        .count()
+                        == 1
                 {
                     let kind = if leading == 0 { "constant" } else { "local" };
                     diagnostics.push(lint_diagnostic(
@@ -4826,61 +5192,44 @@ pub(crate) fn declared_names(declaration: &str) -> Vec<&str> {
     } else {
         vec![first]
     };
-    names.into_iter().filter(|name| !name.is_empty()).collect()
+    names
+        .into_iter()
+        .filter(|name| !name.is_empty() && *name != "_")
+        .collect()
+}
+
+/// The characters as `guion_compiler::scan_text` reads them, one byte for each, so that its
+/// positions are positions in `characters`.
+pub(crate) fn ascii_shape(characters: &[char]) -> Vec<u8> {
+    characters
+        .iter()
+        .map(|character| u8::try_from(*character).unwrap_or(0x80))
+        .collect()
+}
+
+/// Where the text literal whose opening quote is at `quote` ends, the holes of f-text included.
+fn text_end(characters: &[char], quote: usize) -> usize {
+    guion_compiler::scan_text(&ascii_shape(characters), quote).end
 }
 
 /// Adds the names used in the holes of f-text whose opening quote is at `cursor`, and returns
 /// where the text ends.
 fn format_text_identifiers(
     characters: &[char],
-    mut cursor: usize,
+    cursor: usize,
     line: usize,
     identifiers: &mut Vec<(String, usize)>,
 ) -> usize {
-    cursor += 1;
-    let mut hole = String::new();
-    let mut depth = 0usize;
-    let mut format = false;
-    while cursor < characters.len() {
-        let current = characters[cursor];
-        cursor += 1;
-        if current == '\\' {
-            cursor += 1;
-            continue;
-        }
-        if current == '"' {
-            break;
-        }
-        if depth == 0 {
-            if current == '{' {
-                if characters.get(cursor) == Some(&'{') {
-                    cursor += 1;
-                } else {
-                    depth = 1;
-                    format = false;
-                }
-            }
-            continue;
-        }
-        match current {
-            '{' | '[' | '(' => depth += 1,
-            '}' | ']' | ')' => depth -= 1,
-            // What follows a `:` directly in a hole says how to show the value.
-            ':' if depth == 1 => format = true,
-            _ => {}
-        }
-        if depth == 0 {
-            identifiers.extend(
-                source_identifiers(&hole)
-                    .into_iter()
-                    .map(|(name, _)| (name, line)),
-            );
-            hole.clear();
-        } else if !format {
-            hole.push(current);
-        }
+    let found = guion_compiler::scan_text(&ascii_shape(characters), cursor);
+    for hole in found.holes {
+        let hole = characters[hole].iter().collect::<String>();
+        identifiers.extend(
+            source_identifiers(&hole)
+                .into_iter()
+                .map(|(name, _)| (name, line)),
+        );
     }
-    cursor
+    found.end
 }
 
 fn source_identifiers(source: &str) -> Vec<(String, usize)> {
@@ -4893,19 +5242,7 @@ fn source_identifiers(source: &str) -> Vec<(String, usize)> {
                 break;
             }
             if characters[cursor] == '"' {
-                cursor += 1;
-                let mut escaped = false;
-                while cursor < characters.len() {
-                    let current = characters[cursor];
-                    cursor += 1;
-                    if escaped {
-                        escaped = false;
-                    } else if current == '\\' {
-                        escaped = true;
-                    } else if current == '"' {
-                        break;
-                    }
-                }
+                cursor = text_end(&characters, cursor);
             } else if characters[cursor].is_ascii_alphabetic() || characters[cursor] == '_' {
                 let start = cursor;
                 cursor += 1;
@@ -5035,19 +5372,7 @@ fn call_sites(line: &str) -> Vec<(String, usize)> {
             break;
         }
         if character == '"' {
-            cursor += 1;
-            let mut escaped = false;
-            while cursor < characters.len() {
-                let current = characters[cursor];
-                cursor += 1;
-                if escaped {
-                    escaped = false;
-                } else if current == '\\' {
-                    escaped = true;
-                } else if current == '"' {
-                    break;
-                }
-            }
+            cursor = text_end(&characters, cursor);
         } else if character.is_ascii_alphabetic() || character == '_' {
             let start = cursor;
             while cursor < characters.len()
@@ -5216,6 +5541,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
             "timeout_ms",
             "max_request_bytes",
             "max_response_bytes",
+            "max_stream_bytes",
             "max_redirects",
         ];
         if let Some(key) = network.keys().find(|key| !allowed.contains(&key.as_str())) {
@@ -5246,6 +5572,8 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
             "max_response_bytes",
             policy.max_http_response_bytes,
         )?;
+        policy.max_http_stream_bytes =
+            runtime_usize(network, "max_stream_bytes", policy.max_http_stream_bytes)?;
         policy.max_http_redirects =
             runtime_nonnegative_usize(network, "max_redirects", policy.max_http_redirects)?;
         if policy.max_http_redirects > 10 {
@@ -5504,6 +5832,28 @@ fn resolve_target(input: &str) -> Result<(std::path::PathBuf, std::path::PathBuf
         ));
     }
     Ok((source, root))
+}
+
+/// `guion new` writes into a folder it makes or into an empty one, never over anything.
+pub(crate) fn refuse_unless_new_or_empty(root: &Path) -> Result<(), String> {
+    if !root.exists() {
+        return Ok(());
+    }
+    if !root.is_dir() {
+        return Err(format!(
+            "project path already exists and is not a folder: {}",
+            root.display()
+        ));
+    }
+    let mut entries =
+        fs::read_dir(root).map_err(|error| format!("cannot read {}: {error}", root.display()))?;
+    if entries.next().is_some() {
+        return Err(format!(
+            "folder is not empty: {}; `guion new` needs a new folder or an empty one",
+            root.display()
+        ));
+    }
+    Ok(())
 }
 
 fn project_name(path: &std::path::Path) -> String {
@@ -6559,10 +6909,30 @@ fn render_runtime(path: &str, artifact: &Artifact, error: &guion_model::RuntimeE
 #[cfg(test)]
 mod tests {
     use super::{
-        add_runtime_profile, copy_rust_notices, function_deprecations, publish_package_stage,
+        add_runtime_profile, copy_rust_notices, distribution_rust_notices, function_deprecations,
+        publish_package_stage,
     };
     use guion_json::json;
     use std::fs;
+
+    #[test]
+    fn an_installed_release_gives_packages_its_rust_notices() {
+        let base = std::env::temp_dir().join(format!("guion-notices-{}", std::process::id()));
+        let licenses = base.join("share/guion/licenses");
+        fs::create_dir_all(licenses.join("rust/a-1.0.0")).unwrap();
+        fs::write(licenses.join("RUST-DEPENDENCIES.md"), "a 1.0.0\n").unwrap();
+        fs::write(licenses.join("rust/a-1.0.0/LICENSE"), "text\n").unwrap();
+        fs::create_dir_all(base.join("bin")).unwrap();
+        fs::write(base.join("bin/guion"), "").unwrap();
+        let app = base.join("app");
+        fs::create_dir_all(&app).unwrap();
+
+        let bundle = distribution_rust_notices(&base.join("bin/guion"), &app).unwrap();
+
+        assert!(bundle.is_some());
+        assert!(app.join("licenses/rust/a-1.0.0/LICENSE").is_file());
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn deprecation_markers_attach_to_the_public_function_below_them() {

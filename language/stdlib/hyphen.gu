@@ -1,8 +1,9 @@
+# std:hyphen: hyphenation by Liang's algorithm.
 import "std:types"
 pub import "std:http_types"
 import "std:text"
 
-# std:hyphen: hyphenation by Liang's algorithm (Franklin Mark Liang, "Word Hy-phen-a-tion by
+# hyphenation by Liang's algorithm (Franklin Mark Liang, "Word Hy-phen-a-tion by
 # Com-put-er", Stanford, 1983) over TeX hyphenation patterns, with exception words and the
 # language's left and right minimums. Written in Guion; no artifact format.
 #

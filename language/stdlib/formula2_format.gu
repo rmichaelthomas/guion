@@ -1,10 +1,11 @@
+# std:formula2_format: write a value in a spreadsheet number format.
 import "std:decimal"
 import "std:types"
 import "std:formula_types"
 import "std:formula_fn_util"
 import "std:formula2_base"
 
-# std:formula2_format: a value written in a spreadsheet's number format, such as "#,##0.00",
+# a value written in a spreadsheet's number format, such as "#,##0.00",
 # "0%", "d mmmm yyyy", "[h]:mm" or "0.0;(0.0);-". The names of months and days are English.
 
 # A piece of a format. kind: "lit" (its text as it is), "digit" (0, # or ?), "dot", "comma", "percent",

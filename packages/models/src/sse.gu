@@ -1,0 +1,95 @@
+import "std:types"
+import "std:text"
+
+# Server-sent events read a piece at a time (the WHATWG "event stream" format). Feed the bytes as
+# they arrive, cut anywhere; events come out when their blank line has.
+
+pub record SseEvent:
+    event: Text
+    data: Text
+
+# `pending` is the line not yet ended, `skip_lf` says the last byte taken was a CR.
+pub record SseState:
+    pending: List[Bytes]
+    pending_length: Int
+    event: Text
+    data: List[Text]
+    skip_lf: Bool
+    started: Bool
+
+pub record SseStep:
+    state: SseState
+    events: List[SseEvent]
+
+pub fn sse_new() -> SseState:
+    return SseState([], 0, "", [], false, false)
+
+fn sse_line(state: SseState, line: Text) -> SseState:
+    var next = state
+    if line == "":
+        set next.event = ""
+        set next.data = []
+        return next
+    if text_starts_with(line, ":"):
+        return next
+    var name = line
+    var value = ""
+    match text_index_of(line, ":"):
+        Some(colon):
+            set name = text_slice(line, 0, colon)
+            set value = text_slice(line, colon + 1, len(line))
+            if text_starts_with(value, " "):
+                set value = text_slice(value, 1, len(value))
+        None:
+            set value = ""
+    if name == "event":
+        set next.event = value
+    else if name == "data":
+        set next.data = list_push(next.data, value)
+    return next
+
+pub fn sse_feed(state: SseState, bytes: Bytes) -> SseStep:
+    var next = state
+    var events: List[SseEvent] = []
+    var start = 0
+    let size = len(bytes)
+    if next.skip_lf and size > 0:
+        if bytes[0] == 10:
+            set start = 1
+        set next.skip_lf = false
+    let breaks = bytes_from_text("\r\n")
+    while start < size:
+        let found = bytes_find_any(bytes, breaks, start)
+        if found < 0:
+            set next.pending = list_push(next.pending, bytes_slice(bytes, start, size))
+            set next.pending_length = next.pending_length + size - start
+            break
+        set next.pending = list_push(next.pending, bytes_slice(bytes, start, found))
+        var line = text_from_bytes_lossy(bytes_join(next.pending))
+        set next.pending = []
+        set next.pending_length = 0
+        set start = found + 1
+        if bytes[found] == 13:
+            if start >= size:
+                set next.skip_lf = true
+            else if bytes[start] == 10:
+                set start = start + 1
+        # A byte order mark may open the stream.
+        if not next.started:
+            set next.started = true
+            if text_starts_with(line, "\u{FEFF}"):
+                set line = text_slice(line, 1, len(line))
+        if line == "" and len(next.data) > 0:
+            var name = next.event
+            if name == "":
+                set name = "message"
+            set events = list_push(events, SseEvent(name, text_join(next.data, "\n")))
+        set next = sse_line(next, line)
+    return SseStep(next, events)
+
+# How many bytes are held for an event not yet complete.
+pub fn sse_held(state: SseState) -> Int:
+    var held = state.pending_length
+    for line in state.data:
+        set held = held + len(line)
+    return held

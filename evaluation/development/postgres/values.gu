@@ -1,0 +1,76 @@
+import "std:postgres"
+import "std:random"
+import "std:text"
+
+# Reads texts no server should send as every type: each must be a value or an error. Then the same for texts made at
+# random from the characters that matter, of which only the count is printed.
+
+fn row(type_oid: Int, text: Text) -> PostgresRow:
+    return PostgresRow([PostgresColumn("c", type_oid, -1, -1, 0, 0, false)], [Some(bytes_from_text(text))])
+
+fn said[T](name: Text, answer: Result[Option[T], PostgresError]) -> Text:
+    match answer:
+        Ok(Some(value)):
+            return f"{name}={value}"
+        Ok(None):
+            return name + "=NULL"
+        Err(problem):
+            return name + " " + problem.code
+
+fn read(kind: Text, text: Text) -> Text:
+    if kind == "bool":
+        return said(kind, postgres_bool(row(16, text), "c"))
+    if kind == "int":
+        return said(kind, postgres_int(row(20, text), "c"))
+    if kind == "float":
+        return said(kind, postgres_float(row(701, text), "c"))
+    if kind == "decimal":
+        return said(kind, postgres_decimal(row(1700, text), "c"))
+    if kind == "bytes":
+        return said(kind, postgres_bytes(row(17, text), "c"))
+    if kind == "date":
+        return said(kind, postgres_date(row(1082, text), "c"))
+    if kind == "timestamp":
+        return said(kind, postgres_timestamp(row(1114, text), "c"))
+    if kind == "instant":
+        return said(kind, postgres_instant(row(1184, text), "c"))
+    if kind == "uuid":
+        return said(kind, postgres_uuid(row(2950, text), "c"))
+    if kind == "json":
+        return said(kind, postgres_json(row(114, text), "c"))
+    if kind == "array":
+        return said(kind, postgres_array(row(1007, text), "c"))
+    if kind == "ints":
+        return said(kind, postgres_int_list(row(1007, text), "c"))
+    if kind == "instants":
+        return said(kind, postgres_instant_list(row(1185, text), "c"))
+    return said(kind, postgres_bytes_list(row(1001, text), "c"))
+
+let KINDS: List[Text] = ["bool", "int", "float", "decimal", "bytes", "date", "timestamp", "instant", "uuid", "json", "array", "ints", "instants", "blobs"]
+
+fn main() -> Int:
+    let odd = ["", " ", "-", "+", "\u{0}", "é", "0", "-0", "t", "1e400", "1e-400", "1e999999999", "-1e-999999999", "\\", "\\x", "\\x0", "\\xzz", "\\777", "\\-12", "\\12", "0000-01-01", "2026-02-31", "2025-02-29", "10000-01-01", "294276-12-31", "2026-13-01", "2026-02-31 00:00:00", "0000-01-01 00:00:00+00", "0001-01-01 00:00:00+14", "9999-12-31 23:59:59-14", "294276-12-31 23:59:59+00", "2026-01-01 24:00:00", "2026-01-01 00:00:60+00", "2026-01-01 00:00:00.", "2026-01-01 00:00:00.1234567", "2026-01-01 00:00:00+", "2026-01-01 00:00:00+99999999999999999999", "2026-01-01 00:00:00+1:2:3:4", "7d444840-9dc0-11d1-b245-5ffdce74fad2", "[=", "[", "[]={}", "[é]={1}", "[1:1]=", "[1:1]={1}", "[1:2][1:1]={1,2}", "{", "}", "{}", "{}{}", "{{}}", "{{},{}}", "{,}", "{1,}", "{1", "{\"", "{\"\\", "{\"a\"b}", "{1}{2}", "{{1},{2,3}}", "{1,{2}}", "{{1},2}", "{{{{{{{1}}}}}}}", "{NULL}", "{é}", "{\"\\\\x\"}", "{2026-02-31 00:00:00+00}"]
+    for text in odd:
+        var out: List[Text] = []
+        for kind in KINDS:
+            let answer = read(kind, text)
+            if not text_contains(answer, "E_POSTGRES_VALUE"):
+                set out = list_push(out, answer)
+        print(text_replace(text, "\u{0}", "NUL") + ": " + text_join(out, "; "))
+    let letters = "0123456789-+:. {},\"\\[]=xeNULté"
+    var state = random_new(20261231)
+    var count = 0
+    for _time in range(20000):
+        var text = odd[count % len(odd)]
+        for _change in range(3):
+            let drawn = random_next_range(state, 0, len(letters))
+            set state = drawn.rng
+            let place = random_next_range(state, 0, len(text) + 1)
+            set state = place.rng
+            let letter = letters[drawn.value]
+            set text = text_slice(text, 0, place.value) + letter + text_slice(text, place.value, len(text))
+        let answer = read(KINDS[count // len(odd) % len(KINDS)], text)
+        if answer != "":
+            set count = count + 1
+    print(count)
+    return 0
