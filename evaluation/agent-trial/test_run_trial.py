@@ -111,5 +111,21 @@ class OldBinary(unittest.TestCase):
             self.assertEqual(run_trial.missing_commands(old, "full"), [])
 
 
+class Segments(unittest.TestCase):
+    def test_a_run_woken_again_adds_its_segments(self):
+        events = [
+            {"type": "result", "num_turns": 15, "duration_ms": 100, "total_cost_usd": 0.4,
+             "usage": {"input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 300}},
+            {"type": "result", "subtype": "success", "num_turns": 2, "duration_ms": 5, "total_cost_usd": 0.5,
+             "usage": {"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 30}},
+        ]
+        got = run_trial.metrics(events)
+        self.assertEqual(got["turns"], 17)
+        self.assertEqual(got["tokens"], {"input": 11, "output": 22, "cache_read": 330, "cache_creation": None})
+        self.assertEqual(got["cost_usd"], 0.5)
+        self.assertEqual(got["duration_ms"], 105)
+        self.assertEqual(got["end"], "success")
+
+
 if __name__ == "__main__":
     unittest.main()

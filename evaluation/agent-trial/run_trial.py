@@ -7,6 +7,7 @@ Standard library only. See README.md for what is measured and what is not.
 import argparse
 import contextlib
 import datetime
+import getpass
 import http.client
 import http.server
 import json
@@ -28,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
 TASKS = ROOT / "tasks"
-GUION_DEFAULT = Path("/Users/rmichaelthomas/guion/target/release/guion")
+GUION_DEFAULT = ROOT.parent.parent / "target" / "release" / "guion"
 LANGUAGES = ("guion", "python")
 CASE_TIMEOUT = 30
 # uv may have to fetch packages the first time a script names them.
@@ -464,24 +465,41 @@ def read_transcript(events, forbidden):
     return {"available": seen_tool, "errors": errors, "tainted": tainted, "python_calls": python_calls}
 
 
+def unnamed(data):
+    """What is kept does not name the home folder or the login of whoever ran the round."""
+    data = data.replace(str(Path.home()).encode(), b"/Users/USER")
+    with contextlib.suppress(Exception):
+        data = data.replace(getpass.getuser().encode(), b"USER")
+    return data
+
+
 def metrics(events):
-    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
-    if result is None:
+    """One run's figures. A run has more than one result event when a background command the agent
+    started ends after its report and wakes it again; turns, tokens and time are then the sum of
+    the segments. The cost in the last event already covers them all."""
+    results = [e for e in events if e.get("type") == "result"]
+    if not results:
         return {"turns": None, "tokens": None, "cost_usd": None, "duration_ms": None, "end": "no result"}
-    usage = result.get("usage") or {}
+
+    def total(values):
+        values = [value for value in values if value is not None]
+        return sum(values) if values else None
+
+    usages = [result.get("usage") or {} for result in results]
     tokens = {
-        "input": usage.get("input_tokens"),
-        "output": usage.get("output_tokens"),
-        "cache_read": usage.get("cache_read_input_tokens"),
-        "cache_creation": usage.get("cache_creation_input_tokens"),
+        "input": total(u.get("input_tokens") for u in usages),
+        "output": total(u.get("output_tokens") for u in usages),
+        "cache_read": total(u.get("cache_read_input_tokens") for u in usages),
+        "cache_creation": total(u.get("cache_creation_input_tokens") for u in usages),
     }
+    last = results[-1]
     return {
-        "turns": result.get("num_turns"),
+        "turns": total(r.get("num_turns") for r in results),
         "tokens": tokens,
-        "cost_usd": result.get("total_cost_usd"),
-        "duration_ms": result.get("duration_ms"),
-        "end": result.get("subtype"),
-        "stub": bool(result.get("stub")),
+        "cost_usd": last.get("total_cost_usd"),
+        "duration_ms": total(r.get("duration_ms") for r in results),
+        "end": last.get("subtype"),
+        "stub": bool(last.get("stub")),
     }
 
 
@@ -736,10 +754,10 @@ def run_one(task, language, options, guion, bin_dir, out_dir, forbidden):
             record["wall_seconds"] = round(time.monotonic() - started, 1)
         record["agent_exit"] = code
         record["agent_timed_out"] = timed_out
-        record["agent_stderr"] = stderr.decode("utf-8", "replace")[-4000:]
+        record["agent_stderr"] = unnamed(stderr).decode("utf-8", "replace")[-4000:]
         events = parse_events(stdout)
         raw_name = f"{task['id']}-{language}.agent.jsonl"
-        (out_dir / raw_name).write_bytes(stdout)
+        (out_dir / raw_name).write_bytes(unnamed(stdout))
         record["agent_output"] = raw_name
         measured, events = read_output(agent, events)
         record.update(measured)

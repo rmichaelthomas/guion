@@ -107,6 +107,8 @@ The Guion references are written separately and must then match, so run the good
 ## Results
 
 `results/<date>-<label>/` holds `summary.md`, one JSON record and the raw agent output per run, and a
-copy of each final working folder under `workdirs/`. Results are committed. The copies leave out
-virtual environments, caches, the sample cases and the reference file, so they stay small; check the
-size before committing. Stub runs are not results: write them elsewhere with `--results-dir`.
+copy of each final working folder under `workdirs/`. Only the Markdown files are committed: the
+summary, and the triage or notes written from it. The records, the raw output and the working folders
+stay on the machine that ran the round and are ignored by git, since raw output can show the setup of
+whoever ran it. A triage that quotes them should quote enough to stand without them. The copies leave
+out virtual environments, caches, the sample cases and the reference file. Stub runs are not results: write them elsewhere with `--results-dir`.
