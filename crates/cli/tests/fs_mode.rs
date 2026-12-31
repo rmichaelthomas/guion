@@ -45,6 +45,7 @@ fn stderr(output: &Output) -> String {
 
 /// Runs `source` with the process working directory at `elsewhere`, outside the file root, so a
 /// path that resolved against the working directory would miss the root.
+#[cfg(unix)]
 fn run_from_elsewhere(scratch: &Scratch, source: &str) -> Output {
     let program = scratch.0.join("main.gu");
     std::fs::write(&program, source).unwrap();

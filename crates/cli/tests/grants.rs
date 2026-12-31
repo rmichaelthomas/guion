@@ -670,6 +670,7 @@ fn guion_test_gives_each_test_its_own_temp_folder_and_never_asks() {
 
 // ---- Part 4: asking during the run ----
 
+#[cfg(unix)]
 const COMPUTED_COMMAND_SOURCE: &str = r#"import "std:process"
 import "std:types"
 fn main() -> Int:

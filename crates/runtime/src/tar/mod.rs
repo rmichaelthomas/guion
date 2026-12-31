@@ -34,6 +34,7 @@ pub struct Entry {
     pub link: Option<Vec<u8>>,
     pub kind: Kind,
     pub size: u64,
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub mode: u32,
     /// Seconds since the Unix epoch and the fraction in nanoseconds.
     #[allow(dead_code)]

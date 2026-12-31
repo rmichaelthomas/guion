@@ -1566,7 +1566,7 @@ fn read_block(
         file.seek(SeekFrom::Start(at + got as u64))?;
         return Ok(got);
     }
-    let _ = threads;
+    let _ = (at, threads);
     file.take(wanted as u64).read_to_end(buffer)
 }
 

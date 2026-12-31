@@ -1034,6 +1034,7 @@ fn static_files_declare_a_file_read_effect_and_the_manifest_grants_match_the_mod
 }
 
 /// The child's exit status if it ends within `limit`.
+#[cfg(unix)]
 fn wait_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
     let began = std::time::Instant::now();
     while began.elapsed() < limit {
@@ -1045,6 +1046,7 @@ fn wait_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitS
     None
 }
 
+#[cfg(unix)]
 const STOPPABLE: &str = r#"import "pkg:web/src/lib.gu"
 import "std:process"
 import "std:text"

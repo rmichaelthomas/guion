@@ -7255,41 +7255,9 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[test]
-    fn package_publication_never_replaces_a_destination_created_after_preflight() {
-        let root = std::env::temp_dir().join(format!(
-            "guion atomic package publication Ω-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let stage = root.join("staged package");
-        let destination = root.join("final package");
-        fs::create_dir_all(&stage).unwrap();
-        fs::create_dir_all(&destination).unwrap();
-        fs::write(stage.join("new"), "new package").unwrap();
-        fs::write(destination.join("racer"), "another process won").unwrap();
-
-        let error = publish_package_stage(&stage, &destination).unwrap_err();
-
-        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(
-            fs::read_to_string(destination.join("racer")).unwrap(),
-            "another process won"
-        );
-        assert_eq!(
-            fs::read_to_string(stage.join("new")).unwrap(),
-            "new package"
-        );
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_package_publication_never_replaces_an_existing_destination() {
+    fn package_publication_never_replaces_an_existing_destination() {
         let root = std::env::temp_dir().join(format!(
             "guion atomic package publication Ω-{}-{}",
             std::process::id(),
