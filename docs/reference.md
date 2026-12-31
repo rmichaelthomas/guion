@@ -209,6 +209,58 @@ plain: The notes are attached.
 
 `std:pst` reads Outlook's `.pst` and `.ost` files from Microsoft's published [MS-PST]: Unicode files (version 23 and later, with 512-byte pages or the 4,096-byte pages of version 36) and ANSI files (14 and 15), without encryption or with "compressible encryption"; "high encryption" is `E_PST_ENCRYPTED`. `pst_open(path, limits)` reads the file's two indexes and its folders, `pst_items` lists a folder's items and `pst_message` reads one, with its people, times, bodies and attachments, by ranges of the file. `pst_contact` gives a contact as a `VCard`, `pst_appointment` an appointment with its repeat as an RFC 5545 rule, and `pst_zone` the IANA name of a Windows time zone (CLDR). Every place in the file is checked before it is followed and every page and block against its checksum; what fails is named in `problems` or as that item's error, and the rest is read. An Outlook file does not keep a message's original bytes: `pst_message_mime` builds a message from the headers, bodies and attachments that it does keep, and writes an address that exists only inside an Exchange server as `unknown@invalid`. `pst_task` gives a task (dates, state, percent complete, priority, owner, reminder, work and its repeat as an RRULE), `pst_note` a sticky note with its colour, `pst_journal_entry` a journal entry (type, start, end, minutes) and `pst_dist_list` a distribution list with its members' names and addresses, each None for an item of another class; these are tested on a file built after the specifications (`evaluation/development/mail/make_pst.py`), not on an Outlook export.
 
+`std:postgres` is a PostgreSQL client, written in Guion over `std:net` (protocol 3.0). `postgres_connect(options)` needs the grant `tcp_connect` needs, the server's `HOST:PORT` in `[sockets].connect` or `--allow-connect`; without it the answer is `E_NET_DENIED`. `postgres_options(host, database, user, password)` starts a `PostgresOptions` and `postgres_options_from_url` reads a `postgres://` address with `sslmode`, `channel_binding` and settings for the session. It signs in with SCRAM-SHA-256 (bound to the TLS connection where the server offers that), MD5, a password in the clear, a client certificate, or nothing where the server asks for nothing. A password in the clear is sent only under TLS, or when `tls` is `"disable"`. `tls` is `"disable"`, `"prefer"` (the default), `"require"` or `"verify-full"`. Only `verify-full` checks who the server is; under `prefer` anyone on the way can take TLS away.
+
+`postgres_query(db, sql, values)` runs one statement with `$1`, `$2` and so on from a list of `SqlValue`, which are sent apart from the text; `postgres_execute` gives the number of rows only, and `postgres_prepare`, `postgres_query_prepared` and `postgres_statement_close` keep a statement. `postgres_run(db, sql)` runs a text of several statements and gives a result for each. A `PostgresResult` has `rows`, `columns`, `command`, `affected`, `notices` and `notifications`. Values are read from a row by column name: `postgres_text`, `_bool`, `_int`, `_float`, `_decimal`, `_bytes`, `_date`, `_timestamp`, `_instant`, `_uuid` and `_json`, each with a `_list` form for arrays of one dimension (`postgres_array` reads any). NULL is `None`; a column of another type is `E_POSTGRES_TYPE`; a value Guion's type cannot hold, such as `NaN`, `infinity`, a year before 1 or a `numeric` of more than 34 digits, is `E_POSTGRES_VALUE`, and `postgres_text` reads every one of them. `postgres_bool_value`, `_decimal_value`, `_date_value`, `_timestamp_value`, `_instant_value`, `_json_value` and `_list_value` make parameters.
+
+`postgres_begin`, `postgres_commit` and `postgres_rollback` are a transaction, and `postgres_transaction(db, work)` commits when `work` answers `Ok` and rolls back when it answers `Err`. A commit that the server turned into a rollback is `E_POSTGRES_ROLLED_BACK`. `postgres_rows_open(db, sql, values, batch)` and `postgres_rows_next` read a large result a batch at a time. `postgres_copy_in` and `postgres_copy_out` are COPY, whole or in pieces (`_start`, `_send`, `_finish`, `_abort`, `_next`), with `postgres_copy_row` and `postgres_copy_fields` for its text format. `postgres_listen`, `postgres_notify` and `postgres_wait_notification` are LISTEN and NOTIFY. `postgres_cancel(db)` stops, from another task, the statement that is running.
+
+A refusal by the server is `E_POSTGRES_SERVER` with `sqlstate`, `detail`, `hint`, `position` and the names of the table, column and constraint. A statement has `query_timeout_ms` (30 s by default), after which the server ends it with SQLSTATE 57014 and the connection stays usable. After an answer that cannot be read (`E_POSTGRES_PROTOCOL`), one over `PostgresLimits` (`E_POSTGRES_LIMIT`) or a lost connection, the connection is closed. Values travel as text; there is no pool of connections, no GSSAPI or SSPI, no Unix socket and no replication. A connection belongs to one task.
+
+```guion
+import "std:postgres"
+
+# Orders in a PostgreSQL database. Run with the server's address, and a grant to reach it:
+#   guion run --allow-connect HOST:PORT postgres_orders.gu postgres://USER:PASSWORD@HOST:PORT/DATABASE
+
+fn add(db: Postgres, city: Text, prices: List[Text]) -> Result[Int, PostgresError]:
+    let insert = postgres_prepare(db, "insert into orders (city, price) values ($1, $2)")?
+    for price in prices:
+        postgres_query_prepared(db, insert, [sql_text(city), sql_text(price)])?
+    postgres_statement_close(db, insert)?
+    return Ok(len(prices))
+
+fn orders(address: Text) -> Result[Unit, PostgresError]:
+    let db = postgres_connect(postgres_options_from_url(address)?)?
+    postgres_run(db, "create temp table orders (id serial primary key, city text, price numeric(10, 2) check (price > 0))")?
+    let prices = ["12.50", "3.99"]
+    # Both rows are kept, or neither.
+    print(postgres_transaction(db, fn(open: Postgres) -> Result[Int, PostgresError]: add(open, "Oslo", prices))?)
+    let refused = postgres_transaction(db, fn(open: Postgres) -> Result[Int, PostgresError]: add(open, "Rome", ["5", "-1"]))
+    print(error(refused).sqlstate)
+    let found = postgres_query(db, "select city, count(*) as n, sum(price) as total from orders group by city")?
+    for row in found.rows:
+        let city = unwrap(postgres_text(row, "city")?)
+        let count = unwrap(postgres_int(row, "n")?)
+        let total = decimal_to_text(unwrap(postgres_decimal(row, "total")?))
+        print(f"{city}: {count} orders, {total}")
+    return postgres_close(db)
+
+fn main() -> Int:
+    match orders(args()[0]):
+        Ok(_done):
+            return 0
+        Err(problem):
+            print(problem.message)
+            return 1
+```
+
+```text
+2
+23514
+Oslo: 2 orders, 16.49
+```
+
 `std:html` (artifact format 118) reads HTML by the HTML Standard's parser, on Guion's own tokenizer and tree builder, and never runs a script. `html_parse(bytes)` finds the encoding as a browser does; `html_parse_text` and `html_parse_fragment(source, context)` take text. An `HtmlDocument` is a value and `HtmlNode` an id into it: `html_root`, `html_kind`, `html_name`, `html_attribute`, `html_children`, `html_parent`, `html_text` (`textContent`), `html_elements_by_tag`, `html_element_by_id`, `html_elements_by_class`, and `html_select`, `html_select_first` and `html_matches` for type, id, class and attribute selectors with the descendant, `>`, `+` and `~` combinators. `html_set_attribute`, `html_remove_attribute`, `html_append_element`, `html_insert_element_before`, `html_append_text`, `html_set_text` and `html_remove` give a new document; `html_render`, `html_render_node` and `html_inner_html` write it. `html_to_text(source)` is the text a person sees, as `innerText` (`html_to_text_with` can show link addresses and mark quotations). `html_decode_entities`, `html_decode_attribute`, `html_encode_entities`, `html_escape_text` and `html_escape_attribute` work on text. `html_sanitize(source)` keeps only the elements, attributes and URL schemes of an `HtmlPolicy` (`html_policy_default`, `html_sanitize_with`), never scripts, event handlers or `javascript:` URLs, holds back remote images and lists them, and says what it removed. Input over `HtmlLimits` (64 MiB, 512 deep, 2,000,000 nodes, 1,024 attributes) is `E_HTML_LIMIT`; other errors are `E_HTML_NODE`, `E_HTML_EDIT` and `E_HTML_SELECTOR`.
 
 `std:page` reads what an HTML page says, in Guion on `std:html`, with no capability: `page_read_bytes(source, address)`, or `page_read(document, address)` for a document already parsed. `address` is where the page came from, and relative addresses are resolved against it or the page's `<base>`. A `Page` holds `title`, `language`, `direction` and `canonical`; `declared`, the things the page states in JSON-LD, microdata, OpenGraph and citation or Dublin Core `meta`, with the place in the list of the thing each is inside; `relations` from `<link rel>`; `blocks`, its text in reading order (heading, paragraph, list item, quote, table, image and the rest), each with its links as ranges of the text, its `HtmlNode`, and `furniture` true for menus, headers, footers and what is outside the main text; `facts` such as dates and terms; and `forms`. A field's `asks_for` says what it is for and whether the page `stated` it or it was `read` from the label, never from its description. A form's `notes` compare only what the page itself says: `purpose_and_label`, `no_label`, `already_ticked`, `required_and_not_shown` and `sends_elsewhere`, which gives both hosts and how the names are related (`same_host`, `under_the_other`, `different_host`, `not_known`), not whether they belong to one site. What is hidden is known from the markup only: a stylesheet can hide more. `page_read_bytes_limits` takes `PageLimits`; where a limit stops the reading, `cut` is true and `cut_by` names it.
