@@ -604,6 +604,9 @@ fn parse_instruction(
             operands: object.get("operands").and_then(Json::as_bool) == Some(true),
             message: object.get("message").and_then(Json::as_bool) == Some(true),
         },
+        other if guion_model::HttpStreamFunction::from_op_name(other).is_some() => Op::HttpStream(
+            guion_model::HttpStreamFunction::from_op_name(other).expect("checked by the guard"),
+        ),
         other if guion_model::ShowFunction::from_op_name(other).is_some() => {
             Op::Show(guion_model::ShowFunction::from_op_name(other).expect("checked by the guard"))
         }

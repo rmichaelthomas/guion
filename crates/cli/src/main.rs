@@ -5479,6 +5479,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
             "timeout_ms",
             "max_request_bytes",
             "max_response_bytes",
+            "max_stream_bytes",
             "max_redirects",
         ];
         if let Some(key) = network.keys().find(|key| !allowed.contains(&key.as_str())) {
@@ -5509,6 +5510,8 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
             "max_response_bytes",
             policy.max_http_response_bytes,
         )?;
+        policy.max_http_stream_bytes =
+            runtime_usize(network, "max_stream_bytes", policy.max_http_stream_bytes)?;
         policy.max_http_redirects =
             runtime_nonnegative_usize(network, "max_redirects", policy.max_http_redirects)?;
         if policy.max_http_redirects > 10 {

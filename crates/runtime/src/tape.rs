@@ -1042,6 +1042,7 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::HttpRequest
             | Op::HttpRequestWithTimeout
             | Op::HttpRequestBytes
+            | Op::HttpStream(_)
             | Op::RandomBytes
             | Op::Crypto(
                 guion_model::CryptoFunction::RsaSign | guion_model::CryptoFunction::EcdsaP256Sign,

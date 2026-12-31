@@ -66,6 +66,7 @@ use native_constants::NativeConstants;
 use native_paths::*;
 use native_rows::*;
 mod http_client;
+mod http_stream;
 mod json_decode;
 use http_client::*;
 use json_decode::*;
@@ -522,6 +523,8 @@ pub struct HostPolicy {
     pub http_timeout: Duration,
     pub max_http_request_bytes: usize,
     pub max_http_response_bytes: usize,
+    /// The most a response read as it arrives may hold in all, as sent and as decoded.
+    pub max_http_stream_bytes: usize,
     pub max_http_redirects: usize,
     /// Exact command names `process_run` may start; empty denies every command.
     pub allowed_commands: HashSet<String>,
@@ -531,8 +534,7 @@ pub struct HostPolicy {
     pub allowed_connect: HashSet<String>,
     /// Exact `host:port` (or `host:*`) entries sockets may bind.
     pub allowed_bind: HashSet<String>,
-    /// The longest a program may ask a socket call to wait. A longer request is
-    /// `E_NET_ARGUMENT`, never a shorter wait. An hour by default, so that a server can wait for
+    /// The longest a socket call waits; one that asks for longer waits this long. An hour by default, so that a server can wait for
     /// its next client as long as it likes to. A send waits at most 30 seconds, or this if less.
     pub max_socket_timeout: Duration,
     pub max_socket_read_bytes: usize,
@@ -591,6 +593,7 @@ impl Default for HostPolicy {
             http_timeout: Duration::from_secs(15),
             max_http_request_bytes: 1024 * 1024,
             max_http_response_bytes: 16 * 1024 * 1024,
+            max_http_stream_bytes: 64 * 1024 * 1024,
             max_http_redirects: 5,
             allowed_commands: HashSet::new(),
             process_timeout: Duration::from_secs(30),
@@ -4931,6 +4934,48 @@ impl Instance {
                     operands,
                     instruction.span,
                 );
+                self.finish_effect(
+                    effect,
+                    match &outcome {
+                        Ok(Value::ResultErr(_)) => EffectOutcome::ReturnedError,
+                        _ => EffectOutcome::Returned,
+                    },
+                );
+                let value = outcome?;
+                charge_allocation(
+                    budget.as_ref(),
+                    guion_vm_core::cloned_value_allocation(&value),
+                    instruction.span,
+                )?;
+                push_stack!(value);
+            }
+            Op::HttpStream(function) => {
+                let mut operands = Vec::with_capacity(function.arity());
+                for _ in 0..function.arity() {
+                    operands.push(pop!());
+                }
+                operands.reverse();
+                let target = match (operands.first(), operands.get(1)) {
+                    (Some(Value::Text(method)), Some(Value::Text(url))) => {
+                        http_effect_target(method, url)
+                    }
+                    _ => function.op_name().to_owned(),
+                };
+                let shared = self.shared_http_client(instruction.span)?;
+                let effect = self.begin_effect(EffectKind::HttpRequest, target);
+                let outcome = http_stream::run(
+                    &self.policy,
+                    &self.sockets.streams,
+                    &shared,
+                    function,
+                    &operands,
+                    budget.as_ref(),
+                    instruction.span,
+                );
+                if budget.is_cancelled() && matches!(outcome, Ok(Value::ResultErr(_))) {
+                    self.finish_effect(effect, EffectOutcome::Interrupted);
+                    return Ok(());
+                }
                 self.finish_effect(
                     effect,
                     match &outcome {

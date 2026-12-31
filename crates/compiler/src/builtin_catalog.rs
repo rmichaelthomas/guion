@@ -407,6 +407,9 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "Print" => Op::Print,
         "PrintErr" => Op::PrintErr,
         "ParallelMap" => return None,
+        other if guion_model::HttpStreamFunction::from_op_name(other).is_some() => {
+            Op::HttpStream(guion_model::HttpStreamFunction::from_op_name(other)?)
+        }
         other if guion_model::DocumentFunction::from_op_name(other).is_some() => {
             Op::Document(guion_model::DocumentFunction::from_op_name(other)?)
         }

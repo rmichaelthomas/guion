@@ -24,6 +24,10 @@ guion-json.workspace = true
 guion-http.workspace = true
 ring.workspace = true
 
+[dev-dependencies]
+# The TLS side of the local servers the streaming tests talk to; the same `rustls` guion-http uses.
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+
 [build-dependencies]
 sha2.workspace = true
 

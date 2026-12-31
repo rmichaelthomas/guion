@@ -246,11 +246,31 @@ pub fn decompress_stream<R: std::io::Read>(
     limit: u64,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
 ) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
+    stream(reader, limit, sink, false)
+}
+
+/// [`decompress_stream`] for data that arrives slowly: everything that can be decoded from what
+/// has been read is handed over before more is read.
+pub fn decompress_arriving<R: std::io::Read>(
+    reader: R,
+    limit: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
+    stream(reader, limit, sink, true)
+}
+
+fn stream<R: std::io::Read>(
+    reader: R,
+    limit: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+    prompt: bool,
+) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
     let mut input = decode::ReadInput::new(reader);
     let options = decode::DecodeOptions {
         limit,
         max_window_log: DEFAULT_MAX_WINDOW_LOG,
         dictionary: None,
+        prompt,
     };
     let mut out = decode::Out::new();
     let result = decode::decode_frames(&mut input, &options, Some(sink), 0, &mut out);

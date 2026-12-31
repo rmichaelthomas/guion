@@ -89,7 +89,7 @@ pub mod strptime;
 pub use pure_host::{
     entropy_error_value, file_error_result, http_error, run_pure_instruction,
     runtime_service_resource, runtime_text_path, service_error_value, service_result_value,
-    PureServices,
+    PureServices, HTTP_TEXT_LIMIT,
 };
 pub mod json_projection;
 pub mod json_try;
@@ -5983,6 +5983,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Process(function) => function.op_name(),
         Op::Net(function) => function.op_name(),
         Op::Tls(function) => function.op_name(),
+        Op::HttpStream(function) => function.op_name(),
         Op::IntToFloat => "IntToFloat",
         Op::FloatToInt => "FloatToInt",
         Op::NumberToText => "NumberToText",
