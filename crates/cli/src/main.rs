@@ -78,7 +78,9 @@ add        add a dependency; sync and update resolve and refresh them
 inspect    print artifact and function metadata and the effects a program can have;
            --grants compares what a program needs with what guion.toml grants;
            --flows lists where labelled record fields can go
-doc        print function, record and external signatures; `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
+doc        print function, record and external signatures; `doc --search WORD` finds a name,
+           `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
+           (`doc --list` is the long full list of modules)
 terms      check what a program can do with data against terms its owner wrote
            (guion terms check|validate; `guion run --terms` holds a run to them;
            see docs/terms.md)
@@ -4690,7 +4692,7 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     }
     let [target] = targets.as_slice() else {
         return Err(
-            "usage: guion doc [--json] <std:MODULE|source.gu> | guion doc NAME | guion doc --list | guion doc --search WORD | guion doc --all --json".into(),
+            "usage: guion doc --search WORD | guion doc NAME | guion doc [--json] <std:MODULE|source.gu> | guion doc --all --json | guion doc --list (every module, long)".into(),
         );
     };
     let name = target.strip_prefix("std:").unwrap_or_default();

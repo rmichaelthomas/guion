@@ -52,10 +52,10 @@ REFERENCES = {
     "core": (
         "guion-core.md",
         """`GUION-REFERENCE.md`
-in this folder is the core language reference: read it. `guion doc --list` lists the
-standard-library modules, `guion doc std:MODULE` prints one module's functions and records,
-`guion doc NAME` prints one function, record or enum, and `guion doc --search WORD`
-finds a name across every module and built-in.""",
+in this folder is the core language reference: read it. `guion doc --search WORD`
+finds a name across every module and built-in, `guion doc std:MODULE` prints one module's
+functions and records, and `guion doc NAME` prints one function, record or enum. The
+reference already lists the modules; `guion doc --list` is the long full list.""",
     ),
     "full": (
         "guion-reference.md",

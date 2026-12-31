@@ -9,6 +9,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - `guion doc` shows the comments on a standard-library record and on its fields, and lists generic records (`Ready[T]`), which it left out. `RegexMatch.groups` says that it holds the capture groups only.
 - `len` on an `Array` says to use `array_shape` or `array_to_list`, and the core reference has a short section on arrays.
 - Constructing a `StdError` with the wrong number of arguments names `std_error(code, message)`, as the core reference now does.
+- The core reference, the agent skill and the command's help point to `guion doc --search WORD` and `guion doc std:MODULE` first; `guion doc --list` is the long full list.
 
 ## 0.18.0 — 2026-12-31
 

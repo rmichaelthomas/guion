@@ -35,13 +35,15 @@ guion fmt src/main.gu  # format; --check only reports
 Read the core reference first. It is one page: the whole language, the common built-ins and every standard-library module. With the install script above it is `~/.local/share/guion/guion-<platform>/share/guion/docs/agents/guion-core.md`; it is also [on GitHub](https://github.com/rmichaelthomas/guion/blob/main/docs/agents/guion-core.md).
 
 ```sh
-guion doc --list         # the modules and what each is for
+guion doc --search WORD  # find a name across every module and built-in
 guion doc std:json       # a module's functions, with signatures and what they do
 guion doc json_parse     # one function or record
 guion doc src/main.gu    # what a program declares
 ```
 
-Do not guess a function from another language. The core reference, `guion doc --list` and `guion doc NAME` are in release 0.18.0 and later; with an older release use `guion doc std:MODULE` and search `guion-reference.md`, the full reference, which is large.
+The core reference lists every module; `guion doc --list` prints the long full list.
+
+Do not guess a function from another language. The core reference, `guion doc --search`, `guion doc --list` and `guion doc NAME` are in release 0.18.0 and later; with an older release use `guion doc std:MODULE` and search `guion-reference.md`, the full reference, which is large.
 
 ## Effects and grants
 

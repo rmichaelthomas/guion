@@ -3,11 +3,12 @@
 Read this first. It is the whole language on one page. Everything else is one command away:
 
 ```sh
-guion doc --list              # every standard-library module and what it is for
+guion doc --search WORD       # find a name across every module and built-in
 guion doc std:MODULE          # a module's functions, each with its signature and what it does
 guion doc NAME                # one function, record or enum, such as `guion doc json_parse`
-guion doc --search WORD       # find a name across every module and built-in
 ```
+
+The modules are listed at the end of this page (`guion doc --list` prints the same list in full, which is long).
 
 Guion is typed and compiled, with one command, `guion`. It looks a little like Python and is not Python: look a name up before using it.
 
