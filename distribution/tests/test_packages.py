@@ -104,12 +104,12 @@ class PackageTests(unittest.TestCase):
 
     def test_npm_packages(self):
         out = self.build("npm/build_packages.py", make_archive(self.folder))
-        main = json.loads((out / "guion/package.json").read_text(encoding="utf-8"))
+        main = json.loads((out / "guion-lang/package.json").read_text(encoding="utf-8"))
         self.assertEqual(main["optionalDependencies"], {"guion-darwin-arm64": "1.2.3"})
         platform = json.loads((out / "guion-darwin-arm64/package.json").read_text(encoding="utf-8"))
         self.assertEqual((platform["os"], platform["cpu"], platform["version"]), (["darwin"], ["arm64"], "1.2.3"))
         self.assertTrue((out / "guion-darwin-arm64/bin/guion").stat().st_mode & 0o100)
-        for package in ("guion", "guion-darwin-arm64"):
+        for package in ("guion-lang", "guion-darwin-arm64"):
             for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
                 self.assertTrue((out / package / notice).is_file(), f"{package}/{notice}")
         self.assertTrue((out / "guion-darwin-arm64/share/guion/stdlib/json.gu").is_file())

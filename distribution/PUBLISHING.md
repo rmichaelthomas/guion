@@ -32,7 +32,7 @@ for folder in "$WORK"/packages/*; do npm pack "$folder" --pack-destination "$WOR
 ls "$WORK/tarballs"      # six .tgz files
 ```
 
-Publish in this order, `guion` last, so it never points at a package that is not there. npm asks for a second factor on each.
+The package people install is `guion-lang`: npm refuses the name `guion` as too similar to `luxon`. The command it installs is `guion`. Publish in this order, `guion-lang` last, so it never points at a package that is not there. npm asks for a second factor on each.
 
 ```sh
 npm publish "$WORK/tarballs/guion-darwin-arm64-$VERSION.tgz" --access public
@@ -40,14 +40,14 @@ npm publish "$WORK/tarballs/guion-darwin-x64-$VERSION.tgz" --access public
 npm publish "$WORK/tarballs/guion-linux-arm64-$VERSION.tgz" --access public
 npm publish "$WORK/tarballs/guion-linux-x64-$VERSION.tgz" --access public
 npm publish "$WORK/tarballs/guion-win32-x64-$VERSION.tgz" --access public
-npm publish "$WORK/tarballs/guion-$VERSION.tgz" --access public
+npm publish "$WORK/tarballs/guion-lang-$VERSION.tgz" --access public
 ```
 
 Check:
 
 ```sh
 npm view guion version optionalDependencies
-(cd "$(mktemp -d)" && npm install "guion@$VERSION" && npx guion --version)
+(cd "$(mktemp -d)" && npm install "guion-lang@$VERSION" && npx guion --version)
 ```
 
 If npm refuses a name, stop: `guion` must not be published depending on a package that is missing.

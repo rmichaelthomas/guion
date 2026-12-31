@@ -59,19 +59,20 @@ def build_platform(release, out):
     write(
         folder,
         "README.md",
-        f"# {platform_name(release)}\n\nInstalled by the `guion` package; not meant to be used by itself.\n".encode(),
+        f"# {platform_name(release)}\n\nInstalled by the `guion-lang` package; not meant to be used by itself.\n".encode(),
     )
     return folder
 
 
 def build_main(releases, out):
-    folder = out / "guion"
+    # npm refuses the name `guion` as too similar to `luxon`; the command it installs is still `guion`.
+    folder = out / "guion-lang"
     version = releases[0].version
     write_json(
         folder,
         "package.json",
         {
-            "name": "guion",
+            "name": "guion-lang",
             "version": version,
             "description": "The Guion programming language: compiler, runtime and tools",
             "license": "MIT",

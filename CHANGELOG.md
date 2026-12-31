@@ -4,6 +4,8 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- The npm package is named `guion-lang` (`npm install --global guion-lang`); the command it installs is `guion`. npm refuses the name `guion` as too similar to another package. 0.18.0 is on npm under this name.
+
 ## 0.18.0 — 2026-12-31
 
 Artifact format 119; older artifacts still load. In short: new modules for PostgreSQL, JSON Web Tokens, reading HTML pages and comparing texts; `std:document` writes `.docx` and `.odt`; RSA and P-256 signing, TLS on an open connection and HTTP responses read as they arrive; data labels can be held while a program runs; `guion mcp` and a short reference for coding agents; and a security fix for what tapes hold. A few things can need an edit in a program: see [Moving from 0.17.0 to 0.18.0](docs/compatibility-and-migrations.md#moving-from-0170-to-0180).

@@ -3,7 +3,7 @@
 The `guion` command: compiler, runtime and tools for the Guion programming language, which is pre-1.0.
 
 ```sh
-npm install --global guion
+npm install --global guion-lang
 guion --version
 ```
 
