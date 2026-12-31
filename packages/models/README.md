@@ -25,7 +25,7 @@ fn main() -> Int:
 ```
 
 You always pass the model id; the package holds no default. Ids shown in the documentation on the
-day it was read include `claude-opus-5-6` and `claude-sonnet-5-6` (Anthropic) and `gpt-6.2-sol`
+day it was read include `claude-opus-5-6` (Anthropic) and `gpt-6.2-sol`
 (OpenAI). `live_ask.gu`, `live_stream.gu` and `live_tools.gu` are complete programs.
 
 ## Grants

@@ -1,5 +1,4 @@
 import "pkg:models/src/lib.gu"
-import "std:json"
 import "std:text"
 
 # Run by crates/cli/tests/models_package.rs against fixtures/server.py: one line per fact.

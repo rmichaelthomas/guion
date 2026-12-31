@@ -175,6 +175,9 @@ fn give_up(stream: ModelStream, failure: ModelError) -> Result[ModelStep, ModelE
 pub fn model_next(stream: ModelStream) -> Result[ModelStep, ModelError]:
     var next = stream
     while true:
+        # Checked here so that bytes which came with the response head count too.
+        if next.received > next.client.max_stream_bytes:
+            return give_up(next, mdl_error("E_MODEL_TOO_LARGE", f"the stream is over {next.client.max_stream_bytes} bytes (client.max_stream_bytes)"))
         if next.cursor < len(next.assembly.events):
             let item = next.assembly.events[next.cursor]
             set next.cursor = next.cursor + 1
@@ -205,7 +208,7 @@ pub fn model_next(stream: ModelStream) -> Result[ModelStep, ModelError]:
                     return give_up(next, mdl_error("E_MODEL_STREAM", "the connection closed before the stream's last event"))
                 set next.received = next.received + len(data)
                 if next.received > next.client.max_stream_bytes:
-                    return give_up(next, mdl_error("E_MODEL_TOO_LARGE", f"the stream is over {next.client.max_stream_bytes} bytes (client.max_stream_bytes)"))
+                    continue
                 match mdl_read(next.reader, data):
                     Ok(step):
                         set next.reader = step.reader

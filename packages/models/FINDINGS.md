@@ -21,23 +21,7 @@ fn main() -> Unit:
 `guion run --record tape probe.gu && grep -c sk-SECRET-xkey tape` finds it. The package avoids this
 by sending `Authorization: Bearer`.
 
-## 2. A bare `return` in a `Unit` function does not parse
-
-The agent reference says a function returning `Unit` may use `return` with no value.
-
-```
-fn f(x: Bool) -> Unit:
-    if x:
-        return
-    print("on")
-
-fn main() -> Unit:
-    f(false)
-```
-
-`error[E_SYNTAX]: expected an expression` at the end of the `return` line.
-
-## 3. A library's network use is missed when it is only re-exported
+## 2. A library's network use is missed when it is only re-exported
 
 `guion.toml` of a library: `exports = ["src/lib.gu"]`, `[capabilities] network = ["*"]`.
 `src/lib.gu` is `pub import "net.gu"` plus any `pub fn`; `src/net.gu` is
@@ -45,7 +29,7 @@ fn main() -> Unit:
 `guion check tests.gu` (importing `src/lib.gu`) warns "declares network hosts but the library never
 uses the network". The package lists every module in `exports` instead.
 
-## 4. `std:http` cannot read a response as it arrives
+## 3. `std:http` cannot read a response as it arrives
 
 `http_request_bytes` returns only the whole body, so streaming here is a second HTTP client over
 `std:net` (`src/http1.gu`, `src/stream.gu`): a different grant (`[sockets].connect`, not
@@ -54,14 +38,20 @@ uses the network". The package lists every module in `exports` instead.
 with `http_stream_read(handle, max_bytes, idle_timeout_ms) -> Result[Bytes, HttpError]` (empty at the
 end) and `http_stream_close(handle)`, under the `[network]` grant and on tapes like `http_request`.
 
-## 5. A streamed request's replay depends on the key
+## 4. A streamed request's replay depends on the key
 
 A tape hashes the bytes given to `tcp_send`, the key among them. They are not written in the clear,
-but replaying with another key diverges (`R_TAPE_DIVERGED`), which `http_request` avoids by leaving
-`Authorization` out of the comparison. A request function as in 4 would fix it.
+but replaying with another key diverges (`R_TAPE_DIVERGED`, with a message that shows the same
+`(1, Bytes(49))` for both sides), which `http_request` avoids by leaving
+`Authorization` out of the comparison. A request function as in 3 would fix it.
 
-## 6. Defaults that are short for model calls
+## 5. Defaults that are short for model calls
 
 `[network].timeout_ms` is 15000 and `max_request_bytes` 1 MiB; `[sockets].timeout_ms` is 30000, and
 asking `tcp_recv` for a longer wait is an error instead of being shortened. Each project that calls
 a model has to raise them.
+
+## Seen in release 0.17.0, not on this branch
+
+A bare `return` in a `Unit` function was `E_SYNTAX` in the installed 0.17.0 and runs when built
+from this branch. `src/stream.gu` avoids it, since the package says `guion = ">=0.17.0"`.
