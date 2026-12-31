@@ -142,6 +142,63 @@ fn undeclared_capability_use_fails_check_and_declaring_it_passes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A module the library only passes on with `pub import`, at any depth, is as much its own as an
+/// exported one, for every kind of capability.
+#[test]
+fn capabilities_reached_only_through_pub_import_are_counted() {
+    let dir = scratch("lib-reexport");
+    for (index, (kind, declaration, body)) in [
+        ("network.http", "network = [\"api.example\"]", "pub fn go() -> Bool:\n    return is_ok(http_get(\"https://api.example/\"))\n"),
+        ("network.socket", "network = [\"*\"]", "import \"std:net\"\n\npub fn go() -> Bool:\n    return is_ok(tcp_connect(\"h\", 1, 10))\n"),
+        ("filesystem.read", "files = [\"read\"]", READS_A_FILE),
+        ("filesystem.write", "files = [\"write\"]", "pub fn go() -> Bool:\n    return is_ok(write_text(\"a\", \"b\"))\n"),
+        ("clock.read", "clock = true", "pub fn go() -> Int:\n    return unix_time_ms()\n"),
+        ("process.environment", "environment = [\"HOME\"]", "pub fn go() -> Bool:\n    return is_some(env(\"HOME\"))\n"),
+        ("process.spawn", "processes = [\"ls\"]", "import \"std:process\"\n\npub fn go() -> Bool:\n    return is_ok(process_run(\"ls\", [], \"\"))\n"),
+        ("app:notify", "host = [\"app:notify\"]", CALLS_A_HOST_FUNCTION),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let library = dir.join(format!("fetcher{index}"));
+        let lib = "pub import \"parts/all.gu\"\n\npub fn version() -> Int:\n    return 1\n";
+        write_library(&library, "", lib);
+        std::fs::create_dir_all(library.join("src/parts")).unwrap();
+        std::fs::write(library.join("src/parts/all.gu"), "pub import \"deep.gu\"\n\npub fn middle() -> Int:\n    return 2\n").unwrap();
+        std::fs::write(library.join("src/parts/deep.gu"), body).unwrap();
+        let undeclared = guion(&library, &["check", "tests.gu"]);
+        assert!(!undeclared.status.success(), "{kind}: not noticed");
+        let says = if kind.starts_with("network") { "uses the network" } else { kind };
+        assert!(text(&undeclared).contains(says), "{kind}: {}", text(&undeclared));
+
+        write_library(&library, &format!("\n[capabilities]\n{declaration}\n"), lib);
+        let declared = guion(&library, &["check", "tests.gu"]);
+        assert!(declared.status.success(), "{kind}: {}", text(&declared));
+        assert!(!text(&declared).contains("never"), "{kind}: {}", text(&declared));
+
+        // A program that depends on the package is told the same.
+        let app = dir.join(format!("app{index}"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("guion.toml"), "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.gu\"\n").unwrap();
+        std::fs::write(
+            app.join("main.gu"),
+            "import \"pkg:fetcher/src/lib.gu\"\n\nfn main() -> Int:\n    return version()\n",
+        )
+        .unwrap();
+        let added = guion(
+            &app,
+            &["add", "fetcher", "--path", library.to_str().unwrap(), "--approve-capabilities"],
+        );
+        assert!(added.status.success(), "{kind}: {}", text(&added));
+        let inspected = guion(&app, &["inspect", "--json", "main.gu"]);
+        let report: guion_json::Value = guion_json::from_slice(&inspected.stdout).unwrap();
+        let package = &report["package_effects"]["fetcher"];
+        assert!(package.to_string().contains(kind), "{kind}: {package}");
+        assert_eq!(package["beyond_approved"], guion_json::json!([]), "{kind}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const CALLS_A_HOST_FUNCTION: &str = "extern host \"app:notify\" fn notify(message: Text) -> Bool\n\npub fn tell(message: Text) -> Bool:\n    return notify(message)\n";
 
 #[test]
