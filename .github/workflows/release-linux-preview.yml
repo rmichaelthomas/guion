@@ -78,10 +78,15 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  # The statically linked builds, for musl systems and the container image.
+  static:
+    uses: ./.github/workflows/linux-static.yml
+
+  # The glibc packages are attached whether or not the static builds succeeded.
   publish:
     name: Attach packages to the pre-release
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
+    needs: [package, static]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -90,6 +95,7 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           path: dist
+          pattern: guion-*
           merge-multiple: true
 
       - name: Create the GitHub pre-release
@@ -98,4 +104,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --prerelease \
             --title "Guion $GITHUB_REF_NAME (preview)" \
-            --notes "Profile-guided Linux packages for Debian 12-compatible ARM64 and x86_64. Extract an archive and run \`sh install.sh\` (installs under ~/.local, or pass a prefix); no Rust, Python or uv is needed. Each \`.sha256\` file holds the archive's checksum. The macOS (Apple Silicon) package is built on a Mac and attached after this release is created; if it is missing, it has not been added yet."
+            --notes "Profile-guided Linux packages for Debian 12-compatible ARM64 and x86_64. Extract an archive and run \`sh install.sh\` (installs under ~/.local, or pass a prefix); no Rust, Python or uv is needed. Each \`.sha256\` file holds the archive's checksum. The macOS (Apple Silicon) package is built on a Mac and attached after this release is created; if it is missing, it has not been added yet. The \`linux-musl\` archives are statically linked builds for musl systems such as Alpine; they are not profile-guided."

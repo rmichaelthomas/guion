@@ -93,7 +93,10 @@ def main():
     parser.add_argument("archives", nargs="+", type=Path, help="release archives, each with its .sha256")
     parser.add_argument("--out", required=True, type=Path, help="folder for the packages")
     arguments = parser.parse_args()
-    releases = [read_release(archive) for archive in arguments.archives]
+    # The static musl archives are for get-guion.sh and the container image, not for these.
+    releases = [read_release(archive) for archive in arguments.archives if "linux-musl" not in archive.name]
+    if not releases:
+        raise SystemExit("no release archive to build from")
     if len({release.version for release in releases}) > 1:
         raise SystemExit("the archives are not all of one version")
     if len({platform_name(release) for release in releases}) != len(releases):
