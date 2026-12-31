@@ -3534,7 +3534,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, const TRACKED: bool, H
                     instruction.span
                 )?);
             }
-            Op::Crypto(function) if !H::VALUES_ONLY => {
+            Op::Crypto(function) if !H::VALUES_ONLY && !function.needs_host() => {
                 let function = *function;
                 let mut operands = Vec::with_capacity(function.arity());
                 for _ in 0..function.arity() {
@@ -9733,7 +9733,16 @@ fn crypto_signature(function: CryptoFunction) -> (Vec<Type>, Type) {
             vec![Type::Bytes, Type::Bytes, Type::Bytes],
             crypto_result_type(Type::Bool),
         ),
-        CryptoFunction::X509RsaPublicKey => (
+        CryptoFunction::RsaSign => (
+            vec![Type::Bytes, Type::Bytes, Type::Text],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::EcdsaP256Sign => (
+            vec![Type::Bytes, Type::Bytes],
+            crypto_result_type(Type::Bytes),
+        ),
+        CryptoFunction::EcdsaP256PublicKey => (vec![Type::Bytes], crypto_result_type(Type::Bytes)),
+        CryptoFunction::X509RsaPublicKey | CryptoFunction::RsaPublicKey => (
             vec![Type::Bytes],
             crypto_result_type(Type::List(Box::new(Type::Bytes))),
         ),
@@ -9877,6 +9886,13 @@ fn apply_crypto(
             };
             Ok(Value::Bytes(Shared::new(digest.to_vec())))
         }
+        CryptoFunction::RsaSign
+        | CryptoFunction::EcdsaP256Sign
+        | CryptoFunction::RsaPublicKey
+        | CryptoFunction::EcdsaP256PublicKey => Err((
+            "R_HOST_UNSUPPORTED",
+            "RSA and P-256 private keys are used by the host",
+        )),
         CryptoFunction::RsaVerify => {
             let Value::Text(scheme) = operands.pop().ok_or(TYPE)? else {
                 return Err(TYPE);

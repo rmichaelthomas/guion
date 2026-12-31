@@ -4550,6 +4550,41 @@
       "operation": "CryptoArgon2id"
     },
     {
+      "name": "native_crypto_rsa_sign",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Text"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoRsaSign"
+    },
+    {
+      "name": "native_crypto_ecdsa_p256_sign",
+      "parameters": [
+        "Bytes",
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoEcdsaP256Sign"
+    },
+    {
+      "name": "native_crypto_rsa_public_key",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[List[Bytes], Record[StdError]]",
+      "operation": "CryptoRsaPublicKey"
+    },
+    {
+      "name": "native_crypto_ecdsa_p256_public_key",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoEcdsaP256PublicKey"
+    },
+    {
       "name": "native_crypto_dagcbor_decode",
       "parameters": [
         "Bytes"
