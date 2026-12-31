@@ -1,4 +1,6 @@
 import "std:types"
+import "std:compress"
+import "std:text"
 pub import "std:http_types"
 
 # std:tar: write, read and list tar archives, optionally gzip, zstd or Brotli compressed.
@@ -48,6 +50,213 @@ pub import "std:http_types"
 # These functions need the file-read grant (tar_write and tar_read also the file-write grant;
 # effects filesystem.read and filesystem.write). Failures are StdError values whose `path`
 # names the archive.
+
+# Archives from entries held in memory.
+#
+# tar_pack(entries) is the plain tar holding `entries` in the order given, as bytes, and
+# tar_pack_compressed(entries, compression, level) is the same compressed ("gzip", "zstd",
+# "brotli", "bzip2", "xz" or "none"; -1 is the codec's default level). tar_write_entries(archive,
+# entries) writes it to a file, gzip-compressed when the name ends in `.gz` or `.tgz` as
+# tar_write does, and tar_write_entries_compressed(archive, entries, compression, level) with the
+# codec named. Each returns or writes the same bytes for the same entries.
+#
+# A TarInput is a name, the data, the mode (0 means 0644, or 0755 for a directory) and the
+# modification time in seconds since the Unix epoch; tar_input makes one. A name ending in `/` is
+# a directory and has no data. A name that is empty, absolute, or has `..`, a backslash, a NUL or a
+# drive colon is E_TAR_UNSAFE_PATH, as tar_read would refuse it. Owner and group are 0. Names over
+# 100 bytes, names that are not ASCII and times before 1970 or past the ustar field are written in
+# pax extended headers.
+
+pub record TarInput:
+    name: Text
+    data: Bytes
+    mode: Int
+    modified: Int
+
+pub fn tar_input(name: Text, data: Bytes, mode: Int = 0, modified: Int = 0) -> TarInput:
+    return TarInput(name, data, mode, modified)
+
+fn tar_refused(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+fn tar_name_problem(name: Text) -> Option[Text]:
+    if name == "" or name == "/":
+        return Some("an entry needs a name")
+    if text_starts_with(name, "/"):
+        return Some(f"the entry name {name} is absolute")
+    if text_contains(name, "\\") or text_contains(name, "\u{0}"):
+        return Some(f"the entry name {name} has a backslash or a NUL")
+    if len(name) > 1 and text_slice(name, 1, 2) == ":":
+        return Some(f"the entry name {name} starts with a drive colon")
+    for part in text_split(name, "/"):
+        if part == "..":
+            return Some(f"the entry name {name} climbs with `..`")
+    return None
+
+fn tar_zeros(count: Int) -> Bytes:
+    var zeros: List[Int] = []
+    for index in range(count):
+        set zeros = list_push(zeros, 0)
+    return bytes_from_ints(zeros)
+
+# A number as `width - 1` octal digits and a NUL.
+fn tar_octal(value: Int, width: Int) -> List[Int]:
+    var digits: List[Int] = []
+    var left = value
+    for index in range(width - 1):
+        set digits = list_push(digits, 48 + left % 8)
+        set left = left // 8
+    var field: List[Int] = []
+    var at = width - 2
+    while at >= 0:
+        set field = list_push(field, digits[at])
+        set at -= 1
+    return list_push(field, 0)
+
+# `text` in exactly `width` bytes, cut or padded with NULs.
+fn tar_field(text: Bytes, width: Int) -> List[Int]:
+    let bytes = bytes_to_ints(text)
+    var field: List[Int] = []
+    for index in range(width):
+        if index < len(bytes):
+            set field = list_push(field, bytes[index])
+        else:
+            set field = list_push(field, 0)
+    return field
+
+fn tar_header(name: Bytes, mode: Int, size: Int, modified: Int, kind: Text) -> Bytes:
+    var header = tar_field(name, 100)
+    for value in tar_octal(mode, 8):
+        set header = list_push(header, value)
+    for owner in range(2):
+        for value in tar_octal(0, 8):
+            set header = list_push(header, value)
+    for value in tar_octal(size, 12):
+        set header = list_push(header, value)
+    for value in tar_octal(modified, 12):
+        set header = list_push(header, value)
+    # The checksum is taken with its own field read as spaces.
+    for index in range(8):
+        set header = list_push(header, 32)
+    for value in bytes_to_ints(bytes_from_text(kind)):
+        set header = list_push(header, value)
+    for index in range(100):
+        set header = list_push(header, 0)
+    for value in tar_field(bytes_from_text("ustar"), 6):
+        set header = list_push(header, value)
+    for value in bytes_to_ints(bytes_from_text("00")):
+        set header = list_push(header, value)
+    while len(header) < 512:
+        set header = list_push(header, 0)
+    var sum = 0
+    for value in header:
+        set sum += value
+    let check = tar_octal(sum, 7)
+    for index in range(7):
+        set header = list_set(header, 148 + index, check[index])
+    set header = list_set(header, 155, 32)
+    return bytes_from_ints(header)
+
+# A pax record is "length key=value\n", where length counts the whole record, itself included.
+fn tar_pax_record(key: Text, value: Text) -> Text:
+    let rest = " " + key + "=" + value + "\n"
+    let size = len(bytes_from_text(rest))
+    var length = size + len(int_to_text(size))
+    set length = size + len(int_to_text(length))
+    return int_to_text(length) + rest
+
+fn tar_entry(entry: TarInput) -> Result[List[Bytes], StdError]:
+    let problem = tar_name_problem(entry.name)
+    if is_some(problem):
+        return Err(tar_refused("E_TAR_UNSAFE_PATH", unwrap(problem)))
+    let directory = text_ends_with(entry.name, "/")
+    if directory and len(entry.data) > 0:
+        return Err(tar_refused("E_TAR_UNSUPPORTED_ENTRY", f"the directory {entry.name} cannot hold data"))
+    var mode = entry.mode
+    if mode == 0:
+        set mode = 420
+        if directory:
+            set mode = 493
+    var kind = "0"
+    if directory:
+        set kind = "5"
+    let size = len(entry.data)
+    let name = bytes_from_text(entry.name)
+    var parts: List[Bytes] = []
+    var records = ""
+    if len(name) > 100 or len(name) != len(entry.name):
+        set records = tar_pax_record("path", entry.name)
+    var modified = entry.modified
+    if modified < 0 or modified >= 8589934592:
+        set records = records + tar_pax_record("mtime", int_to_text(modified))
+        set modified = 0
+    var stored = size
+    if size >= 8589934592:
+        set records = records + tar_pax_record("size", int_to_text(size))
+        set stored = 0
+    if records != "":
+        let extended = bytes_from_text(records)
+        set parts = list_push(parts, tar_header(bytes_from_text("./PaxHeaders/entry"), 420, len(extended), modified, "x"))
+        set parts = list_push(parts, extended)
+        set parts = list_push(parts, tar_zeros((512 - len(extended) % 512) % 512))
+    set parts = list_push(parts, tar_header(name, int_and(mode, 4095), stored, modified, kind))
+    set parts = list_push(parts, entry.data)
+    set parts = list_push(parts, tar_zeros((512 - size % 512) % 512))
+    return Ok(parts)
+
+pub fn tar_pack(entries: List[TarInput]) -> Result[Bytes, StdError]:
+    var parts: List[Bytes] = []
+    for entry in entries:
+        let made = tar_entry(entry)?
+        for part in made:
+            set parts = list_push(parts, part)
+    set parts = list_push(parts, tar_zeros(1024))
+    return Ok(bytes_join(parts))
+
+pub fn tar_pack_compressed(entries: List[TarInput], compression: Text, level: Int) -> Result[Bytes, StdError]:
+    let plain = tar_pack(entries)?
+    if compression == "none":
+        return Ok(plain)
+    if compression == "gzip":
+        if level == -1:
+            return Ok(gzip_compress(plain))
+        return gzip_compress_level(plain, level)
+    if compression == "zstd":
+        if level == -1:
+            return Ok(zstd_compress(plain))
+        return zstd_compress_level(plain, level)
+    if compression == "brotli":
+        if level == -1:
+            return Ok(brotli_compress(plain))
+        return brotli_compress_level(plain, level, 22)
+    if compression == "bzip2":
+        if level == -1:
+            return Ok(bzip2_compress(plain))
+        return bzip2_compress_level(plain, level)
+    if compression == "xz":
+        if level == -1:
+            return Ok(xz_compress(plain))
+        if level >= 10:
+            return xz_compress_preset(plain, level - 10, true, "crc64")
+        return xz_compress_preset(plain, level, false, "crc64")
+    return Err(tar_refused("E_COMPRESS_ARGUMENT", f"`{compression}` is not a compression this module writes"))
+
+fn tar_save(archive: Text, data: Bytes, count: Int) -> Result[Int, StdError]:
+    match write_bytes(archive, data):
+        Ok(done):
+            return Ok(count)
+        Err(problem):
+            return Err(tar_problem(problem, archive))
+
+pub fn tar_write_entries(archive: Text, entries: List[TarInput]) -> Result[Int, StdError]:
+    var compression = "none"
+    if text_ends_with(archive, ".gz") or text_ends_with(archive, ".tgz"):
+        set compression = "gzip"
+    return tar_write_entries_compressed(archive, entries, compression, -1)
+
+pub fn tar_write_entries_compressed(archive: Text, entries: List[TarInput], compression: Text, level: Int) -> Result[Int, StdError]:
+    let data = tar_pack_compressed(entries, compression, level)?
+    return tar_save(archive, data, len(entries))
 
 fn tar_problem(problem: FileError, path: Text) -> StdError:
     return StdError(file_error_code(problem), file_error_message(problem), path, 0, 0)
