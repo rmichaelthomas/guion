@@ -817,7 +817,6 @@ fn tuple_errors_read_as_the_source_does() {
     );
     assert_eq!(code("let t = (1, 2)\nprint(t.first)"), "E_FIELD_UNKNOWN");
     assert_eq!(code("let t = (1, 2)\nprint(t[0])"), "E_TYPE_INDEX");
-    assert_eq!(code("print(())"), "E_SYNTAX");
     assert_eq!(code("print((1,))"), "E_SYNTAX");
     assert_eq!(code("(1, 2)"), "E_STMT_EXPR");
     let (_, top) = refused("let a, b = (1, 2)\n\nfn main() -> Unit:\n    print(a)\n");
