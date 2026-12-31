@@ -9129,6 +9129,35 @@
       "source_signature": "`http_request_bytes(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int) -> Result[HttpResponse, HttpError]`"
     },
     {
+      "id": "host-operation-http-response-as-it-arrives",
+      "kind": "host_operation",
+      "name": "HTTP response as it arrives",
+      "owner_task": 6,
+      "source": "language/host-api.md::Public operations",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "host-operation-http-response-as-it-arrives.positive",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "negative": {
+          "case_id": "host-operation-http-response-as-it-arrives.negative",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "interaction": {
+          "case_id": "host-operation-http-response-as-it-arrives.interaction",
+          "state": "implemented",
+          "owner_task": 6
+        }
+      },
+      "source_signature": "`http_request_stream(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int, extra_ca_pem: Text = \"\") -> Result[HttpStream, HttpError]`, `http_stream_read`, `http_stream_line`, `http_stream_close`"
+    },
+    {
       "id": "host_operation-general-http-request",
       "kind": "host_operation",
       "name": "General HTTP request",
@@ -11236,6 +11265,34 @@
         },
         "interaction": {
           "case_id": "opcode-document.interaction",
+          "state": "implemented",
+          "owner_task": 5
+        }
+      }
+    },
+    {
+      "id": "opcode-http-stream",
+      "kind": "opcode",
+      "name": "HttpStream",
+      "owner_task": 5,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-http-stream.positive",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "negative": {
+          "case_id": "opcode-http-stream.negative",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "interaction": {
+          "case_id": "opcode-http-stream.interaction",
           "state": "implemented",
           "owner_task": 5
         }

@@ -5614,6 +5614,47 @@
       "operation": "TlsServerEndPoint"
     },
     {
+      "name": "native_http_stream_open",
+      "parameters": [
+        "Text",
+        "Text",
+        "Map[Text, Text]",
+        "Bytes",
+        "Int",
+        "Text"
+      ],
+      "result": "Result[Record[HttpStream], HttpError]",
+      "operation": "HttpStreamOpen"
+    },
+    {
+      "name": "native_http_stream_read",
+      "parameters": [
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, HttpError]",
+      "operation": "HttpStreamRead"
+    },
+    {
+      "name": "native_http_stream_read_line",
+      "parameters": [
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Option[Text], HttpError]",
+      "operation": "HttpStreamReadLine"
+    },
+    {
+      "name": "native_http_stream_close",
+      "parameters": [
+        "Int"
+      ],
+      "result": "Unit",
+      "operation": "HttpStreamClose"
+    },
+    {
       "name": "native_xml_parse",
       "parameters": [
         "Bytes",

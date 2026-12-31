@@ -2,7 +2,6 @@ import "std:types"
 import "std:json"
 import "std:text"
 import "src/lib.gu"
-import "src/http1.gu"
 import "src/assemble.gu"
 
 fn main() -> Int:
@@ -83,40 +82,27 @@ fn test_openai_stream_is_put_together() -> Unit:
     for step in [1, 2, 3, 7, 64]:
         assert(assembled("openai", openai_stream(), step) == whole, f"step {step}")
 
-fn chunked_response() -> Text:
-    return "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n5;x=1\r\nhello\r\n07\r\n, world\r\n0\r\ntrailer: 1\r\n\r\n"
+fn test_transport_failures_keep_their_kind() -> Unit:
+    assert(mdl_transport_error("R_HTTP_TIMEOUT", "x").code == "E_MODEL_TIMEOUT")
+    assert(mdl_transport_error("R_HTTP_LIMIT", "x").code == "E_MODEL_TOO_LARGE")
+    assert(mdl_transport_error("R_NETWORK_DENIED", "x").code == "E_MODEL_DENIED")
+    let other = mdl_transport_error("R_HTTP_REQUEST", "x")
+    assert(other.code == "E_MODEL_NETWORK" and other.message == "R_HTTP_REQUEST: x")
 
-fn read_cut(text: Bytes, at: Int) -> Text:
-    let first = unwrap(mdl_read(mdl_reader(), bytes_slice(text, 0, at)))
-    let second = unwrap(mdl_read(first.reader, bytes_slice(text, at, len(text))))
-    assert(second.reader.status == 200)
-    assert(second.reader.stage == "done", second.reader.stage)
-    return text_from_bytes_lossy(bytes_join([first.body, second.body]))
-
-fn test_http_response_cut_anywhere() -> Unit:
-    let chunked = bytes_from_text(chunked_response())
-    for at in range(0, len(chunked) + 1):
-        assert(read_cut(chunked, at) == "hello, world", f"chunked cut at {at}")
-    let sized = bytes_from_text("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello")
-    for at in range(0, len(sized) + 1):
-        assert(read_cut(sized, at) == "hello", f"sized cut at {at}")
-
-fn read_fails(text: Text) -> Bool:
-    return not is_ok(mdl_read(mdl_reader(), bytes_from_text(text)))
-
-fn test_http_response_refusals() -> Unit:
-    assert(read_fails("SSH-2.0\r\n\r\n"))
-    assert(read_fails("HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\n\r\n"))
-    assert(read_fails("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n"))
-    assert(read_fails("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1\r\nabc"))
-    let cut = unwrap(mdl_read(mdl_reader(), bytes_from_text("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhel")))
-    assert(not mdl_complete(cut.reader))
+fn test_a_key_goes_in_the_clear_only_to_this_machine() -> Unit:
+    var client = openai_client("k-not-used")
+    for address in ["https://example.com/v1", "http://localhost:1/v1", "http://127.0.0.1:1/v1", "http://[::1]:1/v1"]:
+        assert(is_ok(mdl_check_url(client, address)), address)
+    assert(not is_ok(mdl_check_url(client, "http://example.com/v1")))
+    set client.allow_plain_http = true
+    assert(is_ok(mdl_check_url(client, "http://example.com/v1")))
+    assert(is_ok(mdl_check_url(openai_client(""), "http://example.com/v1")))
 
 fn test_target_addresses() -> Unit:
     let a = unwrap(mdl_target("https://api.example.com/v1/messages"))
-    assert(a.secure and a.host == "api.example.com" and a.port == 443 and a.host_header == "api.example.com")
+    assert(a.secure and not a.loopback)
     let b = unwrap(mdl_target("http://127.0.0.1:8080/x/chat/completions"))
-    assert(not b.secure and b.port == 8080 and b.host_header == "127.0.0.1:8080" and b.path == "/x/chat/completions")
+    assert(not b.secure and b.loopback)
     assert(not is_ok(mdl_target("ftp://example.com/")))
     assert(not is_ok(mdl_target("https://user:pw@example.com/")))
 

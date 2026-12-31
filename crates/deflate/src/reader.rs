@@ -305,6 +305,8 @@ impl<'a> InflateReader<'a> {
                                 self.emitted = self.inf.op;
                             }
                         }
+                        // What has been decoded is handed out before more is waited for.
+                        Status::NeedInput if self.emitted < self.inf.op => {}
                         Status::NeedInput => {
                             let want = self.source.avail().len() + 1;
                             self.fill(want)?;

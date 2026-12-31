@@ -225,6 +225,81 @@ fn an_http_client_replays_without_the_network_and_the_tape_holds_no_credentials(
     assert_eq!(text(&again.stdout), original);
 }
 
+/// Keys sent under other names than `Authorization`, in the query, and what a response sets: none is
+/// on the tape or in the run report, and a replay does not depend on them.
+#[test]
+fn no_kind_of_key_reaches_a_tape_or_a_report() {
+    let directory = scratch("keys");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let count = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..count]).into_owned();
+            assert!(request.contains("KEY-ONE-"), "the key was sent: {request}");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nSet-Cookie: sid=KEY-SET; Path=/; HttpOnly\r\nX-Refresh-Token: KEY-REFRESH\r\nX-Link: http://h.test/?token=KEY-LINK&page=2\r\nETag: plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+            );
+        }
+    });
+    let source = format!(
+        r#"import "std:http"
+import "std:cookie"
+
+fn main() -> Int:
+    let headers: Map[Text, Text] = {{"x-api-key": "KEY-ONE-1", "api-key": "KEY-ONE-2", "X-Auth-Token": "KEY-ONE-3", "accept": "a/b"}}
+    let url = "http://127.0.0.1:{port}/greet?api_key=KEY-ONE-4&q=1"
+    match http_request("GET", url, headers, ""):
+        Ok(response):
+            print(json_as_text(json_get(response, "body")))
+        Err(error):
+            print("request failed")
+    match http_request_bytes("POST", url, headers, bytes_from_text("x"), 5000):
+        Ok(response):
+            print(unwrap(map_get(response.headers, "etag")))
+            let cookie = unwrap(cookie_parse_set(unwrap(map_get(response.headers, "set-cookie"))))
+            print(cookie.name + " " + cookie.path)
+        Err(error):
+            print("request failed")
+    return 0
+"#
+    );
+    std::fs::write(directory.join("main.gu"), &source).unwrap();
+    let grant = ["run", "--allow-http-host", "127.0.0.1"];
+    let recorded = guion(
+        &directory,
+        &[&grant[..], &["--record", "run.tape", "main.gu"]].concat(),
+    );
+    assert!(recorded.status.success(), "{}", text(&recorded.stderr));
+    assert_eq!(text(&recorded.stdout), "hello\nplain\nsid /\n");
+    let report = guion(&directory, &[&grant[..], &["--json", "main.gu"]].concat());
+    assert!(report.status.success(), "{}", text(&report.stderr));
+    server.join().unwrap();
+    let tape = std::fs::read_to_string(directory.join("run.tape")).unwrap();
+    assert!(!tape.contains("KEY-"), "{tape}");
+    assert!(tape.contains("q=1") && tape.contains("a/b"), "{tape}");
+    let report = format!("{}{}", text(&report.stdout), text(&report.stderr));
+    assert!(!report.contains("KEY-"), "{report}");
+
+    let rotated = source.replace("KEY-ONE-", "KEY-TWO-");
+    std::fs::write(directory.join("main.gu"), &rotated).unwrap();
+    for mode in ["--replay", "--replay-changed"] {
+        let replayed = guion(&directory, &["run", mode, "run.tape", "main.gu"]);
+        assert!(replayed.status.success(), "{}", text(&replayed.stderr));
+        assert_eq!(text(&replayed.stdout), text(&recorded.stdout));
+    }
+
+    // Anything else in the URL still counts, and the message names no key.
+    std::fs::write(directory.join("main.gu"), rotated.replace("q=1", "q=2")).unwrap();
+    let other = guion(&directory, &["run", "--replay", "run.tape", "main.gu"]);
+    let said = text(&other.stderr);
+    assert!(said.contains("R_TAPE_DIVERGED"), "{said}");
+    assert!(!said.contains("KEY-"), "{said}");
+}
+
 #[test]
 fn redacted_paths_keep_their_place_but_not_their_result() {
     let directory = scratch("redact");

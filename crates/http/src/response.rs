@@ -387,36 +387,44 @@ impl<'c> Response<'c> {
     }
 
     /// Reads the whole body, at most `limit` bytes of it.
-    pub fn read_body(mut self, limit: usize) -> Result<Vec<u8>, Error> {
+    pub fn read_body(self, limit: usize) -> Result<Vec<u8>, Error> {
+        let control = self.control;
+        let mut body = self.into_body(limit as u64)?;
+        let mut out = Vec::new();
+        if let Stage::Length(length) = body.stage {
+            out.reserve((length as usize).min(READ));
+        }
+        while body.read(&mut out, usize::MAX, control)? > 0 {}
+        Ok(out)
+    }
+
+    /// The body, to be read as it arrives: at most `limit` bytes in all. A body whose length the
+    /// head gives is refused here when it is longer.
+    pub fn into_body(mut self, limit: u64) -> Result<Body, Error> {
         let framing = self.framing.clone()?;
-        let mut connection = self
+        let stage = match framing {
+            Framing::Length(length) if length > limit => return Err(Error::TooLarge),
+            Framing::Length(length) => Stage::Length(length),
+            Framing::Chunked => Stage::Size,
+            Framing::Close => Stage::Close,
+        };
+        let connection = self
             .connection
             .take()
             .ok_or_else(|| failed("the body has been read"))?;
         let mut body = Body {
-            connection: &mut connection,
+            connection: Some(connection),
             at: 0,
-            out: Vec::new(),
-            limit,
-            control: self.control,
+            stage,
+            left: limit,
+            reusable: self.reusable && framing != Framing::Close,
+            pool: Arc::clone(&self.pool),
+            key: std::mem::take(&mut self.key),
         };
-        match framing {
-            Framing::Length(length) => {
-                if length > limit as u64 {
-                    return Err(Error::TooLarge);
-                }
-                body.out.reserve((length as usize).min(READ));
-                body.exactly(length)?;
-            }
-            Framing::Chunked => body.chunked()?,
-            Framing::Close => body.until_closed()?,
+        if framing == Framing::Length(0) {
+            body.finish();
         }
-        body.compact();
-        let out = body.out;
-        if framing != Framing::Close && self.reusable && connection.buffer.is_empty() {
-            self.pool.keep(&self.key, connection);
-        }
-        Ok(out)
+        Ok(body)
     }
 }
 
@@ -435,140 +443,255 @@ impl Drop for Response<'_> {
     }
 }
 
-struct Body<'a, 'c> {
-    connection: &'a mut Connection,
+/// Where in the body the next byte is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// In a body of known length, with this much to come.
+    Length(u64),
+    /// In a body that ends when the connection does.
+    Close,
+    /// Before a chunk's size line.
+    Size,
+    /// In a chunk, with this much to come.
+    Chunk(u64),
+    /// Before the line end that follows a chunk.
+    ChunkEnd,
+    /// In the trailer section, after this many bytes of it.
+    Trailers(usize),
+    Done,
+}
+
+/// What stopped the reading of bytes already received.
+enum Paused {
+    /// They are used up.
+    Empty,
+    /// The caller has as many as it asked for.
+    Full,
+    Done,
+}
+
+/// A response body read as it arrives. Dropping it before its end closes the connection; at its end
+/// the connection is kept for the next request, as after [`Response::read_body`].
+pub struct Body {
+    connection: Option<Connection>,
     /// How much of the connection's buffer has been used. It is dropped from the front once for
     /// each read of the socket, not once for each chunk in what was read.
     at: usize,
-    out: Vec<u8>,
-    limit: usize,
-    control: Control<'c>,
+    stage: Stage,
+    /// How much more the body may hold.
+    left: u64,
+    reusable: bool,
+    pool: Arc<Pool>,
+    key: String,
 }
 
-impl Body<'_, '_> {
-    fn push(&mut self, count: usize) -> Result<(), Error> {
-        if count > self.limit - self.out.len() {
-            return Err(Error::TooLarge);
+impl std::fmt::Debug for Body {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Body")
+            .field("stage", &self.stage)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Body {
+    /// Whether the whole body has been read.
+    pub fn is_done(&self) -> bool {
+        self.stage == Stage::Done
+    }
+
+    /// Appends the next bytes of the body to `out`, `most` (at least 1) or fewer, and says how
+    /// many: as soon as there is one, or 0 at the end. After [`Error::Timeout`] nothing is lost and
+    /// the read can be made again; any other error is the end of the body.
+    pub fn read(
+        &mut self,
+        out: &mut Vec<u8>,
+        most: usize,
+        control: Control<'_>,
+    ) -> Result<usize, Error> {
+        let start = out.len();
+        let enough = start.saturating_add(most.max(1));
+        loop {
+            let paused = self.take(out, enough);
+            let count = out.len() - start;
+            match paused {
+                // The error is met again by the next read, after what came before it.
+                Err(_) if count > 0 => return Ok(count),
+                Err(error) => return Err(error),
+                Ok(Paused::Done) => {
+                    self.finish();
+                    return Ok(count);
+                }
+                Ok(_) if count > 0 => return Ok(count),
+                Ok(_) => {}
+            }
+            if !self.fill(control)? {
+                if self.stage != Stage::Close {
+                    return Err(failed("the server closed the connection inside the body"));
+                }
+                self.finish();
+                return Ok(0);
+            }
         }
-        self.out
-            .extend_from_slice(&self.connection.buffer[self.at..self.at + count]);
-        self.at += count;
-        Ok(())
     }
 
-    /// What has been read and not used.
-    fn unused(&self) -> &[u8] {
-        &self.connection.buffer[self.at..]
-    }
-
-    fn compact(&mut self) {
-        self.connection.buffer.drain(..self.at);
+    /// The body is whole: the connection goes back to the pool if it can be used again.
+    fn finish(&mut self) {
+        self.stage = Stage::Done;
+        let Some(mut connection) = self.connection.take() else {
+            return;
+        };
+        connection.buffer.drain(..self.at);
         self.at = 0;
+        if self.reusable && connection.buffer.is_empty() {
+            self.pool.keep(&self.key, connection);
+        }
     }
 
-    /// Reads more into the empty or partial buffer; `false` at the end of the stream.
-    fn fill(&mut self) -> Result<bool, Error> {
-        self.compact();
-        let start = self.connection.buffer.len();
-        self.connection.buffer.resize(start + READ, 0);
-        let count = read_some(
-            &mut self.connection.stream,
-            &mut self.connection.buffer[start..],
-            self.control,
-        );
+    /// What has been received and not used.
+    fn unused(&self) -> &[u8] {
         self.connection
+            .as_ref()
+            .map_or(&[], |connection| &connection.buffer[self.at..])
+    }
+
+    /// Receives more; `false` at the end of the connection.
+    fn fill(&mut self, control: Control<'_>) -> Result<bool, Error> {
+        let Some(connection) = self.connection.as_mut() else {
+            return Err(failed("the body has been read"));
+        };
+        connection.buffer.drain(..self.at);
+        self.at = 0;
+        let start = connection.buffer.len();
+        connection.buffer.resize(start + READ, 0);
+        let count = read_some(
+            &mut connection.stream,
+            &mut connection.buffer[start..],
+            control,
+        );
+        connection
             .buffer
             .truncate(start + *count.as_ref().unwrap_or(&0));
         Ok(count? > 0)
     }
 
-    fn exactly(&mut self, length: u64) -> Result<(), Error> {
-        let mut left = length;
+    /// Moves body bytes from what has been received to `out`, until `out` holds `enough`.
+    fn take(&mut self, out: &mut Vec<u8>, enough: usize) -> Result<Paused, Error> {
         loop {
-            let take = self
-                .unused()
-                .len()
-                .min(left.try_into().unwrap_or(usize::MAX));
-            self.push(take)?;
-            left -= take as u64;
-            if left == 0 {
-                return Ok(());
-            }
-            if !self.fill()? {
-                return Err(failed("the server closed the connection inside the body"));
-            }
-        }
-    }
-
-    fn until_closed(&mut self) -> Result<(), Error> {
-        loop {
-            self.push(self.unused().len())?;
-            if !self.fill()? {
-                return Ok(());
-            }
-        }
-    }
-
-    /// Takes a line ending in CRLF, without it.
-    fn line(&mut self, most: usize) -> Result<Vec<u8>, Error> {
-        let mut scanned = 0;
-        loop {
-            if let Some(found) = self.unused()[scanned..].iter().position(|&b| b == b'\n') {
-                let end = scanned + found;
-                if end > most || end == 0 || self.unused()[end - 1] != b'\r' {
-                    return Err(failed("invalid chunked body"));
+            match self.stage {
+                Stage::Done | Stage::Length(0) => return Ok(Paused::Done),
+                Stage::Chunk(0) => self.stage = Stage::ChunkEnd,
+                Stage::Length(length) | Stage::Chunk(length) => {
+                    let ready = self
+                        .unused()
+                        .len()
+                        .min(length.try_into().unwrap_or(usize::MAX));
+                    if ready == 0 {
+                        return Ok(Paused::Empty);
+                    }
+                    let count = ready.min(enough - out.len());
+                    if count == 0 {
+                        return Ok(Paused::Full);
+                    }
+                    self.push(out, count);
+                    let length = length - count as u64;
+                    self.stage = match self.stage {
+                        Stage::Length(_) => Stage::Length(length),
+                        _ => Stage::Chunk(length),
+                    };
                 }
-                let line = self.unused()[..end - 1].to_vec();
-                self.at += end + 1;
-                return Ok(line);
-            }
-            scanned = self.unused().len();
-            if scanned > most {
-                return Err(failed("invalid chunked body"));
-            }
-            if !self.fill()? {
-                return Err(failed("the server closed the connection inside the body"));
+                Stage::Close => {
+                    let ready = self.unused().len();
+                    if ready == 0 {
+                        return Ok(Paused::Empty);
+                    }
+                    if self.left == 0 {
+                        return Err(Error::TooLarge);
+                    }
+                    let count = ready
+                        .min(self.left.try_into().unwrap_or(usize::MAX))
+                        .min(enough - out.len());
+                    if count == 0 {
+                        return Ok(Paused::Full);
+                    }
+                    self.push(out, count);
+                }
+                Stage::Size => {
+                    let Some(line) = self.line(MAX_CHUNK_LINE)? else {
+                        return Ok(Paused::Empty);
+                    };
+                    let (size, length) = (chunk_size(line)?, line.len() + 2);
+                    if size > self.left {
+                        return Err(Error::TooLarge);
+                    }
+                    self.at += length;
+                    self.stage = match size {
+                        0 => Stage::Trailers(0),
+                        size => Stage::Chunk(size),
+                    };
+                }
+                Stage::ChunkEnd => {
+                    let Some(line) = self.line(2)? else {
+                        return Ok(Paused::Empty);
+                    };
+                    if !line.is_empty() {
+                        return Err(failed("invalid chunked body"));
+                    }
+                    self.at += 2;
+                    self.stage = Stage::Size;
+                }
+                // Trailer fields are read and dropped.
+                Stage::Trailers(before) => {
+                    let Some(line) = self.line(MAX_TRAILERS)? else {
+                        return Ok(Paused::Empty);
+                    };
+                    let length = line.len() + 2;
+                    if length == 2 {
+                        self.at += 2;
+                        self.stage = Stage::Done;
+                    } else if before + length > MAX_TRAILERS {
+                        return Err(failed("the response trailers are too large"));
+                    } else {
+                        self.at += length;
+                        self.stage = Stage::Trailers(before + length);
+                    }
+                }
             }
         }
     }
 
-    fn chunked(&mut self) -> Result<(), Error> {
-        loop {
-            let line = self.line(MAX_CHUNK_LINE)?;
-            let digits = line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
-            let rest = trim(&line[digits..]);
-            if digits == 0 || !(rest.is_empty() || rest[0] == b';') || line.contains(&b'\r') {
-                return Err(failed("invalid chunk size"));
+    fn push(&mut self, out: &mut Vec<u8>, count: usize) {
+        out.extend_from_slice(&self.unused()[..count]);
+        self.at += count;
+        self.left -= count as u64;
+    }
+
+    /// The next line, which ends in CRLF, without it and not yet used; `None` when it has not all
+    /// arrived.
+    fn line(&self, most: usize) -> Result<Option<&[u8]>, Error> {
+        let unused = self.unused();
+        match unused.iter().position(|&b| b == b'\n') {
+            Some(end) if end > most || end == 0 || unused[end - 1] != b'\r' => {
+                Err(failed("invalid chunked body"))
             }
-            let size = line[..digits]
-                .iter()
-                .try_fold(0u64, |size, &b| {
-                    let digit = (b as char).to_digit(16)?;
-                    size.checked_mul(16)?.checked_add(u64::from(digit))
-                })
-                .ok_or_else(|| failed("chunk size overflow"))?;
-            if size == 0 {
-                break;
-            }
-            if size > (self.limit - self.out.len()) as u64 {
-                return Err(Error::TooLarge);
-            }
-            self.exactly(size)?;
-            if !self.line(2)?.is_empty() {
-                return Err(failed("invalid chunked body"));
-            }
-        }
-        // Trailer fields are read and dropped.
-        let mut trailers = 0;
-        loop {
-            let line = self.line(MAX_TRAILERS)?;
-            if line.is_empty() {
-                return Ok(());
-            }
-            trailers += line.len() + 2;
-            if trailers > MAX_TRAILERS {
-                return Err(failed("the response trailers are too large"));
-            }
+            Some(end) => Ok(Some(&unused[..end - 1])),
+            None if unused.len() > most => Err(failed("invalid chunked body")),
+            None => Ok(None),
         }
     }
+}
+
+fn chunk_size(line: &[u8]) -> Result<u64, Error> {
+    let digits = line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+    let rest = trim(&line[digits..]);
+    if digits == 0 || !(rest.is_empty() || rest[0] == b';') || line.contains(&b'\r') {
+        return Err(failed("invalid chunk size"));
+    }
+    line[..digits]
+        .iter()
+        .try_fold(0u64, |size, &b| {
+            let digit = (b as char).to_digit(16)?;
+            size.checked_mul(16)?.checked_add(u64::from(digit))
+        })
+        .ok_or_else(|| failed("chunk size overflow"))
 }

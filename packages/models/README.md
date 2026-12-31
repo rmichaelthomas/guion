@@ -2,10 +2,10 @@
 
 Calling large-language-model HTTP APIs from Guion: the Anthropic Messages API, and the
 OpenAI-compatible chat completions API that many other providers and local servers also speak.
-Written in Guion over `std:http` and `std:net`, with no outside library.
+Written in Guion over `std:http`, with no outside library. It needs Guion 0.18.0 or later.
 
 **What has been checked.** The tests send requests to a local stand-in server
-(`fixtures/server.py`) and read answers shaped after the examples and field lists in the
+(`fixtures/server.py`), over plain HTTP and, for streams, over TLS, and read answers shaped after the examples and field lists in the
 documentation listed below. **The package has never called a real API.** The OpenAI-compatible
 side has not been tried against any particular provider or local server.
 
@@ -35,13 +35,11 @@ grants the real one:
 
 ```toml
 [network]
-hosts = ["api.anthropic.com"]      # model_complete, model_run_tools
-timeout_ms = 600000                # default 15000, too short for many answers
-max_request_bytes = 8388608        # default 1 MiB; images need more
-
-[sockets]
-connect = ["api.anthropic.com:443"] # streaming
-timeout_ms = 120000                 # default 30000
+hosts = ["api.anthropic.com"]       # every call, streamed or not
+timeout_ms = 600000                 # default 15000, too short for many answers
+max_request_bytes = 8388608         # default 1 MiB; images need more
+# max_response_bytes = 16777216     # the longest answer that is not streamed (this is the default)
+# max_stream_bytes = 67108864       # the longest stream (this is the default)
 
 [environment]
 variables = ["ANTHROPIC_API_KEY"]   # only for anthropic_env_key
@@ -51,22 +49,25 @@ redact = ["ANTHROPIC_API_KEY"]      # keeps the key's value off recorded tapes
 ```
 
 A non-streaming call waits the smaller of `client.timeout_ms` and `[network].timeout_ms`. A stream
-has no total deadline: `client.connect_timeout_ms` bounds the connection and
-`client.idle_timeout_ms` (default 30000) the silence between two reads. Neither may exceed
-`[sockets].timeout_ms`, or the call fails.
+has no total deadline: the answer has to begin within `client.connect_timeout_ms` and
+`client.idle_timeout_ms` together (10000 and 30000 by default), and after that nothing may be silent
+for longer than `client.idle_timeout_ms`. `[network].timeout_ms` shortens each of these waits that is
+longer, so a model that is quiet for 15 seconds needs it raised. An error about a wait or a size that
+the project limits names the line to change.
 
 ## Keys
 
 - A client holds its key inside a function value, so printing a client, or writing it to a file or
   JSON, does not compile (`E_FN_NOT_SERIALIZABLE`).
-- The key is sent as `Authorization: Bearer ...` (both APIs accept it). Recorded tapes leave that
-  header out.
+- The key is sent as `Authorization: Bearer ...` (both APIs accept it). Recorded tapes write
+  `<redacted>` for its value, and a replay does not depend on it.
 - Errors are scrubbed: where a server repeats the key, the message says `<key>`.
 - A key with a space or control character is refused before sending, without showing it.
 - A key is not sent over plain `http` to another machine unless `client.allow_plain_http` is set.
 - Two things the package cannot prevent. A tape records the value of every environment variable the
-  program read, unless `[record] redact` names it. And headers you add in `client.headers` (other
-  than `Authorization`, `Cookie`, `Proxy-Authorization`) are written to tapes in the clear.
+  program read, unless `[record] redact` names it. And a header you add in `client.headers` is written
+  to tapes unless its name says that it is secret (`x-api-key`, anything ending in `-key`, `-token` or
+  `-secret`, and the like: the rule is in the reference, under recording).
 
 ## Surface
 
@@ -138,7 +139,8 @@ an error event inside a stream is returned.
   `client.openai_stream_usage`.
 - With `output_schema`, the openai format asks for `strict` output, which wants
   `additionalProperties: false` and every property in `required`.
-- No proxy, no connection reuse, and no HTTP/2 for streams. Server-side tools, batches, files,
+- No proxy and no HTTP/2. `client.extra_ca_pem`, an authority to trust besides the built-in ones, is
+  for streams only. Server-side tools, batches, files,
   audio and token counting are not modelled (`extra` and `raw` reach some of it).
 
 ## Documentation read
@@ -162,6 +164,6 @@ OpenAI, `developers.openai.com/`:
 
 ## Tests
 
-`guion test tests.gu` needs no network: request bodies, answers, retry rules, and the event-stream
-and HTTP readers with their input cut at every position. `cargo test -p guion-cli --test
+`guion test tests.gu` needs no network: request bodies, answers, retry rules, the
+address checks, and the event-stream reader with its input cut at every position. `cargo test -p guion-cli --test
 models_package` runs `fixtures/check.gu` against `fixtures/server.py` (needs `python3`).

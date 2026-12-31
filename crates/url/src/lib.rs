@@ -10,6 +10,7 @@ mod host;
 mod idna;
 mod parser;
 mod percent;
+pub mod secrets;
 
 pub use idna::domain_to_ascii;
 use std::fmt;

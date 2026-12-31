@@ -4,3 +4,35 @@ pub import "std:http_types"
 # The response body parsed as JSON.
 pub fn http_response_json(response: HttpResponse) -> Result[Json, StdError]:
     return http_response_json_bytes(response)
+
+# A response whose body is read as it arrives: its status, its headers, and the handle the body is
+# read by. Read it with `http_stream_read` or `http_stream_line` and close it with
+# `http_stream_close`; what is still open is closed when the program ends.
+pub record HttpStream:
+    status: Int
+    headers: Map[Text, Text]
+    handle: Int
+
+# Sends a request and returns once the response's headers are here, after any redirects on the same
+# origin. `timeout_ms` is the wait for them (`R_HTTP_TIMEOUT` past it), shortened to the project's
+# `[network].timeout_ms`. A body with a `Content-Encoding` of gzip, deflate, br or zstd is decoded
+# as it is read. `extra_ca_pem` is a certificate authority to trust as well as the usual ones.
+# At most 64 streams may be open at once.
+pub fn http_request_stream(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int, extra_ca_pem: Text = "") -> Result[HttpStream, HttpError]:
+    return native_http_stream_open(method, url, headers, body, timeout_ms, extra_ca_pem)
+
+# The next bytes of the body: at least 1 and at most `max_bytes` (and never more than 1 MiB), as soon
+# as there are any, or none at the end. When nothing arrives for `idle_timeout_ms` the error is
+# `R_HTTP_TIMEOUT` and the stream can be read again. A body past the project's
+# `[network].max_stream_bytes`, counted as sent and as decoded, is `R_HTTP_LIMIT`.
+pub fn http_stream_read(stream: HttpStream, max_bytes: Int, idle_timeout_ms: Int) -> Result[Bytes, HttpError]:
+    return native_http_stream_read(stream.handle, max_bytes, idle_timeout_ms)
+
+# The next line of the body without its "\n" or "\r\n", or `None` at the end. A last line that has no
+# line end counts. A line longer than `max_bytes` is `R_HTTP_LIMIT` and stays unread.
+pub fn http_stream_line(stream: HttpStream, max_bytes: Int, idle_timeout_ms: Int) -> Result[Option[Text], HttpError]:
+    return native_http_stream_read_line(stream.handle, max_bytes, idle_timeout_ms)
+
+# Closes the stream; closing it again does nothing.
+pub fn http_stream_close(stream: HttpStream) -> Unit:
+    native_http_stream_close(stream.handle)

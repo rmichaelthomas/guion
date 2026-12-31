@@ -76,6 +76,8 @@ struct TableState {
 pub(crate) struct SocketTable {
     state: Arc<Mutex<TableState>>,
     owner: bool,
+    /// The HTTP responses being read as they arrive, which open and close as the sockets do.
+    pub(crate) streams: super::http_stream::Streams,
 }
 
 impl Default for SocketTable {
@@ -83,6 +85,7 @@ impl Default for SocketTable {
         Self {
             state: Arc::default(),
             owner: true,
+            streams: Default::default(),
         }
     }
 }
@@ -94,6 +97,7 @@ impl SocketTable {
         Self {
             state: Arc::clone(&self.state),
             owner: false,
+            streams: self.streams.clone(),
         }
     }
 
@@ -102,12 +106,13 @@ impl SocketTable {
     }
 
     pub(crate) fn open_count(&self) -> usize {
-        self.state().sockets.len()
+        self.state().sockets.len() + self.streams.open_count()
     }
 
     pub(crate) fn close_all(&mut self) {
         if self.owner {
             self.state().sockets.clear();
+            self.streams.close_all();
         }
     }
 
@@ -138,9 +143,9 @@ fn locked(slot: &Arc<Mutex<Socket>>) -> std::sync::MutexGuard<'_, Socket> {
     slot.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-struct Failure {
-    code: &'static str,
-    message: String,
+pub(crate) struct Failure {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 impl Failure {
@@ -158,6 +163,18 @@ impl Failure {
             _ => "E_NET_IO",
         };
         Self::new(code, format!("{what}: {error}"))
+    }
+
+    /// The message, with how a wait that was too short can be made longer.
+    fn explained(&self, policy: &HostPolicy) -> String {
+        if self.code != "E_NET_TIMEOUT" {
+            return self.message.clone();
+        }
+        format!(
+            "{}; a call waits its timeout_ms, or the project's limit when that is less: `[sockets].timeout_ms` in guion.toml sets it (now {})",
+            self.message,
+            policy.max_socket_timeout.as_millis()
+        )
     }
 }
 
@@ -186,15 +203,16 @@ fn port_of(value: i64) -> Result<u16, Failure> {
 }
 
 fn timeout_of(policy: &HostPolicy, value: i64) -> Result<Duration, Failure> {
-    let limit = policy.max_socket_timeout.as_millis() as i64;
-    if value < 1 || value > limit {
+    if value < 1 {
         return Err(Failure::new(
             "E_NET_ARGUMENT",
-            format!("timeout must be 1 to {limit} milliseconds, not {value}"),
+            format!("timeout must be at least 1 millisecond, not {value}"),
         ));
     }
+    // Longer than the project's limit is that limit, as for an HTTP request.
+    let wait = Duration::from_millis(value as u64).min(policy.max_socket_timeout);
     // An item with a deadline never waits past it, whatever timeout the program asked for.
-    Ok(policy.cap(Duration::from_millis(value as u64)))
+    Ok(policy.cap(wait))
 }
 
 /// How long a send waits for the other end to take the data; a program does not choose this one.
@@ -339,7 +357,7 @@ pub(crate) fn run(
         Ok(value) => Value::ResultOk(Box::new(value)),
         Err(failure) => Value::ResultErr(Box::new(Value::List(Shared::new(vec![
             text(failure.code),
-            text(&failure.message),
+            text(&failure.explained(policy)),
         ])))),
     })
 }
@@ -598,7 +616,7 @@ fn read_limit(policy: &HostPolicy, max: i64) -> Result<usize, Failure> {
     if max < 1 || max > cap {
         return Err(Failure::new(
             "E_NET_ARGUMENT",
-            format!("read size must be 1 to {cap} bytes"),
+            format!("read size must be 1 to {cap} bytes; `[sockets].max_read_bytes` in guion.toml sets the most"),
         ));
     }
     Ok(max as usize)
@@ -661,7 +679,14 @@ fn udp_send_to(
         ));
     }
     if data.len() > policy.max_socket_read_bytes {
-        return Err(Failure::new("E_NET_ARGUMENT", "datagram is too large"));
+        return Err(Failure::new(
+            "E_NET_ARGUMENT",
+            format!(
+                "datagram of {} bytes is too large; `[sockets].max_read_bytes` in guion.toml sets the most (now {})",
+                data.len(),
+                policy.max_socket_read_bytes
+            ),
+        ));
     }
     let address = resolve(host, port)?
         .into_iter()
@@ -737,7 +762,7 @@ fn tls_io(error: &std::io::Error, what: &str) -> Failure {
     }
 }
 
-fn parse_certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, Failure> {
+pub(crate) fn parse_certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, Failure> {
     if pem.len() > MAX_PEM_BYTES {
         return Err(Failure::new("E_TLS_ARGUMENT", "PEM text is too large"));
     }
@@ -944,7 +969,7 @@ pub(crate) fn run_tls(
         Ok(value) => Value::ResultOk(Box::new(value)),
         Err(failure) => Value::ResultErr(Box::new(Value::List(Shared::new(vec![
             text(failure.code),
-            text(&failure.message),
+            text(&failure.explained(policy)),
         ])))),
     })
 }

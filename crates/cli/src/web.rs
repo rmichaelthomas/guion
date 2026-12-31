@@ -72,7 +72,9 @@ impl Web {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<Answer, String> {
-        let failed = |_| format!("error sending request for url ({url})");
+        // A package URL may carry a token in its query.
+        let shown = guion_http::secrets::redact_urls(url);
+        let failed = |_| format!("error sending request for url ({shown})");
         let parsed = Url::parse(url).map_err(|_| "builder error".to_owned())?;
         let control = Control {
             deadline: Instant::now() + self.timeout,
@@ -106,5 +108,21 @@ impl Answer {
             Error::TooLarge => BodyFailure::TooLarge,
             _ => BodyFailure::Unreadable,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_download_names_no_key() {
+        let web = Web::new(Duration::from_secs(5)).unwrap();
+        let Err(message) = web.send("GET", "http://127.0.0.1:1/a.tar?token=SECRET&v=1", &[], b"")
+        else {
+            panic!("nothing listens on port 1");
+        };
+        assert!(message.contains("v=1"), "{message}");
+        assert!(!message.contains("SECRET"), "{message}");
     }
 }

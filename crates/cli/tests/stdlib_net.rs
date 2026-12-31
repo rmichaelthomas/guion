@@ -132,7 +132,7 @@ fn main() -> Int:
     assert(code_of(tcp_connect("127.0.0.1", 70000, 2000)) == "E_NET_ARGUMENT")
     assert(code_of(tcp_connect("127.0.0.1", port, 0)) == "E_NET_ARGUMENT")
     assert(code_of(tcp_connect("127.0.0.1", port, 999999)) == "E_NET_REFUSED")
-    assert(code_of(tcp_connect("127.0.0.1", port, 3600001)) == "E_NET_ARGUMENT")
+    assert(code_of(tcp_connect("127.0.0.1", port, 3600001)) == "E_NET_REFUSED")
     let ghost = TcpConn(12345)
     match tcp_recv(ghost, 16, 100):
         Ok(data):

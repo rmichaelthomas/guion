@@ -2298,10 +2298,7 @@ pub fn http_response_text_value(
         ));
     };
     if body.len() > max_text_bytes {
-        let mut error = http_error(
-            "R_HTTP_LIMIT",
-            "HTTP response exceeds the configured text byte limit",
-        );
+        let mut error = http_error("R_HTTP_LIMIT", HTTP_TEXT_LIMIT);
         error.trace.push(span);
         return Ok(Value::ResultErr(Box::new(Value::HttpError(Box::new(
             error,
@@ -2390,13 +2387,8 @@ pub fn http_response_json_value(
         ));
     };
     if body.len() > max_text_bytes {
-        let value = std_error_record_value(
-            artifact,
-            budget,
-            "R_HTTP_LIMIT",
-            "HTTP response exceeds the configured text byte limit",
-            span,
-        )?;
+        let value =
+            std_error_record_value(artifact, budget, "R_HTTP_LIMIT", HTTP_TEXT_LIMIT, span)?;
         return Ok(Value::ResultErr(Box::new(value)));
     }
     let text = match std::str::from_utf8(body.as_ref()) {
@@ -2530,6 +2522,10 @@ pub fn service_result_value(result: Result<Value, crate::services::ServiceError>
         Err(error) => Value::ResultErr(Box::new(service_error_value(error))),
     }
 }
+
+/// Says that an HTTP response is longer than a text may be.
+pub const HTTP_TEXT_LIMIT: &str =
+    "HTTP response exceeds the text byte limit, `[runtime].max_text_bytes`";
 
 pub fn http_error(code: &str, message: impl Into<String>) -> HttpErrorValue {
     HttpErrorValue {

@@ -15,8 +15,9 @@
 
 use crate::StackShape;
 use guion_model::{
-    Artifact, CollectionFunction, FramesFunction, FsFunction, HigherOrderKind, NetFunction, Op,
-    ParquetFunction, ProcessFunction, RuntimeError, Span, TlsFunction, Type, Value,
+    Artifact, CollectionFunction, FramesFunction, FsFunction, HigherOrderKind, HttpStreamFunction,
+    NetFunction, Op, ParquetFunction, ProcessFunction, RuntimeError, Span, TlsFunction, Type,
+    Value,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -113,9 +114,11 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
         Op::LogAppend => &["filesystem.write", "output.write"],
         Op::UnixTimeMs | Op::TimeTodayLocal => &["clock.read"],
         Op::Sleep => &["clock.sleep"],
-        Op::HttpGet | Op::HttpRequest | Op::HttpRequestWithTimeout | Op::HttpRequestBytes => {
-            &["network.http"]
-        }
+        Op::HttpGet
+        | Op::HttpRequest
+        | Op::HttpRequestWithTimeout
+        | Op::HttpRequestBytes
+        | Op::HttpStream(_) => &["network.http"],
         Op::PythonCall(..) | Op::PythonCallKw(..) => &["python.opaque"],
         Op::HostCall(..) => &["host.call"],
         _ => &[],
@@ -145,7 +148,10 @@ pub fn effect_targets(op: &Op, kind: &str) -> Vec<EffectTarget> {
     }
     let target = match op {
         Op::HttpGet => Operand(0),
-        Op::HttpRequest | Op::HttpRequestWithTimeout | Op::HttpRequestBytes => Operand(1),
+        Op::HttpRequest
+        | Op::HttpRequestWithTimeout
+        | Op::HttpRequestBytes
+        | Op::HttpStream(HttpStreamFunction::Open) => Operand(1),
         // The functions that make one file from another name it second.
         Op::Fs(function) if function.also_reads() => {
             Operand(usize::from(kind == "filesystem.write"))
@@ -699,6 +705,8 @@ impl Default for Step {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HandleKey {
     Socket(i64),
+    /// An HTTP response being read.
+    HttpStream(i64),
     /// A started command, by the instance that started it.
     Command(u64, i64),
     Resource(String, u64, u64),
@@ -1516,6 +1524,10 @@ pub fn label_denied(
 pub fn handle_in(op: &Op, value: &Value, instance: u64) -> Option<HandleKey> {
     match value {
         Value::ResultOk(value) | Value::OptionSome(value) => handle_in(op, value, instance),
+        // The stream an `HttpStreamOpen` gave back holds its handle last.
+        Value::Record(_, fields) if matches!(op, Op::HttpStream(_)) => {
+            handle_in(op, fields.last()?, instance)
+        }
         Value::NativeResource(resource) => {
             let (kind, owner, id) = resource.parts();
             Some(HandleKey::Resource(kind.to_owned(), owner, id))
@@ -1524,6 +1536,7 @@ pub fn handle_in(op: &Op, value: &Value, instance: u64) -> Option<HandleKey> {
             let number = number.to_i64()?;
             match op {
                 Op::Net(_) | Op::Tls(_) => Some(HandleKey::Socket(number)),
+                Op::HttpStream(_) => Some(HandleKey::HttpStream(number)),
                 Op::Process(_) => Some(HandleKey::Command(instance, number)),
                 _ => None,
             }

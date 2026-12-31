@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for the two model APIs on 127.0.0.1, for the package's tests only.
 
-usage: server.py PORT LOG
+usage: server.py PORT LOG [CERTIFICATE KEY]   (PEM files, to answer over TLS)
 
 The response shapes follow the examples in the pages listed in ../README.md. The first part of the
 path names a scenario: /<scenario>/v1/messages (Anthropic) or /<scenario>/chat/completions
@@ -11,6 +11,7 @@ listens.
 
 import json
 import socketserver
+import ssl
 import sys
 import time
 
@@ -290,5 +291,9 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
 if __name__ == "__main__":
     with Server(("127.0.0.1", int(sys.argv[1])), Handler) as server:
         server.log = sys.argv[2]
+        if len(sys.argv) > 3:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(sys.argv[3], sys.argv[4])
+            server.socket = context.wrap_socket(server.socket, server_side=True)
         print("ready", flush=True)
         server.serve_forever()

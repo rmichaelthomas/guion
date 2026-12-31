@@ -835,6 +835,7 @@ dependencies = [
  "guion-vm-core",
  "libc",
  "ring",
+ "rustls",
  "sha2",
 ]
 

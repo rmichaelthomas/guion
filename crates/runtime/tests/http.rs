@@ -898,7 +898,7 @@ fn http_response_json_observes_configured_text_limit() {
     assert_eq!(fields[0], Value::Text("R_HTTP_LIMIT".into()));
     assert_eq!(
         fields[1],
-        Value::Text("HTTP response exceeds the configured text byte limit".into())
+        Value::Text("HTTP response exceeds the text byte limit, `[runtime].max_text_bytes`".into())
     );
 }
 
@@ -1477,4 +1477,62 @@ fn every_spelling_of_a_host_is_granted_as_the_host_that_is_connected_to() {
             "{written}: {sent}"
         );
     }
+}
+
+/// Cancelling stops a read that waits for the next bytes of a stream, within milliseconds, and closes
+/// the connection with the program.
+#[test]
+fn cancellation_interrupts_a_stream_that_is_waiting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (started, waiting) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n")
+            .unwrap();
+        started.send(()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        // The end of the connection, once the client has gone.
+        matches!(stream.read(&mut request), Ok(0) | Err(_))
+    });
+    let artifact = compile_http_project(
+        "stream-cancel",
+        &format!(
+            r#"import "std:http"
+
+fn main() -> Int:
+    let headers: Map[Text, Text] = {{}}
+    let stream = unwrap(http_request_stream("GET", "http://127.0.0.1:{port}/", headers, bytes_from_text(""), 60000))
+    let first = unwrap(http_stream_read(stream, 100, 60000))
+    let second = http_stream_read(stream, 100, 60000)
+    return len(first)
+"#
+        ),
+    );
+    artifact.share_across_threads();
+    let policy =
+        HostPolicy::default().with_network_hosts(["127.0.0.1"], Duration::from_secs(60), 1024);
+    let cancellation = CancellationToken::new();
+    let token = cancellation.clone();
+    let invocation = thread::spawn(move || {
+        let mut instance = Runtime::new().load(artifact, policy).unwrap();
+        let result = instance.invoke_with_cancellation("main", vec![], token);
+        (result, instance.effect_report().to_vec())
+    });
+    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let cancelled_at = Instant::now();
+    cancellation.cancel();
+    let (result, effects) = invocation.join().unwrap();
+    assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+    assert_eq!(result.unwrap_err().code, "R_CANCELLED");
+    assert!(server.join().unwrap());
+    let last = effects.last().unwrap();
+    assert_eq!(last.kind, EffectKind::HttpRequest);
+    assert_eq!(last.outcome, EffectOutcome::Interrupted);
 }

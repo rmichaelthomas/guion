@@ -2,19 +2,49 @@
 
 use super::*;
 
+const TEXT_LIMIT: &str = guion_vm_core::HTTP_TEXT_LIMIT;
+
 /// The connections one program's requests share. No proxy is used: a request goes to the host
 /// its grant names.
 #[derive(Debug)]
 pub(crate) struct HostHttpClient {
-    client: guion_http::Client,
+    pub(crate) client: guion_http::Client,
 }
 
 impl HostHttpClient {
     pub(crate) fn new() -> Result<Self, String> {
-        let client = guion_http::Client::new(guion_http::Config::default())
-            .map_err(|error| error.to_string())?;
+        Self::trusting(Vec::new())
+    }
+
+    /// A client that trusts these certificate authorities (DER) as well as the built-in web roots.
+    pub(crate) fn trusting(extra_roots: Vec<Vec<u8>>) -> Result<Self, String> {
+        let client = guion_http::Client::new(guion_http::Config {
+            extra_roots,
+            ..guion_http::Config::default()
+        })
+        .map_err(|error| error.to_string())?;
         Ok(Self { client })
     }
+}
+
+/// What to say of a value that a line of `guion.toml` can raise.
+fn raised_by(key: &str, now: impl std::fmt::Display) -> String {
+    format!("`{key}` in guion.toml sets it (now {now})")
+}
+
+fn timeout_error(policy: &HostPolicy) -> HttpErrorValue {
+    http_error(
+        "R_HTTP_TIMEOUT",
+        format!(
+            "HTTP request timed out; it may take the call's timeout_ms, or the project's limit when that is less: {}",
+            network_timeout(policy)
+        ),
+    )
+}
+
+/// The end of a message about a wait that was too short.
+pub(crate) fn network_timeout(policy: &HostPolicy) -> String {
+    raised_by("[network].timeout_ms", policy.http_timeout.as_millis())
 }
 
 #[derive(Debug)]
@@ -30,10 +60,7 @@ impl HttpBytesResponse {
         max_text_bytes: usize,
     ) -> Result<guion_json::Value, HttpErrorValue> {
         if self.body.len() > max_text_bytes {
-            return Err(http_error(
-                "R_HTTP_LIMIT",
-                "HTTP response exceeds the configured text byte limit",
-            ));
+            return Err(http_error("R_HTTP_LIMIT", TEXT_LIMIT));
         }
         let body = String::from_utf8(self.body)
             .map_err(|_| http_error("R_HTTP_ENCODING", "HTTP response body is not valid UTF-8"))?;
@@ -93,7 +120,10 @@ pub(crate) fn request_headers(
         if header_bytes > policy.max_http_request_bytes {
             return Err(http_error(
                 "R_HTTP_LIMIT",
-                "HTTP request headers exceed the configured byte limit",
+                format!(
+                    "HTTP request headers exceed the configured byte limit; {}",
+                    raised_by("[network].max_request_bytes", policy.max_http_request_bytes)
+                ),
             ));
         }
         if !is_token(name) {
@@ -146,14 +176,61 @@ fn parse_url(input: &str) -> Option<guion_http::Url> {
 }
 
 /// What a failure to get a response head, or to read a body, is to the program.
-fn transport_error(error: guion_http::Error, failed: &str) -> HttpErrorValue {
+pub(crate) fn transport_error(
+    error: guion_http::Error,
+    failed: &str,
+    policy: &HostPolicy,
+) -> HttpErrorValue {
     match error {
-        guion_http::Error::Timeout => http_error("R_HTTP_TIMEOUT", "HTTP request timed out"),
+        guion_http::Error::Timeout => timeout_error(policy),
         guion_http::Error::Cancelled => {
             http_error("R_HTTP_CANCELLED", "HTTP request was cancelled")
         }
-        guion_http::Error::TooLarge => response_limit_error(),
+        guion_http::Error::TooLarge => response_limit_error(policy.max_http_response_bytes),
         guion_http::Error::Failed(_) => http_error("R_HTTP_REQUEST", failed),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Coding {
+    Zstd,
+    Brotli,
+    Gzip,
+    Deflate,
+}
+
+/// What a body with these headers has to be decoded with; `None` for nothing.
+pub(crate) fn content_coding(
+    headers: &BTreeMap<String, String>,
+) -> Result<Option<Coding>, HttpErrorValue> {
+    let codings: Vec<String> = headers
+        .get("content-encoding")
+        .map_or("", String::as_str)
+        .split(',')
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty() && token != "identity")
+        .collect();
+    match codings.as_slice() {
+        [] => Ok(None),
+        [one] => match one.as_str() {
+            "zstd" => Ok(Some(Coding::Zstd)),
+            "br" => Ok(Some(Coding::Brotli)),
+            "gzip" | "x-gzip" => Ok(Some(Coding::Gzip)),
+            "deflate" => Ok(Some(Coding::Deflate)),
+            other => Err(http_error(
+                "R_HTTP_ENCODING",
+                format!(
+                    "HTTP response uses content encoding `{other}`, which is not decoded (zstd, br, gzip and deflate are)"
+                ),
+            )),
+        },
+        several => Err(http_error(
+            "R_HTTP_ENCODING",
+            format!(
+                "HTTP response uses stacked content encodings `{}`; only one encoding is decoded",
+                several.join(", ")
+            ),
+        )),
     }
 }
 
@@ -185,53 +262,32 @@ fn decode_content_encoding(
     body: Vec<u8>,
     limit: usize,
 ) -> Result<(BTreeMap<String, String>, Vec<u8>), HttpErrorValue> {
-    let Some(value) = headers.get("content-encoding") else {
-        return Ok((headers, body));
-    };
-    let codings: Vec<String> = value
-        .split(',')
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| !token.is_empty() && token != "identity")
-        .collect();
-    if codings.is_empty() || body.is_empty() {
+    if body.is_empty() {
         return Ok((headers, body));
     }
-    if codings.len() > 1 {
-        return Err(http_error(
-            "R_HTTP_ENCODING",
-            format!(
-                "HTTP response uses stacked content encodings `{}`; only one encoding is decoded",
-                codings.join(", ")
-            ),
-        ));
-    }
-    let decoded = match codings[0].as_str() {
-        "zstd" => decode_zstd(&body, limit)?,
-        "br" => decode_brotli(&body, limit)?,
-        "gzip" | "x-gzip" => decode_gzip(&body, limit)?,
-        "deflate" => decode_deflate(&body, limit)?,
-        other => {
-            return Err(http_error(
-                "R_HTTP_ENCODING",
-                format!(
-                    "HTTP response uses content encoding `{other}`, which is not decoded (zstd, br, gzip and deflate are)"
-                ),
-            ));
-        }
+    let decoded = match content_coding(&headers)? {
+        None => return Ok((headers, body)),
+        Some(Coding::Zstd) => decode_zstd(&body, limit)?,
+        Some(Coding::Brotli) => decode_brotli(&body, limit)?,
+        Some(Coding::Gzip) => decode_gzip(&body, limit)?,
+        Some(Coding::Deflate) => decode_deflate(&body, limit)?,
     };
     headers.remove("content-encoding");
     headers.remove("content-length");
     Ok((headers, decoded))
 }
 
-fn response_limit_error() -> HttpErrorValue {
+fn response_limit_error(limit: usize) -> HttpErrorValue {
     http_error(
         "R_HTTP_LIMIT",
-        "HTTP response exceeds the configured byte limit",
+        format!(
+            "HTTP response exceeds the configured byte limit; {}",
+            raised_by("[network].max_response_bytes", limit)
+        ),
     )
 }
 
-fn invalid_encoding(name: &str) -> HttpErrorValue {
+pub(crate) fn invalid_encoding(name: &str) -> HttpErrorValue {
     http_error(
         "R_HTTP_ENCODING",
         format!("HTTP response body is not valid {name} data"),
@@ -244,7 +300,7 @@ fn decode_zstd(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
     // not a frame is the same decode error as a corrupt frame.
     guion_vm_core::zstd::decompress(body, limit as u64).map_err(|found| {
         if found.code == "E_COMPRESS_LIMIT" {
-            response_limit_error()
+            response_limit_error(limit)
         } else if found.message.contains("content checksum") {
             http_error(
                 "R_HTTP_ENCODING",
@@ -262,7 +318,7 @@ fn decode_zstd(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
 fn decode_brotli(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
     match guion_vm_core::brotli::decompress(body, limit as u64) {
         Ok(decoded) => Ok(decoded),
-        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error()),
+        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error(limit)),
         Err(_) => Err(invalid_encoding("brotli")),
     }
 }
@@ -271,7 +327,7 @@ fn decode_brotli(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
 fn decode_gzip(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
     match guion_vm_core::deflate::inflate_gzip(body, limit as u64) {
         Ok(decoded) => Ok(decoded),
-        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error()),
+        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error(limit)),
         Err(_) => Err(invalid_encoding("gzip")),
     }
 }
@@ -280,35 +336,67 @@ fn decode_gzip(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
 /// deflate stream (RFC 1951) instead, so a body without a valid zlib header is read as raw deflate.
 /// The stream must end (for zlib, after its Adler-32 is checked) with every input byte consumed.
 fn decode_deflate(body: &[u8], limit: usize) -> Result<Vec<u8>, HttpErrorValue> {
-    let zlib_header = body.len() >= 2
-        && body[0] & 0x0F == 8
-        && body[0] >> 4 <= 7
-        && (u16::from(body[0]) << 8 | u16::from(body[1])) % 31 == 0;
-    let decoded = if zlib_header {
+    let decoded = if has_zlib_header(body) {
         guion_vm_core::deflate::inflate_zlib(body, limit as u64)
     } else {
         guion_vm_core::deflate::inflate_raw(body, limit as u64)
     };
     match decoded {
         Ok(decoded) => Ok(decoded),
-        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error()),
+        Err(found) if found.code == "E_COMPRESS_LIMIT" => Err(response_limit_error(limit)),
         Err(_) => Err(invalid_encoding("deflate")),
     }
+}
+
+pub(crate) fn has_zlib_header(body: &[u8]) -> bool {
+    body.len() >= 2
+        && body[0] & 0x0F == 8
+        && body[0] >> 4 <= 7
+        && (u16::from(body[0]) << 8 | u16::from(body[1])) % 31 == 0
 }
 
 fn execute_http_bytes(
     client: &guion_http::Client,
     policy: &HostPolicy,
-    method: &str,
-    input: &str,
-    headers: &BTreeMap<String, String>,
-    body: &[u8],
+    request: &HttpRequestBytes<'_>,
     control: guion_http::Control<'_>,
 ) -> Result<HttpBytesResponse, HttpErrorValue> {
+    let (response, headers) = open_response(client, policy, request, control)?;
+    let status = response.status();
+    let bytes = response
+        .read_body(policy.max_http_response_bytes)
+        .map_err(|error| transport_error(error, "could not read HTTP response", policy))?;
+    let (headers, body) = decode_content_encoding(headers, bytes, policy.max_http_response_bytes)?;
+    Ok(HttpBytesResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// Sends a request and follows its redirects: the response whose body is the answer, and its
+/// headers as the program sees them.
+pub(crate) fn open_response<'c>(
+    client: &guion_http::Client,
+    policy: &HostPolicy,
+    request: &HttpRequestBytes<'_>,
+    control: guion_http::Control<'c>,
+) -> Result<(guion_http::Response<'c>, BTreeMap<String, String>), HttpErrorValue> {
+    let HttpRequestBytes {
+        method,
+        input,
+        headers,
+        body,
+        ..
+    } = *request;
     if body.len() > policy.max_http_request_bytes {
         return Err(http_error(
             "R_HTTP_LIMIT",
-            "HTTP request body exceeds the configured byte limit",
+            format!(
+                "HTTP request body of {} bytes exceeds the configured byte limit; {}",
+                body.len(),
+                raised_by("[network].max_request_bytes", policy.max_http_request_bytes)
+            ),
         ));
     }
     if !is_token(method) {
@@ -346,7 +434,7 @@ fn execute_http_bytes(
                 },
                 control,
             )
-            .map_err(|error| transport_error(error, "HTTP request failed"))?;
+            .map_err(|error| transport_error(error, "HTTP request failed", policy))?;
         if response.framing_error().is_some() {
             return Err(http_error("R_HTTP_REQUEST", "HTTP request failed"));
         }
@@ -414,16 +502,7 @@ fn execute_http_bytes(
                     .or_insert_with(|| value.to_owned());
             }
         }
-        let bytes = response
-            .read_body(policy.max_http_response_bytes)
-            .map_err(|error| transport_error(error, "could not read HTTP response"))?;
-        let (response_headers, bytes) =
-            decode_content_encoding(response_headers, bytes, policy.max_http_response_bytes)?;
-        return Ok(HttpBytesResponse {
-            status,
-            headers: response_headers,
-            body: bytes,
-        });
+        return Ok((response, response_headers));
     }
     Err(http_error(
         "R_HTTP_REDIRECT",
@@ -453,32 +532,26 @@ pub(crate) fn perform_http_request_bytes(
     request: HttpRequestBytes<'_>,
     budget: &Budget,
 ) -> Result<HttpBytesResponse, HttpErrorValue> {
-    let HttpRequestBytes {
-        method,
-        input,
-        headers,
-        body,
-        timeout: request_timeout,
-    } = request;
-    let deadline = Instant::now().checked_add(request_timeout).ok_or_else(|| {
-        http_error(
-            "R_HTTP_TIMEOUT",
-            "HTTP timeout is outside the supported range",
-        )
-    })?;
+    let deadline = deadline_after(request.timeout)?;
     let cancelled = || budget.is_cancelled();
     execute_http_bytes(
         &host.client,
         policy,
-        method,
-        input,
-        headers,
-        body,
+        &request,
         guion_http::Control {
             deadline,
             cancelled: &cancelled,
         },
     )
+}
+
+pub(crate) fn deadline_after(wait: Duration) -> Result<Instant, HttpErrorValue> {
+    Instant::now().checked_add(wait).ok_or_else(|| {
+        http_error(
+            "R_HTTP_TIMEOUT",
+            "HTTP timeout is outside the supported range",
+        )
+    })
 }
 
 pub(crate) fn perform_http_get(
@@ -506,10 +579,7 @@ pub(crate) fn perform_http_get(
         ));
     }
     if response.body.len() > policy.max_text_bytes {
-        return Err(http_error(
-            "R_HTTP_LIMIT",
-            "HTTP response exceeds the configured text byte limit",
-        ));
+        return Err(http_error("R_HTTP_LIMIT", TEXT_LIMIT));
     }
     String::from_utf8(response.body)
         .map_err(|_| http_error("R_HTTP_ENCODING", "HTTP response body is not valid UTF-8"))

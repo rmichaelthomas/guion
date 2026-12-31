@@ -1,11 +1,12 @@
 import "std:types"
 import "std:text"
 import "std:json"
+import "std:http"
+import "std:url"
 import "types.gu"
 import "wire.gu"
-import "http1.gu"
 
-# Sending: headers, the key check, and the non-streaming call over std:http with its retries.
+# Sending: headers, the address and key checks, and the non-streaming call over std:http with its retries.
 
 fn visible(value: Text) -> Bool:
     for c in text_chars(value):
@@ -15,7 +16,7 @@ fn visible(value: Text) -> Bool:
             return false
     return true
 
-# The request headers. The key goes in Authorization, which tapes leave out.
+# The request headers. The key goes in Authorization, whose value tapes leave out.
 pub fn mdl_headers(client: ModelClient) -> Result[Map[Text, Text], ModelError]:
     let key_of = client.key_source
     let key = key_of()
@@ -40,18 +41,32 @@ pub fn mdl_url(client: ModelClient) -> Text:
         return base + "/v1/messages"
     return base + "/chat/completions"
 
+# What the checks need of an address.
+pub record MdlTarget:
+    secure: Bool
+    loopback: Bool
+
+pub fn mdl_target(address: Text) -> Result[MdlTarget, ModelError]:
+    match url_parse(address):
+        Ok(url):
+            if url.scheme != "https" and url.scheme != "http":
+                return Err(mdl_error("E_MODEL_REQUEST", "the base URL must start with http:// or https://"))
+            if url.userinfo != "":
+                return Err(mdl_error("E_MODEL_REQUEST", "the base URL must not carry a user or password"))
+            let loopback = url.host == "localhost" or url.host == "[::1]" or url.host == "::1" or text_starts_with(url.host, "127.")
+            return Ok(MdlTarget(url.scheme == "https", loopback))
+        Err(problem):
+            return Err(mdl_error("E_MODEL_REQUEST", "the base URL cannot be read"))
+
 # Refuses to put a key on the wire in the clear to another machine.
-pub fn mdl_check_plain(client: ModelClient, secure: Bool, loopback: Bool) -> Result[Bool, ModelError]:
+pub fn mdl_check_url(client: ModelClient, url: Text) -> Result[Bool, ModelError]:
+    let target = mdl_target(url)?
     let key_of = client.key_source
-    if not secure and not loopback and key_of() != "" and not client.allow_plain_http:
+    if not target.secure and not target.loopback and key_of() != "" and not client.allow_plain_http:
         return Err(mdl_error("E_MODEL_REQUEST", "the base URL is plain http to another machine, so the key would travel unprotected: use https, or set client.allow_plain_http"))
     return Ok(true)
 
-fn mdl_check_url(client: ModelClient, url: Text) -> Result[Bool, ModelError]:
-    let target = mdl_target(url)?
-    return mdl_check_plain(client, target.secure, mdl_loopback(target.host))
-
-fn transport_error(code: Text, message: Text) -> ModelError:
+pub fn mdl_transport_error(code: Text, message: Text) -> ModelError:
     if code == "R_HTTP_TIMEOUT":
         return mdl_error("E_MODEL_TIMEOUT", message)
     if code == "R_HTTP_LIMIT":
@@ -77,7 +92,7 @@ fn complete_once(client: ModelClient, url: Text, headers: Map[Text, Text], body:
                 sleep_ms(delay)
                 set attempt = attempt + 1
             Err(problem):
-                return Err(transport_error(http_error_code(problem), http_error_message(problem)))
+                return Err(mdl_transport_error(http_error_code(problem), http_error_message(problem)))
     return Err(mdl_error("E_MODEL_NETWORK", "no answer"))
 
 # One request, one answer. Error answers that may pass (429, 5xx, overloaded) are retried up to

@@ -3201,15 +3201,55 @@ fn display_type(ty: &guion_model::Type) -> String {
     }
 }
 
-/// Effects (including those of callees) found in the library's own exported modules. A function
-/// belongs to the library when it is declared in an exported file; modules whose names clash get
-/// an `@module/N/` prefix that points back at their source.
-/// The functions declared in the library's exported modules.
+/// The library's exported modules and every module of its own that they offer on with
+/// `pub import`, at any depth, as paths from the library's root. What another package or the
+/// standard library declares is not the library's.
+fn offered_modules(project_root: &Path, exports: &[String]) -> Vec<String> {
+    let mut offered = exports.to_vec();
+    let mut at = 0;
+    while let Some(module) = offered.get(at) {
+        at += 1;
+        let module_path = project_root.join(module);
+        let Ok(source) = fs::read_to_string(&module_path) else {
+            continue;
+        };
+        for line in source.lines() {
+            let Some(import) = line
+                .trim()
+                .strip_prefix("pub ")
+                .and_then(|rest| import_path(rest.trim_start()))
+                .filter(|import| !import.starts_with("std:") && !import.starts_with("pkg:"))
+            else {
+                continue;
+            };
+            let Some((path, _)) = lint_import_source(import, &module_path, project_root) else {
+                continue;
+            };
+            // Import paths hold no `.` or `..`, so this is the name the compiler gives the module.
+            let Some(name) = path
+                .strip_prefix(project_root)
+                .ok()
+                .and_then(|path| path.to_str())
+                .map(|path| path.replace('\\', "/"))
+            else {
+                continue;
+            };
+            if !offered.contains(&name) {
+                offered.push(name);
+            }
+        }
+    }
+    offered
+}
+
+/// The functions the library offers: those declared in the modules of `offered_modules`. Modules
+/// whose names clash get an `@module/N/` prefix that points back at their source.
 fn library_functions<'a>(
     artifact: &'a Artifact,
     project_root: &Path,
     exports: &[String],
 ) -> Vec<&'a guion_model::Function> {
+    let exports = offered_modules(project_root, exports);
     let declared: BTreeSet<String> = exports
         .iter()
         .filter_map(|export| fs::read_to_string(project_root.join(export)).ok())
@@ -3237,6 +3277,7 @@ fn library_functions<'a>(
     functions
 }
 
+/// Effects (including those of callees) found in the functions the library offers.
 fn library_used_effects(
     source: &str,
     artifact: &Artifact,
@@ -5578,6 +5619,7 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
             "timeout_ms",
             "max_request_bytes",
             "max_response_bytes",
+            "max_stream_bytes",
             "max_redirects",
         ];
         if let Some(key) = network.keys().find(|key| !allowed.contains(&key.as_str())) {
@@ -5608,6 +5650,8 @@ fn runtime_policy(root: &std::path::Path) -> Result<HostPolicy, String> {
             "max_response_bytes",
             policy.max_http_response_bytes,
         )?;
+        policy.max_http_stream_bytes =
+            runtime_usize(network, "max_stream_bytes", policy.max_http_stream_bytes)?;
         policy.max_http_redirects =
             runtime_nonnegative_usize(network, "max_redirects", policy.max_http_redirects)?;
         if policy.max_http_redirects > 10 {

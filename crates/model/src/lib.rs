@@ -129,9 +129,9 @@ mod tests {
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
         CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, DocumentFunction,
         ExternalFunction, ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function,
-        HtmlFunction, Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
-        ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
-        TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
+        HtmlFunction, HttpStreamFunction, Instruction, JsonErrorValue, ListFunction, NetFunction,
+        Op, PackageIdentity, ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits,
+        SharedJson, Span, TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
     };
     use guion_sort::ColdSort as _;
 
@@ -2366,6 +2366,17 @@ mod tests {
     fn tls_upgrade_instructions_are_gated_on_format_119() {
         assert_gated(Op::Tls(TlsFunction::Upgrade), 119);
         assert_gated(Op::Tls(TlsFunction::ServerEndPoint), 119);
+    }
+
+    #[test]
+    fn http_stream_instructions_are_gated_on_format_119() {
+        for function in HttpStreamFunction::ALL {
+            assert_eq!(
+                HttpStreamFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert_gated(Op::HttpStream(function), 119);
+        }
     }
 
     #[test]
@@ -8727,6 +8738,66 @@ impl TlsFunction {
     }
 }
 
+/// The first artifact format with `Op::HttpStream`.
+pub const HTTP_STREAM_FIRST_FORMAT: u32 = 119;
+const HTTP_STREAM_REQUIRES_119: &str = "HTTP stream instructions require artifact format 119";
+
+/// An HTTP response read as it arrives, behind `Op::HttpStream` (artifact format 119, written in
+/// group 27 of tag 254). They need the host. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpStreamFunction {
+    /// `(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int,
+    /// extra_ca_pem: Text)` -> `Result[Record[HttpStream], HttpError]`: sends a request and reads
+    /// the response head.
+    Open,
+    /// `(handle: Int, max_bytes: Int, idle_timeout_ms: Int)` -> `Result[Bytes, HttpError]`: what
+    /// has arrived, empty at the end.
+    Read,
+    /// `(handle: Int, max_bytes: Int, idle_timeout_ms: Int)` -> `Result[Option[Text], HttpError]`:
+    /// the next line, `None` at the end.
+    ReadLine,
+    /// `(handle: Int)` -> `Unit`.
+    Close,
+}
+
+impl HttpStreamFunction {
+    pub const ALL: [Self; 4] = [Self::Open, Self::Read, Self::ReadLine, Self::Close];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::Open => "HttpStreamOpen",
+            Self::Read => "HttpStreamRead",
+            Self::ReadLine => "HttpStreamReadLine",
+            Self::Close => "HttpStreamClose",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Number of operands the function pops.
+    pub fn arity(self) -> usize {
+        match self {
+            Self::Open => 6,
+            Self::Read | Self::ReadLine => 3,
+            Self::Close => 1,
+        }
+    }
+}
+
 /// The list, map and Set functions behind `Op::Collection` and `Op::CollectionLocal` (artifact
 /// format 117). Codes are part of the format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -9144,6 +9215,8 @@ pub enum Op {
     Process(ProcessFunction),
     Net(NetFunction),
     Tls(TlsFunction),
+    /// An HTTP response read as it arrives (format 119).
+    HttpStream(HttpStreamFunction),
     Array(ArrayFunction, ElementType),
     List(ListFunction),
     ArraySetLocal(usize),
@@ -10273,6 +10346,19 @@ impl Artifact {
                 OFFICE_TEXT_REQUIRES_119,
             ));
         }
+        if self.format_version < HTTP_STREAM_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| matches!(instruction.op, Op::HttpStream(_)))
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                HTTP_STREAM_REQUIRES_119,
+            ));
+        }
         if self.format_version < SHOW_FIRST_FORMAT
             && self.functions.iter().any(|function| {
                 function.code.iter().any(|instruction| {
@@ -10966,6 +11052,11 @@ impl Artifact {
                     Op::Document(function) => {
                         w.u8(254);
                         w.u8(26);
+                        w.u8(function.code());
+                    }
+                    Op::HttpStream(function) => {
+                        w.u8(254);
+                        w.u8(27);
                         w.u8(function.code());
                     }
                     Op::Xml(function) => {
@@ -12327,6 +12418,22 @@ impl Artifact {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     DOCUMENT_REQUIRES_118,
+                                ));
+                            }
+                            27 if format_version >= HTTP_STREAM_FIRST_FORMAT => Op::HttpStream(
+                                HttpStreamFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "HTTP stream instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?,
+                            ),
+                            27 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    HTTP_STREAM_REQUIRES_119,
                                 ));
                             }
                             19 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
@@ -14473,6 +14580,10 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::HttpGet
                         | Op::HttpRequest
                         | Op::HttpRequestWithTimeout
+                        | Op::HttpRequestBytes
+                        | Op::HttpStream(_)
+                        | Op::Net(_)
+                        | Op::Tls(_)
                         | Op::FileOpenLines
                         | Op::FileNextLine
                         | Op::FileClose
@@ -15342,6 +15453,7 @@ pub fn is_outside_effect(op: &Op) -> bool {
         | Op::HttpRequestBytes
         | Op::Net(_)
         | Op::Tls(_)
+        | Op::HttpStream(_)
         | Op::TogetherEnter
         | Op::TaskWait
         | Op::TaskWaitWithin

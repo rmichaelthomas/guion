@@ -1,57 +1,48 @@
 # Findings in Guion while writing this package
 
-## 1. A record tape keeps `x-api-key` (and any other key header) in the clear
+Nothing found is open.
 
-Only `Authorization`, `Cookie` and `Proxy-Authorization` are left out
-(`is_credential_header` in `crates/runtime/src/tape.rs`). `x-api-key` (Anthropic's older header),
-`api-key` (Azure) and the like are written into the call's readable argument preview.
+## Closed
 
-`guion.toml`: `[network]` `hosts = ["127.0.0.1"]`. With any server on port 8765:
+All five were closed on 2026-12-31, for the release after 0.17.0.
 
-```
-fn main() -> Unit:
-    let headers: Map[Text, Text] = {"x-api-key": "sk-SECRET-xkey"}
-    match http_request("GET", "http://127.0.0.1:8765/", headers, ""):
-        Ok(r):
-            print("ok")
-        Err(e):
-            print(http_error_code(e))
-```
+### 1. A record tape kept `x-api-key` (and any other key header) in the clear
 
-`guion run --record tape probe.gu && grep -c sk-SECRET-xkey tape` finds it. The package avoids this
-by sending `Authorization: Bearer`.
+Only `Authorization`, `Cookie` and `Proxy-Authorization` were left out, so `x-api-key` (Anthropic's
+older header), `api-key` (Azure) and the like were written into the call's readable argument preview.
 
-## 2. A library's network use is missed when it is only re-exported
+Closed by a rule about names (`crates/url/src/secrets.rs`) in place of the list of three. It covers
+request and response headers, query parameters, a user and password in a URL, and the values of
+`Set-Cookie`; and it applies to tapes, refusals under data terms and download errors. A replay does
+not depend on what was left out.
 
-`guion.toml` of a library: `exports = ["src/lib.gu"]`, `[capabilities] network = ["*"]`.
-`src/lib.gu` is `pub import "net.gu"` plus any `pub fn`; `src/net.gu` is
-`pub fn fetch(url: Text) -> Result[Text, HttpError]:` / `return http_get(url)`.
-`guion check tests.gu` (importing `src/lib.gu`) warns "declares network hosts but the library never
-uses the network". The package lists every module in `exports` instead.
+### 2. A library's network use was missed when it was only re-exported
 
-## 3. `std:http` cannot read a response as it arrives
+`guion check` warned that a library "declares network hosts but the library never uses the network"
+when the use was reached through `pub import`, and did not notice such a use when it was not declared.
+Closed: it follows `pub import` through the library's own modules, for every kind of capability.
 
-`http_request_bytes` returns only the whole body, so streaming here is a second HTTP client over
-`std:net` (`src/http1.gu`, `src/stream.gu`): a different grant (`[sockets].connect`, not
-`[network].hosts`), no connection reuse, no HTTP/2, no redirects. What would replace it: an
-`http_request_stream(method, url, headers, body, timeout_ms)` giving status, headers and a handle,
-with `http_stream_read(handle, max_bytes, idle_timeout_ms) -> Result[Bytes, HttpError]` (empty at the
-end) and `http_stream_close(handle)`, under the `[network]` grant and on tapes like `http_request`.
+### 3. `std:http` could not read a response as it arrives
 
-## 4. A streamed request's replay depends on the key
+Streaming here was a second HTTP client over `std:net` with a grant of its own. Closed by
+`http_request_stream`, `http_stream_read`, `http_stream_line` and `http_stream_close` in `std:http`.
+`src/http1.gu` is gone, and streaming needs only `[network].hosts`. A Guion program's requests use no
+proxy, streamed or not.
 
-A tape hashes the bytes given to `tcp_send`, the key among them. They are not written in the clear,
-but replaying with another key diverges (`R_TAPE_DIVERGED`, with a message that shows the same
-`(1, Bytes(49))` for both sides), which `http_request` avoids by leaving
-`Authorization` out of the comparison. A request function as in 3 would fix it.
+### 4. A streamed request's replay depended on the key
 
-## 5. Defaults that are short for model calls
+The tape hashed the bytes given to `tcp_send`, the key among them. Closed by 3: a stream is recorded
+like any request, and `crates/cli/tests/models_package.rs` replays one with another key and no server.
 
-`[network].timeout_ms` is 15000 and `max_request_bytes` 1 MiB; `[sockets].timeout_ms` is 30000, and
-asking `tcp_recv` for a longer wait is an error instead of being shortened. Each project that calls
-a model has to raise them.
+### 5. Defaults that are short for model calls
 
-## Seen in release 0.17.0, not on this branch
+The defaults are as they were: `[network].timeout_ms` is 15000 and `max_request_bytes` 1 MiB, and a
+project that calls a model has to raise them (the README shows the lines). Closed as far as finding
+that out goes: an error about a timeout or a size names the line of `guion.toml` that raises it, and a
+socket call that asks for a longer wait than the project allows waits as long as it may, as an HTTP
+request does, where it was an error.
 
-A bare `return` in a `Unit` function was `E_SYNTAX` in the installed 0.17.0 and runs when built
-from this branch. `src/stream.gu` avoids it, since the package says `guion = ">=0.17.0"`.
+## Seen in release 0.17.0
+
+A bare `return` in a `Unit` function was `E_SYNTAX` in the installed 0.17.0 and runs when built from
+the branch this package was written on.

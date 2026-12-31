@@ -1124,84 +1124,90 @@ impl<S: Source> Context<'_, S> {
 
     fn run(&mut self) -> Result<u64, CompressFailure> {
         self.read_window_bits()?;
-        loop {
-            let last = self.bits.read(1) == 1;
-            if last && self.bits.read(1) == 1 {
-                self.check_input()?;
-                break;
+        while !self.meta_block()? {}
+        self.finish()?;
+        self.flush_to(0)?;
+        Ok(self.total())
+    }
+
+    /// Decodes one meta-block; `true` after the last.
+    fn meta_block(&mut self) -> Result<bool, CompressFailure> {
+        let last = self.bits.read(1) == 1;
+        if last && self.bits.read(1) == 1 {
+            self.check_input()?;
+            return Ok(true);
+        }
+        let nibbles_code = self.bits.read(2);
+        let mut remaining: i64;
+        let mut metadata = false;
+        if nibbles_code == 3 {
+            metadata = true;
+            if self.bits.read(1) != 0 {
+                return Err(self.format_error("a reserved bit is set"));
             }
-            let nibbles_code = self.bits.read(2);
-            let mut remaining: i64;
-            let mut metadata = false;
-            if nibbles_code == 3 {
-                metadata = true;
-                if self.bits.read(1) != 0 {
-                    return Err(self.format_error("a reserved bit is set"));
+            let size_bytes = self.bits.read(2);
+            remaining = 0;
+            for i in 0..size_bytes {
+                let byte = self.bits.read(8);
+                if i + 1 == size_bytes && size_bytes > 1 && byte == 0 {
+                    return Err(self.format_error("a metadata length has a leading zero byte"));
                 }
-                let size_bytes = self.bits.read(2);
-                remaining = 0;
-                for i in 0..size_bytes {
-                    let byte = self.bits.read(8);
-                    if i + 1 == size_bytes && size_bytes > 1 && byte == 0 {
-                        return Err(self.format_error("a metadata length has a leading zero byte"));
-                    }
-                    remaining |= i64::from(byte) << (8 * i);
-                }
-                if size_bytes > 0 {
-                    remaining += 1;
-                }
-            } else {
-                let nibbles = nibbles_code + 4;
-                remaining = 0;
-                for i in 0..nibbles {
-                    let nibble = self.bits.read(4);
-                    if i + 1 == nibbles && nibbles > 4 && nibble == 0 {
-                        return Err(
-                            self.format_error("a meta-block length has a leading zero nibble")
-                        );
-                    }
-                    remaining |= i64::from(nibble) << (4 * i);
-                }
+                remaining |= i64::from(byte) << (8 * i);
+            }
+            if size_bytes > 0 {
                 remaining += 1;
             }
-            let mut uncompressed = false;
-            if !metadata && !last {
-                uncompressed = self.bits.read(1) == 1;
+        } else {
+            let nibbles = nibbles_code + 4;
+            remaining = 0;
+            for i in 0..nibbles {
+                let nibble = self.bits.read(4);
+                if i + 1 == nibbles && nibbles > 4 && nibble == 0 {
+                    return Err(self.format_error("a meta-block length has a leading zero nibble"));
+                }
+                remaining |= i64::from(nibble) << (4 * i);
+            }
+            remaining += 1;
+        }
+        let mut uncompressed = false;
+        if !metadata && !last {
+            uncompressed = self.bits.read(1) == 1;
+        }
+        self.check_input()?;
+        if metadata || uncompressed {
+            if !self.bits.align() {
+                return Err(self.format_error("padding bits before raw data are not zero"));
+            }
+            if metadata {
+                self.bits.skip_bytes(remaining as usize);
+            } else {
+                if self.total().saturating_add(remaining as u64) > self.limit {
+                    return Err(limit_failure(self.limit));
+                }
+                let mut chunk = Vec::new();
+                let mut left = remaining as usize;
+                while left > 0 {
+                    let step = left.min(1 << 20);
+                    chunk.clear();
+                    self.bits.take_bytes(step, &mut chunk);
+                    self.ensure(chunk.len());
+                    self.out[self.pos..self.pos + chunk.len()].copy_from_slice(&chunk);
+                    self.pos += chunk.len();
+                    left -= step;
+                    self.check_input()?;
+                    self.flush_if_needed()?;
+                }
             }
             self.check_input()?;
-            if metadata || uncompressed {
-                if !self.bits.align() {
-                    return Err(self.format_error("padding bits before raw data are not zero"));
-                }
-                if metadata {
-                    self.bits.skip_bytes(remaining as usize);
-                } else {
-                    if self.total().saturating_add(remaining as u64) > self.limit {
-                        return Err(limit_failure(self.limit));
-                    }
-                    let mut chunk = Vec::new();
-                    let mut left = remaining as usize;
-                    while left > 0 {
-                        let step = left.min(1 << 20);
-                        chunk.clear();
-                        self.bits.take_bytes(step, &mut chunk);
-                        self.ensure(chunk.len());
-                        self.out[self.pos..self.pos + chunk.len()].copy_from_slice(&chunk);
-                        self.pos += chunk.len();
-                        left -= step;
-                        self.check_input()?;
-                        self.flush_if_needed()?;
-                    }
-                }
-                self.check_input()?;
-            } else {
-                self.decode_compressed(remaining)?;
-                self.flush_if_needed()?;
-            }
-            if last {
-                break;
-            }
+        } else {
+            self.decode_compressed(remaining)?;
+            self.flush_if_needed()?;
         }
+        Ok(last)
+    }
+
+    /// Checks that nothing follows the last meta-block.
+    fn finish(&mut self) -> Result<(), CompressFailure> {
         if !self.bits.align() {
             return Err(self.format_error("padding bits at the end of the stream are not zero"));
         }
@@ -1212,8 +1218,7 @@ impl<S: Source> Context<'_, S> {
                 "data follows the end of the Brotli stream",
             ));
         }
-        self.flush_to(0)?;
-        Ok(self.total())
+        Ok(())
     }
 }
 
@@ -1271,4 +1276,111 @@ pub fn decompress_stream<R: Read>(
         (result, _) => result,
     };
     (result, io_error)
+}
+
+/// [`decompress_stream`] for data that arrives slowly: each meta-block is handed to `sink` once the
+/// whole of it has been read, before more is asked for. (The decoder above looks up to seven bytes
+/// ahead, which a sender that waits may not have sent.) What has come of a meta-block is decoded
+/// again when more has, at most once for each eighth it has grown by when it is large.
+pub fn decompress_arriving<R: Read>(
+    mut reader: R,
+    limit: u64,
+    max_window_log: u32,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), CompressFailure>,
+) -> (Result<u64, CompressFailure>, Option<std::io::Error>) {
+    /// Below this a meta-block is tried again with every read.
+    const SMALL: usize = 16 * 1024;
+    let mut input: Vec<u8> = Vec::new();
+    let mut chunk = vec![0; READ_CHUNK];
+    let mut ended = false;
+    // Where the next meta-block begins, in bits, and the decoder's state there.
+    let mut at = 0usize;
+    let mut out = Vec::new();
+    let (mut pos, mut flushed, mut window_bits) = (0, 0, 0);
+    let (mut dist_rb, mut dist_rb_idx) = ([16, 15, 11, 4], 0);
+    let mut started = false;
+    let mut done = false;
+    let mut next_try = 1;
+    loop {
+        while !ended && input.len() < next_try {
+            match reader.read(&mut chunk) {
+                Ok(0) => ended = true,
+                Ok(count) => input.extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    let found = failure(
+                        "E_COMPRESS_IO",
+                        format!("the Brotli data could not be read: {error}"),
+                    );
+                    return (Err(found), Some(error));
+                }
+            }
+        }
+        let mut context = new_context(SliceSource::new(&input), limit, max_window_log, None);
+        context.bits.pos = at / 8;
+        context.bits.read((at % 8) as u32);
+        context.out = std::mem::take(&mut out);
+        context.pos = pos;
+        context.flushed = flushed;
+        context.window_bits = window_bits;
+        context.dist_rb = dist_rb;
+        context.dist_rb_idx = dist_rb_idx;
+        let mut attempt = || {
+            if done {
+                return context.finish().map(|()| true);
+            }
+            if !started {
+                context.read_window_bits()?;
+            }
+            context.meta_block()
+        };
+        let result = attempt();
+        let short = context.bits.over && !ended;
+        // `finish` looks past the end, which only the end of the input can answer.
+        let waiting = done && !ended && result.is_ok();
+        if short || waiting {
+            out = std::mem::take(&mut context.out);
+            // The room after the output is zeroed, as the decoder expects it.
+            out[pos..].fill(0);
+            next_try = if input.len() < SMALL {
+                input.len() + 1
+            } else {
+                input.len() + input.len() / 8
+            };
+            continue;
+        }
+        let last = match result {
+            Ok(last) => last,
+            Err(error) => return (Err(error), None),
+        };
+        if done {
+            return (Ok(context.flushed + context.pos as u64), None);
+        }
+        started = true;
+        done = last;
+        at = context.bits.pos * 8 - context.bits.nbits as usize;
+        window_bits = context.window_bits;
+        dist_rb = context.dist_rb;
+        dist_rb_idx = context.dist_rb_idx;
+        if context.pos > pos {
+            if let Err(error) = sink(&context.out[pos..context.pos]) {
+                return (Err(error), None);
+            }
+        }
+        // Keep a window of history, dropping it in large steps.
+        let window = 1usize << window_bits.min(30);
+        pos = context.pos;
+        flushed = context.flushed;
+        out = std::mem::take(&mut context.out);
+        if pos >= (window * 2).max(4 << 20) {
+            let cut = pos - window;
+            out.copy_within(cut..pos, 0);
+            pos = window;
+            flushed += cut as u64;
+            out[pos..].fill(0);
+        }
+        input.drain(..at / 8);
+        at %= 8;
+        next_try = 1;
+    }
 }
