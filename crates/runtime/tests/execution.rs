@@ -5495,7 +5495,7 @@ fn vm_guest_recursion_uses_heap_frames_and_enforces_one_beyond_depth() {
         native,
         cfg!(all(
             feature = "jit",
-            unix,
+            any(unix, windows),
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))
     );

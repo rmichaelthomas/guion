@@ -1,9 +1,11 @@
-//! What the filesystem and the clock need from the operating system beyond the standard library,
+//! What files, the clock and the network need from the operating system beyond the standard library,
 //! with one form for Unix and one for Windows: symbolic links, file identity, space on disk and
-//! local dates.
+//! local dates, and connecting to a TCP address.
 use std::fs::{self, File, Metadata};
 use std::io;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 /// The name an archive entry has for `relative`: its components joined with `/`, whatever the
 /// host's separator is. `None` when a component is not UTF-8.
@@ -329,6 +331,170 @@ pub(crate) fn windows_local_date(unix_time_ms: i64) -> Result<(i32, i32, i32), S
         i32::from(local.wMonth),
         i32::from(local.wDay),
     ))
+}
+
+/// `TcpStream::connect_timeout`, except on Windows, where two things differ from other systems.
+///
+/// A refused connection is tried again there, which takes about two seconds; an address of this
+/// machine answers at once, so for those the retries are turned off and a refusal is reported as
+/// a refusal, not as a timeout. And an IPv6 socket does not reach an IPv4 address written as
+/// `::ffff:127.0.0.1`, so such an address is used in its IPv4 form.
+#[cfg(not(windows))]
+pub(crate) fn connect(address: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+    TcpStream::connect_timeout(&address, timeout)
+}
+
+#[cfg(windows)]
+pub(crate) fn connect(address: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+    let address = SocketAddr::new(address.ip().to_canonical(), address.port());
+    if address.ip().is_loopback() {
+        connect_loopback(address, timeout)
+    } else {
+        TcpStream::connect_timeout(&address, timeout)
+    }
+}
+
+/// What `TcpStream::connect_timeout` does (connect without blocking, then wait), with one option
+/// set on the socket before it connects.
+#[cfg(windows)]
+fn connect_loopback(address: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+    use std::os::windows::io::{AsRawSocket, FromRawSocket};
+    use windows_sys::Win32::Networking::WinSock::{
+        connect, getsockopt, select, WSAGetLastError, WSAIoctl, WSASocketW, WSAStartup, AF_INET,
+        AF_INET6, FD_SET, INVALID_SOCKET, IPPROTO_TCP, SIO_TCP_INITIAL_RTO, SOCKADDR, SOCKADDR_IN,
+        SOCKADDR_IN6, SOCKET, SOCK_STREAM, SOL_SOCKET, SO_ERROR, TCP_INITIAL_RTO_PARAMETERS,
+        TIMEVAL, WSADATA, WSAEWOULDBLOCK, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED,
+    };
+    /// `TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS`: Windows 10 version 2004 and later.
+    const NO_RETRIES: u8 = 0xFE;
+
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        // SAFETY: `data` is a WSADATA the call fills in. A failure shows in the next call.
+        unsafe {
+            let mut data: WSADATA = std::mem::zeroed();
+            WSAStartup(0x0202, &mut data);
+        }
+    });
+    // SAFETY: no call here takes a pointer except the socket call's null protocol description.
+    let last_error = || io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
+    let family = if address.is_ipv4() { AF_INET } else { AF_INET6 };
+    // SAFETY: as above.
+    let socket = unsafe {
+        WSASocketW(
+            i32::from(family),
+            SOCK_STREAM,
+            IPPROTO_TCP,
+            std::ptr::null(),
+            0,
+            WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
+        )
+    };
+    if socket == INVALID_SOCKET {
+        return Err(last_error());
+    }
+    // SAFETY: the socket was just made and nothing else owns it; the stream closes it.
+    let stream = unsafe { TcpStream::from_raw_socket(socket as _) };
+    let handle = stream.as_raw_socket() as SOCKET;
+    let retries = TCP_INITIAL_RTO_PARAMETERS {
+        Rtt: u16::from(NO_RETRIES),
+        MaxSynRetransmissions: NO_RETRIES,
+    };
+    let mut returned = 0u32;
+    // SAFETY: the input is a TCP_INITIAL_RTO_PARAMETERS of the size given and there is no output.
+    // An older Windows refuses the option, and connecting then works as it does there.
+    unsafe {
+        WSAIoctl(
+            handle,
+            SIO_TCP_INITIAL_RTO,
+            std::ptr::from_ref(&retries).cast(),
+            std::mem::size_of_val(&retries) as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
+    stream.set_nonblocking(true)?;
+    let connected = match address {
+        SocketAddr::V4(address) => {
+            // SAFETY: a SOCKADDR_IN is valid when all zero.
+            let mut raw: SOCKADDR_IN = unsafe { std::mem::zeroed() };
+            raw.sin_family = AF_INET;
+            raw.sin_port = address.port().to_be();
+            raw.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.ip().octets());
+            // SAFETY: `raw` is an address of the size given and lives through the call.
+            unsafe {
+                connect(
+                    handle,
+                    std::ptr::from_ref(&raw).cast::<SOCKADDR>(),
+                    std::mem::size_of_val(&raw) as i32,
+                )
+            }
+        }
+        SocketAddr::V6(address) => {
+            // SAFETY: a SOCKADDR_IN6 is valid when all zero.
+            let mut raw: SOCKADDR_IN6 = unsafe { std::mem::zeroed() };
+            raw.sin6_family = AF_INET6;
+            raw.sin6_port = address.port().to_be();
+            raw.sin6_addr.u.Byte = address.ip().octets();
+            // SAFETY: as for IPv4.
+            unsafe {
+                connect(
+                    handle,
+                    std::ptr::from_ref(&raw).cast::<SOCKADDR>(),
+                    std::mem::size_of_val(&raw) as i32,
+                )
+            }
+        }
+    };
+    if connected != 0 {
+        let error = last_error();
+        if error.raw_os_error() != Some(WSAEWOULDBLOCK) {
+            return Err(error);
+        }
+        let mut only = FD_SET {
+            fd_count: 1,
+            fd_array: [0; 64],
+        };
+        only.fd_array[0] = handle;
+        let (mut writable, mut failed) = (only, only);
+        let wait = TIMEVAL {
+            tv_sec: i32::try_from(timeout.as_secs()).unwrap_or(i32::MAX),
+            // At least a microsecond: zero would only look, not wait.
+            tv_usec: (timeout.subsec_micros() as i32).max(1),
+        };
+        // SAFETY: the sets hold one open socket each and live through the call.
+        match unsafe { select(1, std::ptr::null_mut(), &mut writable, &mut failed, &wait) } {
+            0 => return Err(io::ErrorKind::TimedOut.into()),
+            count if count < 0 => return Err(last_error()),
+            _ => {}
+        }
+        let mut code = 0i32;
+        let mut size = std::mem::size_of_val(&code) as i32;
+        // SAFETY: SO_ERROR is an i32, and `size` says how much room there is.
+        let asked = unsafe {
+            getsockopt(
+                handle,
+                SOL_SOCKET,
+                SO_ERROR,
+                std::ptr::from_mut(&mut code).cast(),
+                &mut size,
+            )
+        };
+        if asked != 0 {
+            return Err(last_error());
+        }
+        if code != 0 {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        if failed.fd_count > 0 {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+    }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 #[cfg(test)]

@@ -202,7 +202,9 @@ impl Resolver {
         control: Control<'_>,
     ) -> Result<Vec<SocketAddr>, Error> {
         if let Ok(address) = host.parse::<IpAddr>() {
-            return Ok(vec![SocketAddr::new(address, port)]);
+            // An IPv4 address written as `::ffff:127.0.0.1` is connected to as IPv4, which every
+            // system does; Windows does not reach it from an IPv6 socket.
+            return Ok(vec![SocketAddr::new(address.to_canonical(), port)]);
         }
         let lookup = self.ask(host, port)?;
         let mut answer = locked(&lookup.answer);

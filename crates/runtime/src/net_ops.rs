@@ -383,7 +383,7 @@ fn tcp_connect(
     }
     let mut last = Failure::new("E_NET_RESOLVE", format!("`{host}` has no addresses"));
     for address in resolve(host, port)? {
-        match TcpStream::connect_timeout(&address, timeout) {
+        match crate::platform::connect(address, timeout) {
             Ok(stream) => {
                 let _ = stream.set_nodelay(true);
                 return Ok(int(table.insert(Socket::Stream(stream))?));
@@ -998,7 +998,7 @@ fn tls_connect(
     let mut connection = client_connection(host, extra_ca, identity, true)?;
     let mut last = Failure::new("E_NET_RESOLVE", format!("`{host}` has no addresses"));
     for address in resolve(host, port)? {
-        match TcpStream::connect_timeout(&address, timeout_value) {
+        match crate::platform::connect(address, timeout_value) {
             Ok(mut tcp) => {
                 let _ = tcp.set_nodelay(true);
                 complete_handshake(&mut connection, &mut tcp, timeout_value)?;
