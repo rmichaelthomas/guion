@@ -4018,26 +4018,19 @@ fn enforce_approved_package_effects(
 /// How many more brackets a line opens than it closes, and the line without its comment.
 pub(crate) fn line_brackets(line: &str) -> (isize, &str) {
     let mut open = 0;
-    let mut quoted = false;
-    let mut escaped = false;
-    for (at, character) in line.char_indices() {
-        if quoted {
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' {
-                quoted = false;
+    let mut at = 0;
+    while let Some(byte) = line.as_bytes().get(at) {
+        match byte {
+            b'"' => {
+                at = guion_compiler::scan_text(line.as_bytes(), at).end;
+                continue;
             }
-            continue;
-        }
-        match character {
-            '"' => quoted = true,
-            '#' => return (open, &line[..at]),
-            '(' | '[' | '{' => open += 1,
-            ')' | ']' | '}' => open -= 1,
+            b'#' => return (open, &line[..at]),
+            b'(' | b'[' | b'{' => open += 1,
+            b')' | b']' | b'}' => open -= 1,
             _ => {}
         }
+        at += 1;
     }
     (open, line)
 }
@@ -4249,16 +4242,13 @@ fn split_signature_parameters(text: &str) -> Option<Vec<&str>> {
     let mut result = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
-    let mut quoted = false;
-    let mut escaped = false;
+    let mut after_text = 0;
     for (index, character) in text.char_indices() {
-        if quoted {
-            quoted = escaped || character != '"';
-            escaped = !escaped && character == '\\';
+        if index < after_text {
             continue;
         }
         match character {
-            '"' => quoted = true,
+            '"' => after_text = guion_compiler::scan_text(text.as_bytes(), index).end,
             '[' | '(' | '{' => depth += 1,
             ')' if depth == 0 => {
                 if !text[start..index].trim().is_empty() {
@@ -4870,21 +4860,9 @@ fn format_source_line(line: &str, state: &mut FormatState) -> String {
             break;
         }
         if character == '"' {
-            let start = cursor;
-            cursor += 1;
-            let mut escaped = false;
-            while cursor < characters.len() {
-                let current = characters[cursor];
-                cursor += 1;
-                if escaped {
-                    escaped = false;
-                } else if current == '\\' {
-                    escaped = true;
-                } else if current == '"' {
-                    break;
-                }
-            }
-            tokens.push((characters[start..cursor].iter().collect(), 2));
+            let end = text_end(&characters, cursor);
+            tokens.push((characters[cursor..end].iter().collect(), 2));
+            cursor = end;
             continue;
         }
         if character.is_ascii_alphabetic() || character == '_' {
@@ -4900,19 +4878,7 @@ fn format_source_line(line: &str, state: &mut FormatState) -> String {
                 && characters[start] == 'f'
                 && characters.get(cursor) == Some(&'"')
             {
-                cursor += 1;
-                let mut escaped = false;
-                while cursor < characters.len() {
-                    let current = characters[cursor];
-                    cursor += 1;
-                    if escaped {
-                        escaped = false;
-                    } else if current == '\\' {
-                        escaped = true;
-                    } else if current == '"' {
-                        break;
-                    }
-                }
+                cursor = text_end(&characters, cursor);
                 tokens.push((characters[start..cursor].iter().collect(), 2));
                 continue;
             }
@@ -5232,58 +5198,38 @@ pub(crate) fn declared_names(declaration: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The characters as `guion_compiler::scan_text` reads them, one byte for each, so that its
+/// positions are positions in `characters`.
+pub(crate) fn ascii_shape(characters: &[char]) -> Vec<u8> {
+    characters
+        .iter()
+        .map(|character| u8::try_from(*character).unwrap_or(0x80))
+        .collect()
+}
+
+/// Where the text literal whose opening quote is at `quote` ends, the holes of f-text included.
+fn text_end(characters: &[char], quote: usize) -> usize {
+    guion_compiler::scan_text(&ascii_shape(characters), quote).end
+}
+
 /// Adds the names used in the holes of f-text whose opening quote is at `cursor`, and returns
 /// where the text ends.
 fn format_text_identifiers(
     characters: &[char],
-    mut cursor: usize,
+    cursor: usize,
     line: usize,
     identifiers: &mut Vec<(String, usize)>,
 ) -> usize {
-    cursor += 1;
-    let mut hole = String::new();
-    let mut depth = 0usize;
-    let mut format = false;
-    while cursor < characters.len() {
-        let current = characters[cursor];
-        cursor += 1;
-        if current == '\\' {
-            cursor += 1;
-            continue;
-        }
-        if current == '"' {
-            break;
-        }
-        if depth == 0 {
-            if current == '{' {
-                if characters.get(cursor) == Some(&'{') {
-                    cursor += 1;
-                } else {
-                    depth = 1;
-                    format = false;
-                }
-            }
-            continue;
-        }
-        match current {
-            '{' | '[' | '(' => depth += 1,
-            '}' | ']' | ')' => depth -= 1,
-            // What follows a `:` directly in a hole says how to show the value.
-            ':' if depth == 1 => format = true,
-            _ => {}
-        }
-        if depth == 0 {
-            identifiers.extend(
-                source_identifiers(&hole)
-                    .into_iter()
-                    .map(|(name, _)| (name, line)),
-            );
-            hole.clear();
-        } else if !format {
-            hole.push(current);
-        }
+    let found = guion_compiler::scan_text(&ascii_shape(characters), cursor);
+    for hole in found.holes {
+        let hole = characters[hole].iter().collect::<String>();
+        identifiers.extend(
+            source_identifiers(&hole)
+                .into_iter()
+                .map(|(name, _)| (name, line)),
+        );
     }
-    cursor
+    found.end
 }
 
 fn source_identifiers(source: &str) -> Vec<(String, usize)> {
@@ -5296,19 +5242,7 @@ fn source_identifiers(source: &str) -> Vec<(String, usize)> {
                 break;
             }
             if characters[cursor] == '"' {
-                cursor += 1;
-                let mut escaped = false;
-                while cursor < characters.len() {
-                    let current = characters[cursor];
-                    cursor += 1;
-                    if escaped {
-                        escaped = false;
-                    } else if current == '\\' {
-                        escaped = true;
-                    } else if current == '"' {
-                        break;
-                    }
-                }
+                cursor = text_end(&characters, cursor);
             } else if characters[cursor].is_ascii_alphabetic() || characters[cursor] == '_' {
                 let start = cursor;
                 cursor += 1;
@@ -5438,19 +5372,7 @@ fn call_sites(line: &str) -> Vec<(String, usize)> {
             break;
         }
         if character == '"' {
-            cursor += 1;
-            let mut escaped = false;
-            while cursor < characters.len() {
-                let current = characters[cursor];
-                cursor += 1;
-                if escaped {
-                    escaped = false;
-                } else if current == '\\' {
-                    escaped = true;
-                } else if current == '"' {
-                    break;
-                }
-            }
+            cursor = text_end(&characters, cursor);
         } else if character.is_ascii_alphabetic() || character == '_' {
             let start = cursor;
             while cursor < characters.len()

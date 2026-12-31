@@ -19,10 +19,12 @@ mod builtin_catalog;
 mod collections;
 mod paths;
 mod sets;
+mod text_scan;
 mod tuples;
 use collections::SLICE;
 use paths::{indexed_container, ON_STACK, SET_PATH};
 use sets::{is_instance_name, set_item};
+pub use text_scan::{scan_text, TextLiteral, TextProblem};
 use tuples::{FOR_UNPACKED, TUPLE, UNIT_VALUE};
 
 /// Opt-in timings for source-module loading and function lowering.
@@ -591,11 +593,58 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 kind = Kind::Number;
                 text = line[start..i].to_owned();
             } else if c == '"' || format_literal {
+                let holes = if format_literal {
+                    let found = scan_text(bytes, i);
+                    if let Some(problem) = found.problem.filter(|p| *p != TextProblem::Unclosed) {
+                        return Err(diagnostic(
+                            "E_FSTRING_HOLE",
+                            match problem {
+                                TextProblem::StringInHoleUnclosed => {
+                                    "a string inside this f-text hole is not closed"
+                                }
+                                TextProblem::TooDeep => "f-text is nested too deeply",
+                                _ => UNCLOSED_HOLE,
+                            },
+                            Span {
+                                source_id,
+                                start: offset + start,
+                                end: offset + bytes.len(),
+                                line: row + 1,
+                                column: line[..start].chars().count() + 1,
+                            },
+                        ));
+                    }
+                    found.holes
+                } else {
+                    Vec::new()
+                };
                 i += 1;
                 let mut value = String::new();
                 let mut closed = false;
                 while i < bytes.len() {
                     let ch = line[i..].chars().next().unwrap();
+                    let in_hole = holes.iter().any(|hole| hole.contains(&i));
+                    // A text literal inside a hole is kept as written, for the hole's parser.
+                    if ch == '"' && in_hole {
+                        let end = scan_text(bytes, i).end;
+                        value.push_str(&line[i..end]);
+                        i = end;
+                        continue;
+                    }
+                    // Outside its text literals a hole has no use for a quote or a `\`.
+                    if ch == '\\' && in_hole && matches!(bytes.get(i + 1), Some(b'"' | b'\\')) {
+                        return Err(diagnostic(
+                            "E_FSTRING_HOLE",
+                            "a text literal inside a hole is written with a plain `\"`, without a `\\`",
+                            Span {
+                                source_id,
+                                start: offset + i,
+                                end: offset + i + 2,
+                                line: row + 1,
+                                column: line[..i].chars().count() + 1,
+                            },
+                        ));
+                    }
                     if ch == '"' {
                         i += 1;
                         closed = true;
@@ -1333,6 +1382,8 @@ fn regroup_local_text_append(value: &Expr, name: &str) -> Option<Expr> {
     ))
 }
 
+const UNCLOSED_HOLE: &str = "a `{` in f-text is not closed; write `{{` for a literal brace";
+
 const ARRAY_ELEMENT_TYPES_MESSAGE: &str =
     "Array element type must be one of i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, bool";
 
@@ -1426,7 +1477,7 @@ impl Parser {
             .ok_or_else(|| diagnostic("E_SYNTAX", format!("expected `{s}`"), self.cur().span))
     }
     /// Splits `f"..."` text into literal pieces and `{expression}` holes. `{{` and `}}` are
-    /// literal braces. A hole holds an expression without string literals.
+    /// literal braces. A hole holds any expression (see `text_scan`).
     fn format_text(&self, token: &Token) -> Result<Expr, Diagnostic> {
         let mut parts = Vec::new();
         let mut literal = String::new();
@@ -1449,53 +1500,34 @@ impl Parser {
                     ));
                 }
                 '{' => {
-                    let mut hole = String::new();
-                    let mut closed = false;
-                    for inner in chars.by_ref() {
-                        if inner == '}' {
-                            closed = true;
-                            break;
-                        }
-                        hole.push(inner);
+                    // `chars` borrows the token's text, so what is left of it says where it is.
+                    let rest: String = chars.clone().collect();
+                    let unclosed = || diagnostic("E_FSTRING_HOLE", UNCLOSED_HOLE, token.span);
+                    let end = text_scan::hole_end(rest.as_bytes(), 0).map_err(|_| unclosed())?;
+                    let (hole, format) = if rest.as_bytes()[end] == b':' {
+                        let close = rest[end..].find('}').ok_or_else(unclosed)? + end;
+                        (&rest[..end], Some(rest[end + 1..close].to_owned()))
+                    } else {
+                        (&rest[..end], None)
+                    };
+                    let taken = end + format.as_ref().map_or(0, |format| format.len() + 1) + 1;
+                    for _ in rest[..taken].chars() {
+                        chars.next();
                     }
-                    if !closed {
-                        let cut =
-                            hole.matches(['(', '[']).count() > hole.matches([')', ']']).count();
-                        return Err(diagnostic(
-                            "E_FSTRING_HOLE",
-                            if cut {
-                                "the f-text ends inside this hole: a hole holds no string literal, because its `\"` ends the f-text; write `let part = ...` first and use `{part}`"
-                            } else {
-                                "a `{` in f-text is not closed; write `{{` for a literal brace"
-                            },
-                            token.span,
-                        ));
-                    }
-                    // `{expression:format}`: the first `:` outside brackets starts the format.
-                    let mut depth = 0usize;
-                    let colon = hole.char_indices().find_map(|(at, c)| {
-                        match c {
-                            '(' | '[' => depth += 1,
-                            ')' | ']' => depth = depth.saturating_sub(1),
-                            ':' if depth == 0 => return Some(at),
-                            _ => {}
-                        }
-                        None
-                    });
-                    let format = colon.map(|at| hole.split_off(at)[1..].to_owned());
                     let hole = hole.trim();
-                    if hole.is_empty()
-                        || hole.contains('"')
-                        || hole.contains('\\')
-                        || hole.contains('{')
-                    {
+                    if hole.is_empty() {
                         return Err(diagnostic(
                             "E_FSTRING_HOLE",
-                            "a hole in f-text holds one expression without string literals, such as {count} or {point.x + 1}",
+                            "a hole in f-text holds one expression, such as {count} or {point.x + 1}",
                             token.span,
                         ));
                     }
-                    let mut tokens = lex(hole, token.span.source_id)?;
+                    // Positions within the hole mean nothing in the file: report the f-text's.
+                    let at_token = |mut error: Diagnostic| {
+                        error.span = token.span;
+                        error
+                    };
+                    let mut tokens = lex(hole, token.span.source_id).map_err(at_token)?;
                     for hole_token in &mut tokens {
                         hole_token.span = token.span;
                     }

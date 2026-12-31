@@ -752,7 +752,7 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 - `_` alone throws a value away: `let _ = f()?`, `for _ in range(3):`, `let a, _ = pair()`, `fn(_: Int, _: Int) -> Int: 0`. It may be repeated and cannot be read; a function's only `_` parameter is the one that can, as before.
 - `()` is the value of type `Unit`, as in `return Ok(())` from a function returning `Result[Unit, E]`.
 - `FileError`, `JsonError`, `HttpError` and `TaskError` values are read with fields, as a `StdError` is: `problem.code`, `problem.message`; `FileError` and `JsonError` also have `line` and `column`, `TaskError` has `index`. There are no methods: a function takes the value as its first argument, `len(xs)`.
-- `f"text {expression} text"` builds text. A hole holds one expression with no string literal (`E_FSTRING_HOLE`), of any type `print` takes, and shows it as `print` does; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
+- `f"text {expression} text"` builds text. A hole holds one expression, of any type `print` takes, and shows it as `print` does; the expression may hold text literals, f-text, and map and set literals (`f"{m["k"]}"`, `f"{text_trim("a b")}"`, `f"{ {"a": 1}["a"]}"`), written without any extra `\`. An unclosed `{` or an unclosed text literal inside a hole is `E_FSTRING_HOLE`; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
 
 ## Collections
 
