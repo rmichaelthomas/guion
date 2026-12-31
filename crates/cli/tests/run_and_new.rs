@@ -83,7 +83,11 @@ fn new_takes_an_empty_folder_and_refuses_a_full_one() {
     ] {
         let output = guion(&scratch, &args);
         assert!(!output.status.success(), "{args:?}");
-        assert!(text(&output.stderr).contains(say), "{}", text(&output.stderr));
+        assert!(
+            text(&output.stderr).contains(say),
+            "{}",
+            text(&output.stderr)
+        );
     }
     assert!(!scratch.0.join("full/guion.toml").exists());
 }

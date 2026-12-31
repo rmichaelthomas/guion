@@ -694,11 +694,7 @@ impl TomlDocument {
     /// Says which segment of a path leads nowhere, and why.
     fn missing(&self, path: &[&str]) -> ServiceError {
         let mut depth = 0;
-        while depth < path.len()
-            && self
-                .document
-                .contains(&path[..=depth], Paths::Indexed)
-        {
+        while depth < path.len() && self.document.contains(&path[..=depth], Paths::Indexed) {
             depth += 1;
         }
         let (Some(segment), Some(parent)) = (
@@ -719,9 +715,9 @@ impl TomlDocument {
                 let noun = if count == 1 { "item" } else { "items" };
                 format!("{parent_name} has {count} {noun}, counted from 0")
             }
-            Kind::Array | Kind::ArrayOfTables => format!(
-                "{parent_name} is an array, so `{segment}` must be a position such as `0`"
-            ),
+            Kind::Array | Kind::ArrayOfTables => {
+                format!("{parent_name} is an array, so `{segment}` must be a position such as `0`")
+            }
             other => format!(
                 "{parent_name} is a {}, which holds no other values",
                 other.name()
