@@ -15,6 +15,7 @@ mod flows;
 mod grants;
 mod lsp;
 mod manifest_edit;
+mod mcp;
 mod native_dependencies;
 mod native_packages;
 mod package_capabilities;
@@ -54,7 +55,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|terms|doctor|install|publish|yank|token|lsp|repl|cache> [path]";
+const USAGE: &str = "usage: guion <new|check|fmt|lint|test|run|build|package|verify-package|add|sync|update|inspect|doc|terms|doctor|install|publish|yank|token|lsp|mcp|repl|cache> [path]";
 
 const HELP: &str = "\
 new        create a project (guion new <dir>, or --lib for a library)
@@ -82,6 +83,8 @@ terms      check what a program can do with data against terms its owner wrote
            see docs/terms.md)
 doctor     report the current host and enabled profile
 lsp        language server for editors, over standard input and output
+mcp        server for coding agents (Model Context Protocol) over standard input and output:
+           the agent reference, doc, check, fmt and inspect; it runs no program
 repl       interactive prompt; takes the same permission flags as run
 install    install a library package
 publish    publish a package to a registry; yank withdraws a version; token manages publisher tokens
@@ -127,6 +130,13 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         }
         if command == "test" {
             return test_command(&args[1..]);
+        }
+        if command == "mcp" {
+            if args.len() > 1 {
+                return Err("usage: guion mcp".into());
+            }
+            mcp::run_stdio()?;
+            return Ok(ExitCode::SUCCESS);
         }
     }
     let phase_timings_enabled = env::var_os("GUION_PHASE_TIMINGS").is_some();
@@ -1049,29 +1059,12 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     }
     match command {
         "check" => {
-            let check_inspection = inspection_report(&path, &artifact, &project_root, false);
-            let writes_files = entry_writes_files(&check_inspection);
-            let host_calls = check_inspection["host_calls"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|call| call["reachable_from_entry"] == true)
-                .filter_map(|call| call["function"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
+            let (writes_files, host_calls) = check_facts(&path, &artifact, &project_root);
             if json_check {
-                let mut report = guion_json::json!({
-                    "schema_version": 1,
-                    "kind": "guion_check_report",
-                    "source": path,
-                    "status": "passed",
-                    "function_count": artifact.functions.len(),
-                    "writes_files": writes_files
-                });
-                if !host_calls.is_empty() {
-                    report["effects"] = guion_json::json!(["host.call"]);
-                    report["host_calls"] = guion_json::json!(host_calls);
-                }
-                println!("{report}");
+                println!(
+                    "{}",
+                    check_report(&path, &artifact, writes_files, &host_calls)
+                );
             } else {
                 println!("checked {} ({} functions)", path, artifact.functions.len());
                 if !host_calls.is_empty() {
@@ -1084,37 +1077,17 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     println!("{}", file_write_notice(&project_root));
                 }
             }
-            if let Some(report) = native_packages::check_library_surface(&project_root)? {
+            if let Some(library) = check_library(&path, &artifact, &project_root)? {
                 if !json_check {
-                    println!("{report}");
+                    if let Some(surface) = &library.surface {
+                        println!("{surface}");
+                    }
                 }
-                if let Some((exports, declared)) =
-                    native_packages::library_declaration(&project_root)?
-                {
-                    let used = library_used_effects(&path, &artifact, &project_root, &exports);
-                    let (mut errors, mut warnings) = declared.compare_with_effects(&used);
-                    let used_host_calls =
-                        library_used_host_calls(&path, &artifact, &project_root, &exports);
-                    let (call_errors, call_warnings) =
-                        declared.compare_with_host_calls(&used_host_calls);
-                    errors.extend(call_errors);
-                    warnings.extend(call_warnings);
-                    let declared_hosts: BTreeSet<String> = declared
-                        .network
-                        .iter()
-                        .map(|host| host.to_ascii_lowercase())
-                        .collect();
-                    let hosts =
-                        library_literal_hosts(&artifact, &project_root, &exports, &declared_hosts);
-                    let (host_errors, host_warnings) = declared.compare_with_hosts(&used, &hosts);
-                    errors.extend(host_errors);
-                    warnings.extend(host_warnings);
-                    for warning in &warnings {
-                        eprintln!("warning: {warning}");
-                    }
-                    if !errors.is_empty() {
-                        return Err(errors.join("\n"));
-                    }
+                for warning in &library.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                if !library.errors.is_empty() {
+                    return Err(library.errors.join("\n"));
                 }
             }
         }
@@ -1184,11 +1157,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         }
         "inspect" => {
             if json_inspect {
-                let mut report =
-                    inspection_report(&path, &artifact, &project_root, path.ends_with(".gub"));
-                report["package_effects"] =
-                    api_report(&path, &project_root, &artifact)["package_effects"].clone();
-                println!("{report}");
+                println!("{}", inspect_report(&path, &artifact, &project_root));
                 return Ok(ExitCode::SUCCESS);
             }
             let effects_report =
@@ -1788,7 +1757,7 @@ fn package_project(root: &std::path::Path, output: &std::path::Path) -> Result<(
             .map_err(|error| format!("cannot locate the Guion runtime executable: {error}"))?;
         fs::copy(&executable, stage.join("guion"))
             .map_err(|error| format!("cannot copy the Guion runtime: {error}"))?;
-        let rust_notices = copy_rust_notices(executable.parent().unwrap(), &stage)?;
+        let rust_notices = distribution_rust_notices(&executable, &stage)?;
         let (runtime_sha256, runtime_size_bytes) = sha256_path(&stage.join("guion"))?;
         #[cfg(feature = "python-interop")]
         let python_bundle = dependencies::bundle_python(&root, &stage)?;
@@ -2301,13 +2270,16 @@ fn publish_package_stage(stage: &std::path::Path, output: &std::path::Path) -> s
         )
     })?;
     // RENAME_NOREPLACE makes destination validation and publication one kernel operation.
+    // Called by number: musl has no `renameat2` function, so a static build would not link.
+    // SAFETY: both paths are NUL-terminated and live until the call returns.
     let result = unsafe {
-        libc::renameat2(
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             stage.as_ptr(),
             libc::AT_FDCWD,
             output.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            1 as libc::c_uint, // RENAME_NOREPLACE
         )
     };
     if result == 0 {
@@ -2332,6 +2304,27 @@ struct RustNoticeBundle {
     inventory_sha256: String,
     files_sha256: String,
     files_size_bytes: u64,
+}
+
+/// Copies the Rust dependency notices that came with this `guion` into a package. A prepared
+/// distribution keeps them beside the binary; an installed release or wheel, under `share/guion`.
+fn distribution_rust_notices(
+    executable: &Path,
+    package_root: &Path,
+) -> Result<Option<RustNoticeBundle>, String> {
+    let executable = executable
+        .canonicalize()
+        .unwrap_or_else(|_| executable.to_path_buf());
+    let Some(directory) = executable.parent() else {
+        return Ok(None);
+    };
+    match copy_rust_notices(directory, package_root)? {
+        Some(notices) => Ok(Some(notices)),
+        None => match directory.parent() {
+            Some(prefix) => copy_rust_notices(&prefix.join("share/guion"), package_root),
+            None => Ok(None),
+        },
+    }
 }
 
 fn copy_rust_notices(
@@ -3280,6 +3273,92 @@ fn bare_declared_host(text: &str, declared: &BTreeSet<String>) -> Option<String>
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     declared.contains(&host).then_some(host)
+}
+
+/// Whether what `main` reaches can change files, and the host functions it reaches.
+fn check_facts(path: &str, artifact: &Artifact, project_root: &Path) -> (bool, Vec<String>) {
+    let inspection = inspection_report(path, artifact, project_root, false);
+    let host_calls = inspection["host_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|call| call["reachable_from_entry"] == true)
+        .filter_map(|call| call["function"].as_str().map(str::to_owned))
+        .collect();
+    (entry_writes_files(&inspection), host_calls)
+}
+
+/// The `guion_check_report` of a program that compiled.
+fn check_report(
+    path: &str,
+    artifact: &Artifact,
+    writes_files: bool,
+    host_calls: &[String],
+) -> guion_json::Value {
+    let mut report = guion_json::json!({
+        "schema_version": 1,
+        "kind": "guion_check_report",
+        "source": path,
+        "status": "passed",
+        "function_count": artifact.functions.len(),
+        "writes_files": writes_files
+    });
+    if !host_calls.is_empty() {
+        report["effects"] = guion_json::json!(["host.call"]);
+        report["host_calls"] = guion_json::json!(host_calls);
+    }
+    report
+}
+
+/// What `check` finds about a library project beyond its compiling.
+struct LibraryCheck {
+    surface: Option<String>,
+    warnings: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// Checks a library's exports and compares what they reach with what the manifest declares. None
+/// for a project that is not a library.
+fn check_library(
+    path: &str,
+    artifact: &Artifact,
+    project_root: &Path,
+) -> Result<Option<LibraryCheck>, String> {
+    let Some(surface) = native_packages::check_library_surface(project_root)? else {
+        return Ok(None);
+    };
+    let mut library = LibraryCheck {
+        surface: Some(surface),
+        warnings: Vec::new(),
+        errors: Vec::new(),
+    };
+    if let Some((exports, declared)) = native_packages::library_declaration(project_root)? {
+        let used = library_used_effects(path, artifact, project_root, &exports);
+        let (mut errors, mut warnings) = declared.compare_with_effects(&used);
+        let used_host_calls = library_used_host_calls(path, artifact, project_root, &exports);
+        let (call_errors, call_warnings) = declared.compare_with_host_calls(&used_host_calls);
+        errors.extend(call_errors);
+        warnings.extend(call_warnings);
+        let declared_hosts: BTreeSet<String> = declared
+            .network
+            .iter()
+            .map(|host| host.to_ascii_lowercase())
+            .collect();
+        let hosts = library_literal_hosts(artifact, project_root, &exports, &declared_hosts);
+        let (host_errors, host_warnings) = declared.compare_with_hosts(&used, &hosts);
+        errors.extend(host_errors);
+        warnings.extend(host_warnings);
+        library.errors = errors;
+        library.warnings = warnings;
+    }
+    Ok(Some(library))
+}
+
+/// What `guion inspect --json` prints: the inspection report with each package's effects.
+fn inspect_report(path: &str, artifact: &Artifact, project_root: &Path) -> guion_json::Value {
+    let mut report = inspection_report(path, artifact, project_root, path.ends_with(".gub"));
+    report["package_effects"] = api_report(path, project_root, artifact)["package_effects"].clone();
+    report
 }
 
 fn inspection_report(
@@ -4271,18 +4350,22 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     if json {
         println!("{report}");
     } else {
-        print_std_report_human(&report);
+        println!("{}", std_report_text(&report));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_std_report_human(report: &guion_json::Value) {
-    println!("API for {}", report["source"].as_str().unwrap_or("std"));
+/// The text `guion doc std:NAME` prints.
+fn std_report_text(report: &guion_json::Value) -> String {
+    let mut lines = vec![format!(
+        "API for {}",
+        report["source"].as_str().unwrap_or("std")
+    )];
     if let Some(summary) = report["summary"].as_str() {
-        println!("{summary}");
+        lines.push(summary.to_owned());
     }
     for function in report["functions"].as_array().into_iter().flatten() {
-        println!("{}", api_function_line(function));
+        lines.push(api_function_line(function));
     }
     for record in report["records"].as_array().into_iter().flatten() {
         let fields = record["fields"]
@@ -4298,11 +4381,12 @@ fn print_std_report_human(report: &guion_json::Value) {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        println!(
+        lines.push(format!(
             "record {}({fields})",
             record["name"].as_str().unwrap_or("?")
-        );
+        ));
     }
+    lines.join("\n")
 }
 
 fn api_function_line(function: &guion_json::Value) -> String {
@@ -6559,10 +6643,30 @@ fn render_runtime(path: &str, artifact: &Artifact, error: &guion_model::RuntimeE
 #[cfg(test)]
 mod tests {
     use super::{
-        add_runtime_profile, copy_rust_notices, function_deprecations, publish_package_stage,
+        add_runtime_profile, copy_rust_notices, distribution_rust_notices, function_deprecations,
+        publish_package_stage,
     };
     use guion_json::json;
     use std::fs;
+
+    #[test]
+    fn an_installed_release_gives_packages_its_rust_notices() {
+        let base = std::env::temp_dir().join(format!("guion-notices-{}", std::process::id()));
+        let licenses = base.join("share/guion/licenses");
+        fs::create_dir_all(licenses.join("rust/a-1.0.0")).unwrap();
+        fs::write(licenses.join("RUST-DEPENDENCIES.md"), "a 1.0.0\n").unwrap();
+        fs::write(licenses.join("rust/a-1.0.0/LICENSE"), "text\n").unwrap();
+        fs::create_dir_all(base.join("bin")).unwrap();
+        fs::write(base.join("bin/guion"), "").unwrap();
+        let app = base.join("app");
+        fs::create_dir_all(&app).unwrap();
+
+        let bundle = distribution_rust_notices(&base.join("bin/guion"), &app).unwrap();
+
+        assert!(bundle.is_some());
+        assert!(app.join("licenses/rust/a-1.0.0/LICENSE").is_file());
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn deprecation_markers_attach_to_the_public_function_below_them() {

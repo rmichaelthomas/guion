@@ -150,6 +150,13 @@
       "report": null
     },
     {
+      "name": "mcp",
+      "args": "",
+      "plain": "Let a coding agent look things up in Guion, check its code and see what a program can reach.",
+      "dev": "Model Context Protocol server over stdio: the agent reference, std documentation, check, fmt and inspect. It runs no program.",
+      "report": null
+    },
+    {
       "name": "repl",
       "args": "[run flags]",
       "plain": "Type an expression and see its value and type, or try a few statements one at a time.",

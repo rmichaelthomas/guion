@@ -24,6 +24,8 @@ class RustLicenseCollectionTests(unittest.TestCase):
             "aarch64-apple-darwin",
             "aarch64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-musl",
+            "x86_64-unknown-linux-musl",
         ):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 destination = Path(temporary) / "licenses" / "rust"
