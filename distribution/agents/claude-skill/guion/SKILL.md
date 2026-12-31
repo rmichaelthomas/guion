@@ -37,7 +37,7 @@ guion doc std:json       # the public functions and records of a module
 guion doc src/main.gu    # what a program declares, and the modules available
 ```
 
-Do not guess a function from another language. Read `guion doc`, or the agent reference (`share/guion/docs/agents/guion-reference.md` in an installed release, or [on GitHub](https://github.com/rmichaelthomas/guion/blob/main/docs/agents/guion-reference.md)), which has the syntax, builtin signatures, error codes and recipes. It is large: search it, or read one section.
+Do not guess a function from another language. Read `guion doc`, or the agent reference (with the install script above, `~/.local/share/guion/guion-<platform>/share/guion/docs/agents/guion-reference.md`, or [on GitHub](https://github.com/rmichaelthomas/guion/blob/main/docs/agents/guion-reference.md)), which has the syntax, builtin signatures, error codes and recipes. It is large: search it, or read one section.
 
 ## Effects and grants
 
