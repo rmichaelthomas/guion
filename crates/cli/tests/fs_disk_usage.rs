@@ -136,6 +136,7 @@ fn main() -> Int:
     assert_eq!(usage, du_bytes(&scratch.root().join("d")));
 }
 
+#[cfg(unix)]
 #[test]
 fn disk_usage_does_not_follow_links() {
     let scratch = Scratch::new("nofollow");
@@ -157,6 +158,7 @@ fn main() -> Int:
     assert!(outside.join("big.bin").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn disk_usage_of_a_link_path_is_the_link_itself() {
     let scratch = Scratch::new("linkpath");
@@ -179,6 +181,7 @@ fn main() -> Int:
     assert_eq!(lines[1], "true");
 }
 
+#[cfg(unix)]
 #[test]
 fn is_link_false_for_file_directory_and_missing() {
     let scratch = Scratch::new("islink");
@@ -217,6 +220,7 @@ fn main() -> Int:
     assert_eq!(stdout(&output), "false\nfalse\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn free_space_matches_statvfs() {
     let scratch = Scratch::new("free");
@@ -293,6 +297,7 @@ fn main() -> Int:
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn root_reached_through_symlink_works() {
     let scratch = Scratch::new("rootlink");
@@ -417,6 +422,7 @@ fn format_90_artifact_using_disk_usage_is_rejected() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_subdirectory_is_a_permission_error_naming_it() {
     use std::os::unix::fs::PermissionsExt;

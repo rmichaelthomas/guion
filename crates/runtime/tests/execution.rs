@@ -5341,7 +5341,14 @@ fn clock_access_requires_an_explicit_grant_and_can_be_pinned() {
     );
     let timestamp = libc::time_t::try_from(1_579_089_600_i64).unwrap();
     let mut expected_local = unsafe { std::mem::zeroed::<libc::tm>() };
+    #[cfg(unix)]
     assert!(!unsafe { libc::localtime_r(&timestamp, &mut expected_local) }.is_null());
+    // Windows has no localtime_r; localtime_s does the same with its arguments the other way round.
+    #[cfg(windows)]
+    assert_eq!(
+        unsafe { libc::localtime_s(&mut expected_local, &timestamp) },
+        0
+    );
     let Value::Record(name, fields) = granted.invoke("read_date", vec![]).unwrap() else {
         panic!("local date operation should return Date")
     };

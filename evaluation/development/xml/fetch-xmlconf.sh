@@ -9,7 +9,12 @@ sum=9b61db9f5dbffa545f4b8d78422167083a8568c59bd1129f94138f936cf6fc1f
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 curl -sSfL -o "$work/xmlts.tar.gz" "$url"
-got=$(shasum -a 256 "$work/xmlts.tar.gz" | cut -d' ' -f1)
+# Git Bash on Windows has sha256sum and no shasum; macOS has shasum and no sha256sum.
+if command -v sha256sum >/dev/null 2>&1; then
+  got=$(sha256sum "$work/xmlts.tar.gz" | cut -d' ' -f1)
+else
+  got=$(shasum -a 256 "$work/xmlts.tar.gz" | cut -d' ' -f1)
+fi
 if [ "$got" != "$sum" ]; then
   echo "xmlconf checksum mismatch: $got" >&2
   exit 1
