@@ -1,0 +1,202 @@
+import "std:types"
+import "std:text"
+import "std:url"
+import "types.gu"
+
+# Just enough HTTP/1.1 to read a response as it arrives, which std:http cannot yet do. Used for
+# streaming only; everything here but the sockets is pure.
+
+pub record MdlTarget:
+    secure: Bool
+    host: Text
+    port: Int
+    path: Text
+    host_header: Text
+
+pub fn mdl_target(address: Text) -> Result[MdlTarget, ModelError]:
+    match url_parse(address):
+        Ok(url):
+            if url.scheme != "https" and url.scheme != "http":
+                return Err(mdl_error("E_MODEL_REQUEST", "the base URL must start with http:// or https://"))
+            if url.userinfo != "":
+                return Err(mdl_error("E_MODEL_REQUEST", "the base URL must not carry a user or password"))
+            let secure = url.scheme == "https"
+            var port = url.port
+            var host = url.host
+            if len(host) > 1 and text_starts_with(host, "["):
+                set host = text_slice(host, 1, len(host) - 1)
+            var host_header = url.host
+            var usual = 80
+            if secure:
+                set usual = 443
+            if port <= 0:
+                set port = usual
+            if port != usual:
+                set host_header = f"{url.host}:{port}"
+            var path = url.path
+            if path == "":
+                set path = "/"
+            if url.query != "":
+                set path = path + "?" + url.query
+            return Ok(MdlTarget(secure, host, port, path, host_header))
+        Err(problem):
+            return Err(mdl_error("E_MODEL_REQUEST", "the base URL cannot be read"))
+
+pub fn mdl_loopback(host: Text) -> Bool:
+    return host == "localhost" or host == "::1" or text_starts_with(host, "127.")
+
+pub fn mdl_request_head(target: MdlTarget, headers: Map[Text, Text], length: Int) -> Text:
+    var lines = [f"POST {target.path} HTTP/1.1", f"host: {target.host_header}", f"content-length: {length}", "accept: text/event-stream", "accept-encoding: identity", "connection: close"]
+    for name, value in headers:
+        set lines = list_push(lines, name + ": " + value)
+    return text_join(lines, "\r\n") + "\r\n\r\n"
+
+# A response being read. `stage` is "head", "size" (a chunk's size line), "data", "after" (the line
+# break after a chunk), "trailers", "length" (a body of known size), "close" (a body that ends
+# with the connection) or "done".
+pub record MdlReader:
+    stage: Text
+    buffer: Bytes
+    status: Int
+    headers: Map[Text, Text]
+    remaining: Int
+
+pub record MdlRead:
+    reader: MdlReader
+    body: Bytes
+
+pub fn mdl_reader() -> MdlReader:
+    return MdlReader("head", bytes_from_text(""), 0, {}, 0)
+
+fn bad(what: Text) -> ModelError:
+    return mdl_error("E_MODEL_MALFORMED", what)
+
+fn read_head(reader: MdlReader, head: Text) -> Result[MdlReader, ModelError]:
+    let lines = text_split(head, "\r\n")
+    let first = text_split(lines[0], " ")
+    if len(first) < 2 or not text_starts_with(first[0], "HTTP/1."):
+        return Err(bad("the server did not answer in HTTP/1.1"))
+    var next = reader
+    match text_parse_int(first[1]):
+        Ok(status):
+            set next.status = status
+        Err(problem):
+            return Err(bad("the status line has no number"))
+    var headers: Map[Text, Text] = {}
+    for index in range(1, len(lines)):
+        match text_index_of(lines[index], ":"):
+            Some(colon):
+                let name = text_lower(text_trim(text_slice(lines[index], 0, colon)))
+                set headers[name] = text_trim(text_slice(lines[index], colon + 1, len(lines[index])))
+            None:
+                return Err(bad("a header line has no colon"))
+    set next.headers = headers
+    # An interim answer (100 Continue) is followed by the real one.
+    if next.status < 200:
+        set next.stage = "head"
+        return Ok(next)
+    match map_get(headers, "transfer-encoding"):
+        Some(coding):
+            if text_lower(coding) != "chunked":
+                return Err(bad("the answer uses a transfer coding other than chunked"))
+            set next.stage = "size"
+        None:
+            match map_get(headers, "content-length"):
+                Some(value):
+                    match text_parse_int(value):
+                        Ok(length):
+                            if length < 0:
+                                return Err(bad("the content length is negative"))
+                            set next.remaining = length
+                            set next.stage = "length"
+                            if length == 0:
+                                set next.stage = "done"
+                        Err(problem):
+                            return Err(bad("the content length is not a number"))
+                None:
+                    set next.stage = "close"
+    return Ok(next)
+
+fn hex_size(line: Text) -> Int:
+    var digits = line
+    match text_index_of(line, ";"):
+        Some(semi):
+            set digits = text_slice(line, 0, semi)
+        None:
+            set digits = line
+    set digits = text_trim(digits)
+    if digits == "" or len(digits) > 8 or text_starts_with(digits, "-") or text_starts_with(digits, "+") or text_contains(digits, "_"):
+        return -1
+    match text_parse_int_radix(digits, 16):
+        Ok(size):
+            return size
+        Err(problem):
+            return -1
+
+# Takes the next bytes off the connection and gives back the body bytes they held.
+pub fn mdl_read(reader: MdlReader, bytes: Bytes) -> Result[MdlRead, ModelError]:
+    var next = reader
+    var data = bytes_join([reader.buffer, bytes])
+    var body: List[Bytes] = []
+    var at = 0
+    let crlf = bytes_from_text("\r\n")
+    while at < len(data) and next.stage != "done":
+        if next.stage == "head":
+            let end = bytes_find(data, bytes_from_text("\r\n\r\n"), at)
+            if end < 0:
+                if len(data) - at > 65536:
+                    return Err(bad("the response head is over 65536 bytes"))
+                break
+            set next = read_head(next, text_from_bytes_lossy(bytes_slice(data, at, end)))?
+            set at = end + 4
+        else if next.stage == "size":
+            let end = bytes_find(data, crlf, at)
+            if end < 0:
+                if len(data) - at > 1024:
+                    return Err(bad("a chunk size line is over 1024 bytes"))
+                break
+            let size = hex_size(text_from_bytes_lossy(bytes_slice(data, at, end)))
+            if size < 0:
+                return Err(bad("a chunk has no readable size"))
+            set at = end + 2
+            set next.remaining = size
+            set next.stage = "data"
+            if size == 0:
+                set next.stage = "trailers"
+        else if next.stage == "data" or next.stage == "length":
+            var take = len(data) - at
+            if take > next.remaining:
+                set take = next.remaining
+            set body = list_push(body, bytes_slice(data, at, at + take))
+            set at = at + take
+            set next.remaining = next.remaining - take
+            if next.remaining == 0:
+                if next.stage == "data":
+                    set next.stage = "after"
+                else:
+                    set next.stage = "done"
+        else if next.stage == "after":
+            if len(data) - at < 2:
+                break
+            if bytes_slice(data, at, at + 2) != crlf:
+                return Err(bad("a chunk is not followed by a line break"))
+            set at = at + 2
+            set next.stage = "size"
+        else if next.stage == "trailers":
+            let end = bytes_find(data, crlf, at)
+            if end < 0:
+                if len(data) - at > 8192:
+                    return Err(bad("the trailers are too long"))
+                break
+            if end == at:
+                set next.stage = "done"
+            set at = end + 2
+        else:
+            set body = list_push(body, bytes_slice(data, at, len(data)))
+            set at = len(data)
+    set next.buffer = bytes_slice(data, at, len(data))
+    return Ok(MdlRead(next, bytes_join(body)))
+
+# The connection closed: was the answer whole?
+pub fn mdl_complete(reader: MdlReader) -> Bool:
+    return reader.stage == "done" or reader.stage == "close"

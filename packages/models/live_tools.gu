@@ -1,0 +1,31 @@
+import "src/lib.gu"
+
+# A tool the model can call. usage: live_tools.gu MODEL_ID
+# Grants: [environment].variables = ["ANTHROPIC_API_KEY"], [network].hosts = ["api.anthropic.com"].
+
+fn add(input: Json) -> Result[Text, Text]:
+    match json_try_get_int(input, "a"):
+        Ok(a):
+            match json_try_get_int(input, "b"):
+                Ok(b):
+                    return Ok(int_to_text(a + b))
+                Err(problem):
+                    return Err("b must be a whole number")
+        Err(problem):
+            return Err("a must be a whole number")
+
+fn main() -> Int:
+    let schema = unwrap(json_parse("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"required\":[\"a\",\"b\"]}"))
+    let request = request_user(request_tool(model_request(args()[0], 1024), "add", "Adds two whole numbers", schema), "What is 1234 plus 4321?")
+    let handlers: Map[Text, fn(Json) -> Result[Text, Text]] = {"add": add}
+    match anthropic_env_key():
+        Ok(key):
+            match model_run_tools(anthropic_client(key), request, handlers, 5):
+                Ok(run):
+                    print(run.response.text)
+                    return 0
+                Err(failure):
+                    eprint(f"{failure.code}: {failure.message}")
+        Err(failure):
+            eprint(f"{failure.code}: {failure.message}")
+    return 1

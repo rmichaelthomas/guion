@@ -1,0 +1,178 @@
+import "pkg:models/src/lib.gu"
+import "std:text"
+
+# Run by crates/cli/tests/models_package.rs against fixtures/server.py: one line per fact.
+# usage: check.gu http://127.0.0.1:PORT
+
+fn key() -> Text:
+    return "test-key-7f3a9c"
+
+fn base() -> Text:
+    return args()[0]
+
+fn make(format: Text, scenario: Text) -> ModelClient:
+    var client = model_client(format, base() + "/" + scenario, key())
+    set client.retry_base_ms = 1
+    return client
+
+fn ask() -> ModelRequest:
+    return request_user(request_system(model_request("fixture-model", 100), "Be brief."), "Hi")
+
+fn show_error(error: ModelError) -> Text:
+    return f"{error.code} status={error.status} type={error.error_type} retry_after={error.retry_after_ms} request_id={error.request_id} message={error.message}"
+
+fn complete(format: Text, scenario: Text, client: ModelClient) -> Unit:
+    match model_complete(client, ask()):
+        Ok(r):
+            print(f"{format} {scenario}: stop={r.stop} text={r.text} in={r.usage.input_tokens} out={r.usage.output_tokens} cached={r.usage.cache_read_tokens}")
+        Err(e):
+            print(f"{format} {scenario}: {show_error(e)}")
+
+fn run(format: Text, scenario: Text) -> Unit:
+    complete(format, scenario, make(format, scenario))
+
+fn weather(input: Json) -> Result[Text, Text]:
+    match json_try_get_text(input, "location"):
+        Ok(place):
+            return Ok("15 degrees in " + place)
+        Err(problem):
+            return Err("no location")
+
+fn weather_request() -> ModelRequest:
+    let schema = unwrap(json_parse("{\"type\":\"object\",\"properties\":{\"location\":{\"type\":\"string\"}},\"required\":[\"location\"]}"))
+    return request_tool(ask(), "get_weather", "The weather somewhere", schema)
+
+fn tools(format: Text, scenario: Text, steps: Int) -> Unit:
+    let handlers: Map[Text, fn(Json) -> Result[Text, Text]] = {"get_weather": weather}
+    match model_run_tools(make(format, scenario), weather_request(), handlers, steps):
+        Ok(run):
+            print(f"{format} {scenario}: finished={run.finished} steps={run.steps} messages={len(run.request.messages)} text={run.response.text}")
+        Err(e):
+            print(f"{format} {scenario}: {show_error(e)}")
+
+fn show_event(event: ModelEvent) -> Unit:
+    if event.kind == "tool_start":
+        print(f"  tool_start {event.index} {event.id} {event.name}")
+    else:
+        print(f"  {event.kind} {event.index} [{event.text}]")
+
+fn streamed(format: Text, scenario: Text, client: ModelClient, events: Bool) -> Unit:
+    var stream_result = model_stream(client, weather_request())
+    match stream_result:
+        Ok(first):
+            var stream = first
+            var count = 0
+            while true:
+                match model_next(stream):
+                    Ok(step):
+                        set stream = step.stream
+                        if step.event.kind == "done":
+                            break
+                        set count = count + 1
+                        if events:
+                            show_event(step.event)
+                    Err(e):
+                        print(f"{format} {scenario}: after {count} events: {show_error(e)}")
+                        return finished()
+            match model_stream_response(stream):
+                Ok(r):
+                    var calls: List[Text] = []
+                    for call in r.tool_calls:
+                        set calls = list_push(calls, f"{call.id} {call.name} {json_stringify(call.input)} {call.valid}")
+                    let joined = text_join(calls, " | ")
+                    print(f"{format} {scenario}: events={count} stop={r.stop} text={r.text} calls={joined} in={r.usage.input_tokens} out={r.usage.output_tokens}")
+                    if events:
+                        print(f"  message={json_stringify(r.message)}")
+                Err(e):
+                    print(f"{format} {scenario}: {show_error(e)}")
+        Err(e):
+            print(f"{format} {scenario}: open: {show_error(e)}")
+
+fn finished() -> Unit:
+    print("  (stream closed)")
+
+fn flow(format: Text, scenario: Text, events: Bool) -> Unit:
+    streamed(format, scenario, make(format, scenario), events)
+
+fn count_of(scenario: Text) -> Int:
+    match http_request_bytes("POST", base() + "/count/v1/messages", {"authorization": "Bearer " + key()}, bytes_from_text("{}"), 5000):
+        Ok(answer):
+            let body = unwrap(json_parse(text_from_bytes_lossy(answer.body)))
+            let counts = json_get(body, "counts")
+            if json_has(counts, scenario):
+                return json_as_int(json_get(counts, scenario))
+            return 0
+        Err(problem):
+            return -1
+
+fn print_text(event: ModelEvent) -> Unit:
+    if event.kind == "text":
+        print("  got " + event.text)
+
+fn main() -> Int:
+    for format in ["anthropic", "openai"]:
+        run(format, "plain")
+        tools(format, "tools", 5)
+    tools("anthropic", "loop", 3)
+    run("anthropic", "flaky")
+    run("anthropic", "ratelimit")
+    run("anthropic", "ratelong")
+    run("anthropic", "overloaded")
+    print("overloaded was asked " + int_to_text(count_of("overloaded")) + " times")
+    run("openai", "overloaded")
+    run("anthropic", "unauthorized")
+    run("openai", "unauthorized")
+    run("anthropic", "spendcap")
+    print("spendcap was asked " + int_to_text(count_of("spendcap")) + " times")
+    run("anthropic", "noretry")
+    print("noretry was asked " + int_to_text(count_of("noretry")) + " times")
+    run("anthropic", "badrequest")
+    var once = make("anthropic", "html")
+    set once.max_retries = 0
+    complete("anthropic", "html", once)
+    run("anthropic", "malformed")
+    run("anthropic", "huge")
+    var hurried = make("anthropic", "slow")
+    set hurried.timeout_ms = 200
+    complete("anthropic", "slow", hurried)
+    var anonymous = model_client("openai", base() + "/nokey", "")
+    complete("openai", "nokey", anonymous)
+
+    flow("anthropic", "stream", true)
+    flow("openai", "stream", true)
+    flow("anthropic", "streamcrlf", false)
+    flow("openai", "streamcrlf", false)
+    flow("openai", "nodone", false)
+    flow("anthropic", "cut", false)
+    flow("anthropic", "short", false)
+    flow("openai", "short", false)
+    flow("anthropic", "errorevent", false)
+    flow("openai", "errorevent", false)
+    flow("anthropic", "baddata", false)
+    flow("anthropic", "streambusy", false)
+    flow("anthropic", "unauthorized", false)
+    var small = make("anthropic", "stream")
+    set small.max_stream_bytes = 500
+    streamed("anthropic", "stream", small, false)
+    var impatient = make("anthropic", "streamstall")
+    set impatient.idle_timeout_ms = 200
+    streamed("anthropic", "streamstall", impatient, false)
+
+    match model_stream_each(make("openai", "stream"), ask(), print_text):
+        Ok(r):
+            print(f"each: stop={r.stop}")
+        Err(e):
+            print("each: " + show_error(e))
+
+    var far = model_client("anthropic", "http://models.example.invalid", key())
+    complete("anthropic", "plain-http", far)
+    var spaced = model_client("anthropic", base() + "/plain", key() + "\n")
+    complete("anthropic", "newline-key", spaced)
+    var warm = request_system(model_request("fixture-model", 10), "x")
+    set warm.temperature = Some(0.5)
+    match model_complete(make("anthropic", "plain"), warm):
+        Ok(r):
+            print("temperature: sent")
+        Err(e):
+            print(f"temperature: {e.code}")
+    return 0

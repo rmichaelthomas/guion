@@ -1,0 +1,385 @@
+import "std:json"
+import "std:types"
+import "std:text"
+import "types.gu"
+import "json.gu"
+
+# The two wire formats: a ModelRequest to a request body, and an answer to a ModelResponse.
+# Written from the official references; README.md lists the pages and the day they were read.
+
+fn anthropic_part(part: ModelPart) -> Json:
+    var block = json_object()
+    if part.kind == "text":
+        set block = json_set(block, "type", json_text("text"))
+        return json_set(block, "text", json_text(part.text))
+    var source = json_object()
+    if part.kind == "image":
+        set source = json_set(source, "type", json_text("base64"))
+        set source = json_set(source, "media_type", json_text(part.media_type))
+        set source = json_set(source, "data", json_text(part.data))
+    else:
+        set source = json_set(source, "type", json_text("url"))
+        set source = json_set(source, "url", json_text(part.data))
+    set block = json_set(block, "type", json_text("image"))
+    return json_set(block, "source", source)
+
+fn role_message(role: Text, content: Json) -> Json:
+    var message = json_object()
+    set message = json_set(message, "role", json_text(role))
+    return json_set(message, "content", content)
+
+fn anthropic_message(message: ModelMessage) -> Json:
+    var blocks = json_array()
+    if message.role == "tool_results":
+        for result in message.results:
+            var block = json_object()
+            set block = json_set(block, "type", json_text("tool_result"))
+            set block = json_set(block, "tool_use_id", json_text(result.id))
+            set block = json_set(block, "content", json_text(result.content))
+            if result.is_error:
+                set block = json_set(block, "is_error", json_bool(true))
+            set blocks = json_push(blocks, block)
+        return role_message("user", blocks)
+    if not json_is_null(message.raw):
+        return role_message(message.role, message.raw)
+    for part in message.parts:
+        set blocks = json_push(blocks, anthropic_part(part))
+    return role_message(message.role, blocks)
+
+fn anthropic_body(client: ModelClient, request: ModelRequest, stream: Bool) -> Result[Json, ModelError]:
+    var body = json_object()
+    set body = json_set(body, "model", json_text(request.model))
+    set body = json_set(body, "max_tokens", json_int(request.max_tokens))
+    if request.system != "":
+        set body = json_set(body, "system", json_text(request.system))
+    var messages = json_array()
+    for message in request.messages:
+        set messages = json_push(messages, anthropic_message(message))
+    set body = json_set(body, "messages", messages)
+    match request.temperature:
+        Some(temperature):
+            if client.api_version >= "2026-10-21":
+                return Err(mdl_error("E_MODEL_REQUEST", f"the Messages API removed temperature in version 2026-10-21 and answers 400: leave it out, or set client.api_version to \"2023-06-01\" for a model that still takes it"))
+            set body = json_set(body, "temperature", json_float(temperature))
+        None:
+            set body = body
+    if len(request.stop_sequences) > 0:
+        var stops = json_array()
+        for stop in request.stop_sequences:
+            set stops = json_push(stops, json_text(stop))
+        set body = json_set(body, "stop_sequences", stops)
+    if len(request.tools) > 0:
+        var tools = json_array()
+        for tool in request.tools:
+            var entry = json_object()
+            set entry = json_set(entry, "name", json_text(tool.name))
+            if tool.description != "":
+                set entry = json_set(entry, "description", json_text(tool.description))
+            set entry = json_set(entry, "input_schema", tool.schema)
+            if tool.strict:
+                set entry = json_set(entry, "strict", json_bool(true))
+            set tools = json_push(tools, entry)
+        set body = json_set(body, "tools", tools)
+    if request.tool_choice != "":
+        var choice = json_object()
+        set choice = json_set(choice, "type", json_text(request.tool_choice))
+        if request.tool_choice == "tool":
+            set choice = json_set(choice, "name", json_text(request.tool_name))
+        set body = json_set(body, "tool_choice", choice)
+    if not json_is_null(request.output_schema):
+        var format = json_object()
+        set format = json_set(format, "type", json_text("json_schema"))
+        set format = json_set(format, "schema", request.output_schema)
+        var config = json_object()
+        set config = json_set(config, "format", format)
+        set body = json_set(body, "output_config", config)
+    if stream:
+        set body = json_set(body, "stream", json_bool(true))
+    return Ok(mdl_merge(body, request.extra))
+
+fn openai_part(part: ModelPart) -> Json:
+    var block = json_object()
+    if part.kind == "text":
+        set block = json_set(block, "type", json_text("text"))
+        return json_set(block, "text", json_text(part.text))
+    var address = part.data
+    if part.kind == "image":
+        set address = "data:" + part.media_type + ";base64," + part.data
+    var image = json_object()
+    set image = json_set(image, "url", json_text(address))
+    set block = json_set(block, "type", json_text("image_url"))
+    return json_set(block, "image_url", image)
+
+# A message with one text part is sent as a plain string, which every compatible server reads.
+fn openai_content(parts: List[ModelPart]) -> Json:
+    if len(parts) == 1 and parts[0].kind == "text":
+        return json_text(parts[0].text)
+    var blocks = json_array()
+    for part in parts:
+        set blocks = json_push(blocks, openai_part(part))
+    return blocks
+
+fn openai_body(client: ModelClient, request: ModelRequest, stream: Bool) -> Result[Json, ModelError]:
+    var messages = json_array()
+    if request.system != "":
+        set messages = json_push(messages, role_message("system", json_text(request.system)))
+    for message in request.messages:
+        if message.role == "tool_results":
+            for result in message.results:
+                var content = result.content
+                if result.is_error:
+                    set content = "Error: " + content
+                var entry = role_message("tool", json_text(content))
+                set entry = json_set(entry, "tool_call_id", json_text(result.id))
+                set messages = json_push(messages, entry)
+        else if not json_is_null(message.raw):
+            set messages = json_push(messages, message.raw)
+        else:
+            set messages = json_push(messages, role_message(message.role, openai_content(message.parts)))
+    var body = json_object()
+    set body = json_set(body, "model", json_text(request.model))
+    set body = json_set(body, client.openai_max_tokens_field, json_int(request.max_tokens))
+    set body = json_set(body, "messages", messages)
+    match request.temperature:
+        Some(temperature):
+            set body = json_set(body, "temperature", json_float(temperature))
+        None:
+            set body = body
+    if len(request.stop_sequences) > 0:
+        var stops = json_array()
+        for stop in request.stop_sequences:
+            set stops = json_push(stops, json_text(stop))
+        set body = json_set(body, "stop", stops)
+    if len(request.tools) > 0:
+        var tools = json_array()
+        for tool in request.tools:
+            var function = json_object()
+            set function = json_set(function, "name", json_text(tool.name))
+            if tool.description != "":
+                set function = json_set(function, "description", json_text(tool.description))
+            set function = json_set(function, "parameters", tool.schema)
+            if tool.strict:
+                set function = json_set(function, "strict", json_bool(true))
+            var entry = json_object()
+            set entry = json_set(entry, "type", json_text("function"))
+            set entry = json_set(entry, "function", function)
+            set tools = json_push(tools, entry)
+        set body = json_set(body, "tools", tools)
+    if request.tool_choice == "tool":
+        var function = json_object()
+        set function = json_set(function, "name", json_text(request.tool_name))
+        var choice = json_object()
+        set choice = json_set(choice, "type", json_text("function"))
+        set choice = json_set(choice, "function", function)
+        set body = json_set(body, "tool_choice", choice)
+    else if request.tool_choice == "any":
+        set body = json_set(body, "tool_choice", json_text("required"))
+    else if request.tool_choice != "":
+        set body = json_set(body, "tool_choice", json_text(request.tool_choice))
+    if not json_is_null(request.output_schema):
+        var schema = json_object()
+        set schema = json_set(schema, "name", json_text(request.output_name))
+        set schema = json_set(schema, "schema", request.output_schema)
+        set schema = json_set(schema, "strict", json_bool(true))
+        var format = json_object()
+        set format = json_set(format, "type", json_text("json_schema"))
+        set format = json_set(format, "json_schema", schema)
+        set body = json_set(body, "response_format", format)
+    if stream:
+        set body = json_set(body, "stream", json_bool(true))
+        if client.openai_stream_usage:
+            var options = json_object()
+            set options = json_set(options, "include_usage", json_bool(true))
+            set body = json_set(body, "stream_options", options)
+    return Ok(mdl_merge(body, request.extra))
+
+# The request body this client would send, as JSON. Sends nothing.
+pub fn model_request_body(client: ModelClient, request: ModelRequest, stream: Bool) -> Result[Json, ModelError]:
+    if client.format == "anthropic":
+        return anthropic_body(client, request, stream)
+    if client.format == "openai":
+        return openai_body(client, request, stream)
+    return Err(mdl_error("E_MODEL_REQUEST", f"unknown client format {client.format}: use \"anthropic\" or \"openai\""))
+
+pub fn mdl_stop(raw: Text) -> Text:
+    if raw == "end_turn" or raw == "stop":
+        return "end"
+    if raw == "max_tokens" or raw == "length":
+        return "max_tokens"
+    if raw == "stop_sequence":
+        return "stop_sequence"
+    if raw == "tool_use" or raw == "tool_calls":
+        return "tool_use"
+    if raw == "refusal":
+        return "refusal"
+    if raw == "pause_turn":
+        return "pause"
+    if raw == "model_context_window_exceeded":
+        return "context_window"
+    if raw == "schema_enforcement_failed":
+        return "schema_failed"
+    if raw == "content_filter":
+        return "content_filter"
+    return "other"
+
+pub fn mdl_tool_call(id: Text, name: Text, input_text: Text) -> ModelToolCall:
+    var text = input_text
+    # A call with no arguments streams as no text at all.
+    if text == "":
+        set text = "{}"
+    match mdl_parse(text):
+        Some(input):
+            if mdl_is_object(input):
+                return ModelToolCall(id, name, input, text, true)
+        None:
+            return ModelToolCall(id, name, json_null(), text, false)
+    return ModelToolCall(id, name, json_null(), text, false)
+
+pub fn mdl_usage(format: Text, usage: Json) -> ModelUsage:
+    if format == "anthropic":
+        return ModelUsage(mdl_int(usage, "input_tokens"), mdl_int(usage, "output_tokens"), mdl_int(usage, "cache_read_input_tokens"), mdl_int(usage, "cache_creation_input_tokens"))
+    let cached = mdl_int(mdl_get(usage, "prompt_tokens_details"), "cached_tokens")
+    return ModelUsage(mdl_int(usage, "prompt_tokens"), mdl_int(usage, "completion_tokens"), cached, 0)
+
+fn malformed(what: Text) -> ModelError:
+    return mdl_error("E_MODEL_MALFORMED", what)
+
+fn anthropic_response(raw: Json) -> Result[ModelResponse, ModelError]:
+    let content = mdl_get(raw, "content")
+    if not text_starts_with(json_stringify(content), "["):
+        return Err(malformed("the answer has no content array"))
+    var pieces: List[Text] = []
+    var calls: List[ModelToolCall] = []
+    for block in mdl_items(content):
+        let kind = mdl_text(block, "type")
+        if kind == "text":
+            set pieces = list_push(pieces, mdl_text(block, "text"))
+        else if kind == "tool_use":
+            set calls = list_push(calls, mdl_tool_call(mdl_text(block, "id"), mdl_text(block, "name"), json_stringify(mdl_get(block, "input"))))
+    let stop_raw = mdl_text(raw, "stop_reason")
+    let text = text_join(pieces, "")
+    return Ok(ModelResponse(mdl_text(raw, "id"), mdl_text(raw, "model"), text, "", calls, mdl_stop(stop_raw), stop_raw, mdl_usage("anthropic", mdl_get(raw, "usage")), content, raw))
+
+# The assistant turn of chat completions that goes back in the next request.
+pub fn mdl_openai_message(content: Json, tool_calls: List[Json]) -> Json:
+    var message = json_object()
+    set message = json_set(message, "role", json_text("assistant"))
+    set message = json_set(message, "content", content)
+    if len(tool_calls) > 0:
+        set message = json_set(message, "tool_calls", mdl_array(tool_calls))
+    return message
+
+fn openai_response(raw: Json) -> Result[ModelResponse, ModelError]:
+    let choices = mdl_items(mdl_get(raw, "choices"))
+    if len(choices) == 0:
+        return Err(malformed("the answer has no choices"))
+    let message = mdl_get(choices[0], "message")
+    if not mdl_is_object(message):
+        return Err(malformed("the answer has no message"))
+    var calls: List[ModelToolCall] = []
+    let sent = mdl_items(mdl_get(message, "tool_calls"))
+    for call in sent:
+        let function = mdl_get(call, "function")
+        set calls = list_push(calls, mdl_tool_call(mdl_text(call, "id"), mdl_text(function, "name"), mdl_text(function, "arguments")))
+    let stop_raw = mdl_text(choices[0], "finish_reason")
+    var stop = mdl_stop(stop_raw)
+    let refusal = mdl_text(message, "refusal")
+    # Some compatible servers say "stop" while asking for a tool.
+    if stop == "end" and len(calls) > 0:
+        set stop = "tool_use"
+    if refusal != "":
+        set stop = "refusal"
+    let turn = mdl_openai_message(mdl_get(message, "content"), sent)
+    return Ok(ModelResponse(mdl_text(raw, "id"), mdl_text(raw, "model"), mdl_text(message, "content"), refusal, calls, stop, stop_raw, mdl_usage("openai", mdl_get(raw, "usage")), turn, raw))
+
+# Reads the body of a successful, non-streaming answer.
+pub fn model_parse_response(format: Text, body: Text) -> Result[ModelResponse, ModelError]:
+    match mdl_parse(body):
+        Some(raw):
+            if format == "anthropic":
+                return anthropic_response(raw)
+            return openai_response(raw)
+        None:
+            return Err(malformed("the answer is not JSON"))
+
+fn header_number(headers: Map[Text, Text], name: Text, scale: Int) -> Int:
+    match map_get(headers, name):
+        Some(value):
+            match text_parse_int(text_trim(value)):
+                Ok(number):
+                    if number >= 0:
+                        return number * scale
+                Err(problem):
+                    return -1
+        None:
+            return -1
+    return -1
+
+# retry-after-ms, or retry-after in whole seconds; -1 for neither. A date is not read.
+pub fn mdl_retry_after(headers: Map[Text, Text]) -> Int:
+    let exact = header_number(headers, "retry-after-ms", 1)
+    if exact >= 0:
+        return exact
+    return header_number(headers, "retry-after", 1000)
+
+pub fn mdl_code_of(status: Int, error_type: Text) -> Text:
+    if status == 429 or error_type == "rate_limit_error":
+        return "E_MODEL_RATE_LIMIT"
+    if status == 529 or status == 503 or error_type == "overloaded_error" or error_type == "service_unavailable_error":
+        return "E_MODEL_OVERLOADED"
+    if status == 408 or status == 504 or error_type == "timeout_error":
+        return "E_MODEL_TIMEOUT"
+    return "E_MODEL_HTTP"
+
+# The typed error of an answer that is not a success. Header names are lowercase.
+pub fn model_parse_error(status: Int, headers: Map[Text, Text], body: Text) -> ModelError:
+    var error_type = ""
+    var message = ""
+    var request_id = ""
+    match mdl_parse(body):
+        Some(raw):
+            let detail = mdl_get(raw, "error")
+            set error_type = mdl_text(detail, "type")
+            set message = mdl_text(detail, "message")
+            set request_id = mdl_text(raw, "request_id")
+        None:
+            set message = ""
+    if message == "":
+        var excerpt = body
+        if len(excerpt) > 200:
+            set excerpt = text_slice(excerpt, 0, 200) + "..."
+        set message = f"HTTP {status}: {excerpt}"
+    if request_id == "":
+        for name in ["request-id", "x-request-id"]:
+            match map_get(headers, name):
+                Some(value):
+                    set request_id = value
+                None:
+                    set request_id = request_id
+    return ModelError(mdl_code_of(status, error_type), status, error_type, message, mdl_retry_after(headers), request_id)
+
+# Whether the same request may be sent again after this error answer. The server's
+# x-should-retry header decides when it is there.
+pub fn mdl_may_retry(status: Int, headers: Map[Text, Text], body: Text) -> Bool:
+    match map_get(headers, "x-should-retry"):
+        Some(value):
+            return text_lower(value) == "true"
+        None:
+            # A spend cap stays reached: asking again cannot help.
+            if text_contains(body, "enforced_spend_limit_reached"):
+                return false
+    return status == 429 or status == 500 or status == 502 or status == 503 or status == 504 or status == 529
+
+# The wait before retry number `attempt` (0 first); -1 means do not retry, because the server
+# asked for longer than the client allows.
+pub fn model_retry_delay(client: ModelClient, attempt: Int, retry_after_ms: Int) -> Int:
+    if retry_after_ms >= 0:
+        if retry_after_ms > client.retry_max_ms:
+            return -1
+        return retry_after_ms
+    var delay = client.retry_base_ms
+    for step in range(0, attempt):
+        set delay = delay * 2
+        if delay > client.retry_max_ms:
+            return client.retry_max_ms
+    return delay

@@ -1,0 +1,236 @@
+import "std:types"
+import "std:text"
+import "std:json"
+import "std:net"
+import "types.gu"
+import "wire.gu"
+import "sse.gu"
+import "http1.gu"
+import "assemble.gu"
+import "send.gu"
+
+# Streaming over a socket: model_stream opens it, model_next gives one event at a time.
+
+# Needs the server's HOST:PORT in [sockets].connect. `cursor` counts the events already taken.
+pub record ModelStream:
+    client: ModelClient
+    connection: TcpConn
+    reader: MdlReader
+    assembly: MdlAssembly
+    cursor: Int
+    received: Int
+    closed: Bool
+
+# The stream to use for the next call, and what happened.
+pub record ModelStep:
+    stream: ModelStream
+    event: ModelEvent
+
+fn net_error(code: Text, message: Text) -> ModelError:
+    if code == "E_NET_TIMEOUT":
+        return mdl_error("E_MODEL_TIMEOUT", message)
+    if code == "E_NET_DENIED":
+        return mdl_error("E_MODEL_DENIED", message)
+    return mdl_error("E_MODEL_NETWORK", f"{code}: {message}")
+
+fn hang_up(connection: TcpConn) -> Unit:
+    # A connection that cannot be closed is left to the end of the program.
+    let closed = tcp_close(connection)
+
+# Ends a stream early. Safe to call more than once; a stream read to "done" is already closed.
+pub fn model_stream_close(stream: ModelStream) -> Unit:
+    if not stream.closed:
+        hang_up(stream.connection)
+
+fn connect(client: ModelClient, target: MdlTarget) -> Result[TcpConn, ModelError]:
+    if target.secure:
+        match tls_connect(target.host, target.port, client.connect_timeout_ms, client.extra_ca_pem):
+            Ok(connection):
+                return Ok(connection)
+            Err(problem):
+                return Err(net_error(problem.code, problem.message))
+    match tcp_connect(target.host, target.port, client.connect_timeout_ms):
+        Ok(connection):
+            return Ok(connection)
+        Err(problem):
+            return Err(net_error(problem.code, problem.message))
+
+fn receive(client: ModelClient, connection: TcpConn) -> Result[Bytes, ModelError]:
+    match tcp_recv(connection, 65536, client.idle_timeout_ms):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            if problem.code == "E_NET_TIMEOUT":
+                return Err(mdl_error("E_MODEL_TIMEOUT", f"nothing arrived for {client.idle_timeout_ms} ms"))
+            if problem.code == "E_NET_IO":
+                return Err(mdl_error("E_MODEL_STREAM", "the connection broke: " + problem.message))
+            return Err(net_error(problem.code, problem.message))
+
+# Reads until the response head is complete; gives the reader and the body bytes that came with it.
+fn read_status(client: ModelClient, connection: TcpConn) -> Result[MdlRead, ModelError]:
+    var reader = mdl_reader()
+    var body: List[Bytes] = []
+    while reader.stage == "head":
+        let data = receive(client, connection)?
+        if len(data) == 0:
+            return Err(mdl_error("E_MODEL_STREAM", "the server closed the connection without answering"))
+        let step = mdl_read(reader, data)?
+        set reader = step.reader
+        set body = list_push(body, step.body)
+    return Ok(MdlRead(reader, bytes_join(body)))
+
+# The whole body of an error answer, up to 64 KiB.
+fn read_rest(client: ModelClient, connection: TcpConn, first: MdlRead) -> Text:
+    var reader = first.reader
+    var body = [first.body]
+    var size = len(first.body)
+    while reader.stage != "done" and size < 65536:
+        match receive(client, connection):
+            Ok(data):
+                if len(data) == 0:
+                    break
+                match mdl_read(reader, data):
+                    Ok(step):
+                        set reader = step.reader
+                        set body = list_push(body, step.body)
+                        set size = size + len(step.body)
+                    Err(problem):
+                        break
+            Err(problem):
+                break
+    return text_from_bytes_lossy(bytes_join(body))
+
+record Attempt:
+    opened: Bool
+    stream: Option[ModelStream]
+    failure: ModelError
+    retry: Bool
+
+fn open_once(client: ModelClient, target: MdlTarget, request: Bytes) -> Result[Attempt, ModelError]:
+    let connection = connect(client, target)?
+    match tcp_send(connection, request):
+        Ok(count):
+            match read_status(client, connection):
+                Ok(first):
+                    let status = first.reader.status
+                    if status >= 200 and status < 300:
+                        var assembly = mdl_assembly(client.format)
+                        set assembly = mdl_assemble(assembly, first.body)
+                        let stream = ModelStream(client, connection, first.reader, assembly, 0, len(first.body), false)
+                        return Ok(Attempt(true, Some(stream), mdl_error("", ""), false))
+                    let body = read_rest(client, connection, first)
+                    hang_up(connection)
+                    let failure = model_parse_error(status, first.reader.headers, body)
+                    return Ok(Attempt(false, None, failure, mdl_may_retry(status, first.reader.headers, body)))
+                Err(failure):
+                    hang_up(connection)
+                    return Err(failure)
+        Err(problem):
+            hang_up(connection)
+            return Err(net_error(problem.code, problem.message))
+
+fn open_stream(client: ModelClient, request: ModelRequest) -> Result[ModelStream, ModelError]:
+    let body = bytes_from_text(json_stringify(model_request_body(client, request, true)?))
+    let headers = mdl_headers(client)?
+    let target = mdl_target(mdl_url(client))?
+    let checked = mdl_check_plain(client, target.secure, mdl_loopback(target.host))?
+    let bytes = bytes_join([bytes_from_text(mdl_request_head(target, headers, len(body))), body])
+    var attempt = 0
+    while true:
+        let result = open_once(client, target, bytes)?
+        match result.stream:
+            Some(stream):
+                return Ok(stream)
+            None:
+                if attempt >= client.max_retries or not result.retry:
+                    return Err(result.failure)
+                let delay = model_retry_delay(client, attempt, result.failure.retry_after_ms)
+                if delay < 0:
+                    return Err(result.failure)
+                sleep_ms(delay)
+                set attempt = attempt + 1
+    return Err(mdl_error("E_MODEL_NETWORK", "no answer"))
+
+# Starts a streamed answer. An error answer is retried like model_complete's; once this returns,
+# nothing is sent again.
+pub fn model_stream(client: ModelClient, request: ModelRequest) -> Result[ModelStream, ModelError]:
+    let key_of = client.key_source
+    match open_stream(client, request):
+        Ok(stream):
+            return Ok(stream)
+        Err(failure):
+            return Err(mdl_scrub(failure, key_of()))
+
+fn done_event() -> ModelEvent:
+    return ModelEvent("done", "", 0, "", "")
+
+# Closes the connection and reports the failure.
+fn give_up(stream: ModelStream, failure: ModelError) -> Result[ModelStep, ModelError]:
+    model_stream_close(stream)
+    let key_of = stream.client.key_source
+    return Err(mdl_scrub(failure, key_of()))
+
+# The next event: text, thinking, the start of a tool call, a piece of its arguments, or "done".
+# After "done" the whole answer is model_stream_response(step.stream). An error closes the stream.
+pub fn model_next(stream: ModelStream) -> Result[ModelStep, ModelError]:
+    var next = stream
+    while true:
+        # Checked here so that bytes which came with the response head count too.
+        if next.received > next.client.max_stream_bytes:
+            return give_up(next, mdl_error("E_MODEL_TOO_LARGE", f"the stream is over {next.client.max_stream_bytes} bytes (client.max_stream_bytes)"))
+        if next.cursor < len(next.assembly.events):
+            let item = next.assembly.events[next.cursor]
+            set next.cursor = next.cursor + 1
+            return Ok(ModelStep(next, item))
+        # Everything read has been handed out.
+        set next.assembly.events = []
+        set next.cursor = 0
+        if next.assembly.failed:
+            return give_up(next, next.assembly.failure)
+        if next.assembly.finished:
+            model_stream_close(next)
+            set next.closed = true
+            return Ok(ModelStep(next, done_event()))
+        if next.closed:
+            return Err(mdl_error("E_MODEL_STREAM", "the stream is closed"))
+        if next.reader.stage == "done":
+            # Some compatible servers end without [DONE]; a finish reason says they were through.
+            if next.assembly.format == "openai" and next.assembly.stop_raw != "":
+                set next.assembly.finished = true
+                continue
+            return give_up(next, mdl_error("E_MODEL_STREAM", "the answer ended before the stream's last event"))
+        match receive(next.client, next.connection):
+            Ok(data):
+                if len(data) == 0:
+                    if next.assembly.format == "openai" and next.assembly.stop_raw != "" and next.reader.stage == "close":
+                        set next.assembly.finished = true
+                        continue
+                    return give_up(next, mdl_error("E_MODEL_STREAM", "the connection closed before the stream's last event"))
+                set next.received = next.received + len(data)
+                if next.received > next.client.max_stream_bytes:
+                    continue
+                match mdl_read(next.reader, data):
+                    Ok(step):
+                        set next.reader = step.reader
+                        set next.assembly = mdl_assemble(next.assembly, step.body)
+                    Err(failure):
+                        return give_up(next, failure)
+            Err(failure):
+                return give_up(next, failure)
+    return Err(mdl_error("E_MODEL_STREAM", "no event"))
+
+pub fn model_stream_response(stream: ModelStream) -> Result[ModelResponse, ModelError]:
+    if not stream.assembly.finished:
+        return Err(mdl_error("E_MODEL_STREAM", "the stream is not finished: call model_next until the event is \"done\""))
+    return Ok(mdl_assembled(stream.assembly))
+
+# Streams to the end, giving every event to `on_event`, and returns the whole answer.
+pub fn model_stream_each(client: ModelClient, request: ModelRequest, on_event: fn(ModelEvent) -> Unit) -> Result[ModelResponse, ModelError]:
+    var stream = model_stream(client, request)?
+    while true:
+        let step = model_next(stream)?
+        set stream = step.stream
+        if step.event.kind == "done":
+            break
+        on_event(step.event)
+    return model_stream_response(stream)
