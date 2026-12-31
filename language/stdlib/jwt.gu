@@ -9,9 +9,9 @@ pub import "std:http_types"
 # RFC 7515, 7518 and 7519, and RFC 8037 for EdDSA, written in Guion on std:crypto, std:encoding and
 # std:json. Encrypted tokens (JWE) are not covered.
 #
-# Verification takes HS256, HS384, HS512, RS256, ES256 and EdDSA (Ed25519). Signing takes HS256,
-# HS384, HS512 and EdDSA. There is no RS256 or ES256 signing: Guion has no RSA or P-256 private-key
-# operation.
+# Signs and verifies HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256 and EdDSA
+# (Ed25519). An RSA or P-256 private key is used by the host, for signing and for verifying, so the
+# browser VM answers R_HOST_UNSUPPORTED to one; it verifies with the public keys.
 #
 # A key is made by one of the jwt_..._key functions, or from a JWK with jwt_key_from_jwk, and serves
 # only the algorithms of its kind, so a token cannot choose to have a public key used as an HMAC
@@ -24,9 +24,9 @@ pub import "std:http_types"
 # Errors are StdError with these codes:
 #   E_JWT_MALFORMED  not three base64url parts, or a header or payload that is not a JSON object
 #                    (a repeated member name included)
-#   E_JWT_ALG        "none", an algorithm the caller did not allow or this module does not have, or
-#                    signing with one that only verifies
-#   E_JWT_KEY        a key of the wrong kind or size for the algorithm
+#   E_JWT_ALG        "none", or an algorithm the caller did not allow or this module does not have
+#   E_JWT_KEY        a key of the wrong kind or size for the algorithm, a malformed one, or a public
+#                    key given for signing. The message never shows any of the key
 #   E_JWT_SIGNATURE  the signature does not verify
 #   E_JWT_CRIT       the header names extensions in `crit`; none is supported
 #   E_JWT_EXPIRED    `exp` has passed, or is missing while the checks require it
@@ -36,7 +36,8 @@ pub import "std:http_types"
 #                    none was expected
 #   E_JWT_CLAIM      `exp`, `nbf`, `iat`, `iss` or `aud` has the wrong JSON type
 
-# `kind` is "oct", "RSA", "P-256", "Ed25519" (public) or "Ed25519-seed" (private).
+# `kind` is "oct", "RSA", "P-256" or "Ed25519" (public), or "RSA-private", "P-256-private" or
+# "Ed25519-seed" (private).
 pub record JwtKey:
     kind: Text
     first: Bytes
@@ -65,13 +66,25 @@ fn jwt_problem(code: Text, message: Text) -> StdError:
 pub fn jwt_hmac_key(secret: Bytes) -> JwtKey:
     return JwtKey("oct", secret, bytes_from_text(""))
 
-# An RSA public key for RS256: the big-endian modulus (2048 bits or more) and public exponent.
+# An RSA public key for RS256 to RS512 and PS256 to PS512: the big-endian modulus (2048 bits or more)
+# and public exponent.
 pub fn jwt_rsa_key(modulus: Bytes, exponent: Bytes) -> JwtKey:
     return JwtKey("RSA", modulus, exponent)
+
+# An RSA private key: signs and verifies RS256 to RS512 and PS256 to PS512. It is the DER of a PKCS#8
+# or PKCS#1 key, which crypto_pem_decode gives from PEM. What crypto_rsa_sign cannot use is E_JWT_KEY
+# when the key is used.
+pub fn jwt_rsa_private_key(private_key: Bytes) -> JwtKey:
+    return JwtKey("RSA-private", private_key, bytes_from_text(""))
 
 # A P-256 public key for ES256, as the 65-byte uncompressed SEC1 point (0x04, x, y).
 pub fn jwt_es256_key(point: Bytes) -> JwtKey:
     return JwtKey("P-256", point, bytes_from_text(""))
+
+# A P-256 private key: signs and verifies ES256. It is the DER of a PKCS#8 key that holds its public
+# key, as crypto_ecdsa_p256_sign takes it.
+pub fn jwt_es256_private_key(private_key: Bytes) -> JwtKey:
+    return JwtKey("P-256-private", private_key, bytes_from_text(""))
 
 # A 32-byte Ed25519 public key: verifies EdDSA.
 pub fn jwt_ed25519_public_key(public_key: Bytes) -> JwtKey:
@@ -98,8 +111,51 @@ fn jwk_bytes(jwk: Json, name: Text) -> Result[Bytes, StdError]:
         Err(problem):
             return Err(jwt_problem("E_JWT_KEY", f"the JWK has no text member {name}"))
 
-# A key from a JSON Web Key (RFC 7517): `oct`, `RSA` (public), `EC` on P-256 (public) or `OKP` on
-# Ed25519 (private when it has `d`). Members that name a use or an algorithm are not read.
+# One DER element: a tag, the length and the content.
+fn jwt_der(tag: Int, content: Bytes) -> Bytes:
+    let size = len(content)
+    if size < 128:
+        return bytes_join([bytes_from_ints([tag, size]), content])
+    if size < 256:
+        return bytes_join([bytes_from_ints([tag, 129, size]), content])
+    if size < 65536:
+        return bytes_join([bytes_from_ints([tag, 130, size // 256, size % 256]), content])
+    return bytes_join([bytes_from_ints([tag, 131, size // 65536, size // 256 % 256, size % 256]), content])
+
+# A DER INTEGER from big-endian bytes, which are never negative.
+fn jwt_der_integer(value: Bytes) -> Bytes:
+    let bytes = bytes_to_ints(value)
+    var start = 0
+    while start < len(bytes) and bytes[start] == 0:
+        set start += 1
+    let body = value[start:len(bytes)]
+    if start == len(bytes) or bytes[start] >= 128:
+        return jwt_der(2, bytes_join([bytes_from_ints([0]), body]))
+    return jwt_der(2, body)
+
+# An RSA JWK's private members as a PKCS#1 RSAPrivateKey (RFC 8017 appendix A.1.2).
+fn jwt_rsa_jwk_der(jwk: Json) -> Result[Bytes, StdError]:
+    var parts = [jwt_der_integer(bytes_from_ints([0]))]
+    for name in ["n", "e", "d", "p", "q", "dp", "dq", "qi"]:
+        let part = jwk_bytes(jwk, name)?
+        if len(part) > 1024:
+            return Err(jwt_problem("E_JWT_KEY", f"the JWK member {name} is too long"))
+        set parts = list_push(parts, jwt_der_integer(part))
+    return Ok(jwt_der(48, bytes_join(parts)))
+
+# A P-256 private scalar and its public point as PKCS#8 (RFC 5208 and RFC 5915).
+fn jwt_p256_der(scalar: Bytes, point: Bytes) -> Bytes:
+    let secret = jwt_der(4, scalar)
+    let public_part = jwt_der(161, jwt_der(3, bytes_join([bytes_from_ints([0]), point])))
+    let key = jwt_der(48, bytes_join([jwt_der_integer(bytes_from_ints([1])), secret, public_part]))
+    # The names id-ecPublicKey and prime256v1.
+    let curve = bytes_from_ints([48, 19, 6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206, 61, 3, 1, 7])
+    return jwt_der(48, bytes_join([jwt_der_integer(bytes_from_ints([0])), curve, jwt_der(4, key)]))
+
+# A key from a JSON Web Key (RFC 7517): `oct`, `RSA`, `EC` on P-256 or `OKP` on Ed25519. The last
+# three are private keys when they have `d`. An RSA one needs its primes too (`p`, `q`, `dp`, `dq` and
+# `qi`): with `d` alone it is taken as the public key. Members that name a use or an algorithm are not
+# read.
 pub fn jwt_key_from_jwk(jwk: Json) -> Result[JwtKey, StdError]:
     let kind = jwk_text(jwk, "kty")?
     if kind == "oct":
@@ -108,13 +164,22 @@ pub fn jwt_key_from_jwk(jwk: Json) -> Result[JwtKey, StdError]:
     if kind == "RSA":
         let modulus = jwk_bytes(jwk, "n")?
         let exponent = jwk_bytes(jwk, "e")?
+        if json_has(jwk, "d") and json_has(jwk, "p"):
+            let private_key = jwt_rsa_jwk_der(jwk)?
+            return Ok(jwt_rsa_private_key(private_key))
         return Ok(jwt_rsa_key(modulus, exponent))
     if kind == "EC" and jwk_text(jwk, "crv")? == "P-256":
         let x = jwk_bytes(jwk, "x")?
         let y = jwk_bytes(jwk, "y")?
         if len(x) != 32 or len(y) != 32:
             return Err(jwt_problem("E_JWT_KEY", "a P-256 coordinate is 32 bytes"))
-        return Ok(jwt_es256_key(bytes_join([bytes_from_ints([4]), x, y])))
+        let point = bytes_join([bytes_from_ints([4]), x, y])
+        if json_has(jwk, "d"):
+            let scalar = jwk_bytes(jwk, "d")?
+            if len(scalar) != 32:
+                return Err(jwt_problem("E_JWT_KEY", "a P-256 private key is 32 bytes"))
+            return Ok(jwt_es256_private_key(jwt_p256_der(scalar, point)))
+        return Ok(jwt_es256_key(point))
     if kind == "OKP" and jwk_text(jwk, "crv")? == "Ed25519":
         if json_has(jwk, "d"):
             let seed = jwk_bytes(jwk, "d")?
@@ -139,8 +204,26 @@ fn jwt_digest_size(algorithm: Text) -> Int:
         return 64
     return 0
 
+# The std:crypto scheme of an RSA algorithm, or "" for another.
+fn jwt_rsa_scheme(algorithm: Text) -> Text:
+    match algorithm:
+        "RS256":
+            return "pkcs1v15-sha256"
+        "RS384":
+            return "pkcs1v15-sha384"
+        "RS512":
+            return "pkcs1v15-sha512"
+        "PS256":
+            return "pss-sha256"
+        "PS384":
+            return "pss-sha384"
+        "PS512":
+            return "pss-sha512"
+        _:
+            return ""
+
 fn jwt_known(algorithm: Text) -> Bool:
-    return jwt_digest_size(algorithm) > 0 or algorithm == "RS256" or algorithm == "ES256" or algorithm == "EdDSA"
+    return jwt_digest_size(algorithm) > 0 or jwt_rsa_scheme(algorithm) != "" or algorithm == "ES256" or algorithm == "EdDSA"
 
 fn jwt_modulus_size(modulus: Bytes) -> Int:
     let bytes = bytes_to_ints(modulus)
@@ -158,13 +241,17 @@ fn jwt_key_fits(algorithm: Text, key: JwtKey) -> Result[Unit, StdError]:
         if len(key.first) < size:
             return Err(jwt_problem("E_JWT_KEY", f"{algorithm} needs a secret of at least {size} bytes"))
         return Ok(jwt_done())
-    if algorithm == "RS256":
+    if jwt_rsa_scheme(algorithm) != "":
+        if key.kind == "RSA-private":
+            return Ok(jwt_done())
         if key.kind != "RSA":
-            return Err(jwt_problem("E_JWT_KEY", f"RS256 needs an RSA key, not a {key.kind} key"))
+            return Err(jwt_problem("E_JWT_KEY", f"{algorithm} needs an RSA key, not a {key.kind} key"))
         if jwt_modulus_size(key.first) < 256:
-            return Err(jwt_problem("E_JWT_KEY", "RS256 needs an RSA modulus of 2048 bits or more"))
+            return Err(jwt_problem("E_JWT_KEY", f"{algorithm} needs an RSA modulus of 2048 bits or more"))
         return Ok(jwt_done())
     if algorithm == "ES256":
+        if key.kind == "P-256-private":
+            return Ok(jwt_done())
         if key.kind != "P-256" or len(key.first) != 65:
             return Err(jwt_problem("E_JWT_KEY", "ES256 needs a 65-byte P-256 public key"))
         return Ok(jwt_done())
@@ -179,13 +266,47 @@ fn jwt_mac(algorithm: Text, secret: Bytes, message: Bytes) -> Bytes:
         return crypto_hmac_sha384(secret, message)
     return crypto_hmac_sha512(secret, message)
 
+# A key that std:crypto refused, under this module's code.
+fn jwt_refused(problem: StdError) -> StdError:
+    if problem.code == "E_ENTROPY_UNAVAILABLE":
+        return problem
+    return jwt_problem("E_JWT_KEY", problem.message)
+
+# The signature of an algorithm that signs with a private key.
+fn jwt_private_signature(algorithm: Text, key: JwtKey, message: Bytes) -> Result[Bytes, StdError]:
+    let scheme = jwt_rsa_scheme(algorithm)
+    if scheme != "":
+        if key.kind != "RSA-private":
+            return Err(jwt_problem("E_JWT_KEY", f"signing with {algorithm} needs an RSA private key, not a public one"))
+        return crypto_rsa_sign(key.first, message, scheme)
+    if algorithm == "ES256":
+        if key.kind != "P-256-private":
+            return Err(jwt_problem("E_JWT_KEY", "signing with ES256 needs a P-256 private key, not a public one"))
+        return crypto_ecdsa_p256_sign(key.first, message)
+    if key.kind != "Ed25519-seed":
+        return Err(jwt_problem("E_JWT_KEY", "signing with EdDSA needs the private seed"))
+    return crypto_ed25519_sign(key.first, message)
+
+# The public key that verifies what `key` signs; a public key is itself.
+fn jwt_public(key: JwtKey) -> Result[JwtKey, StdError]:
+    match key.kind:
+        "RSA-private":
+            let parts = crypto_rsa_public_key(key.first)?
+            return Ok(jwt_rsa_key(parts[0], parts[1]))
+        "P-256-private":
+            let point = crypto_ecdsa_p256_public_key(key.first)?
+            return Ok(jwt_es256_key(point))
+        "Ed25519-seed":
+            let public_key = crypto_ed25519_public_key(key.first)?
+            return Ok(jwt_ed25519_public_key(public_key))
+        _:
+            return Ok(key)
+
 # A signed token over `claims`, which must be a JSON object. The header is `alg`, `typ` "JWT" and the
 # members of `header` (a `kid`, say), which may replace `typ` but not set `alg` or `crit`.
 pub fn jwt_sign(claims: Json, algorithm: Text, key: JwtKey, header: Map[Text, Text] = {}) -> Result[Text, StdError]:
     if not jwt_known(algorithm):
         return Err(jwt_problem("E_JWT_ALG", f"`{algorithm}` is not an algorithm this module signs with"))
-    if algorithm == "RS256" or algorithm == "ES256":
-        return Err(jwt_problem("E_JWT_ALG", f"{algorithm} is verified, not signed: Guion has no private-key operation for it"))
     jwt_key_fits(algorithm, key)?
     match json_keys(claims):
         Ok(names):
@@ -202,12 +323,13 @@ pub fn jwt_sign(claims: Json, algorithm: Text, key: JwtKey, header: Map[Text, Te
     let body = base64url_encode_unpadded(bytes_from_text(json_stringify(claims)))
     let signed = head + "." + body
     let message = bytes_from_text(signed)
-    if algorithm == "EdDSA":
-        if key.kind != "Ed25519-seed":
-            return Err(jwt_problem("E_JWT_KEY", "signing with EdDSA needs the private seed"))
-        let signature = crypto_ed25519_sign(key.first, message)?
-        return Ok(signed + "." + base64url_encode_unpadded(signature))
-    return Ok(signed + "." + base64url_encode_unpadded(jwt_mac(algorithm, key.first, message)))
+    if jwt_digest_size(algorithm) > 0:
+        return Ok(signed + "." + base64url_encode_unpadded(jwt_mac(algorithm, key.first, message)))
+    match jwt_private_signature(algorithm, key, message):
+        Ok(signature):
+            return Ok(signed + "." + base64url_encode_unpadded(signature))
+        Err(problem):
+            return Err(jwt_refused(problem))
 
 fn jwt_split(token: Text) -> Result[List[Text], StdError]:
     var parts: List[Text] = []
@@ -254,30 +376,27 @@ pub fn jwt_header(token: Text) -> Result[Json, StdError]:
 fn jwt_signature_holds(algorithm: Text, key: JwtKey, message: Bytes, signature: Bytes) -> Result[Bool, StdError]:
     if jwt_digest_size(algorithm) > 0:
         return Ok(crypto_bytes_equal(jwt_mac(algorithm, key.first, message), signature))
-    if algorithm == "RS256":
+    match jwt_public(key):
+        Ok(public_key):
+            match jwt_public_holds(algorithm, public_key, message, signature):
+                Ok(holds):
+                    return Ok(holds)
+                Err(problem):
+                    return Err(jwt_refused(problem))
+        Err(problem):
+            return Err(jwt_refused(problem))
+
+fn jwt_public_holds(algorithm: Text, key: JwtKey, message: Bytes, signature: Bytes) -> Result[Bool, StdError]:
+    let scheme = jwt_rsa_scheme(algorithm)
+    if scheme != "":
         if len(signature) != jwt_modulus_size(key.first):
             return Ok(false)
-        match crypto_rsa_verify(key.first, key.second, message, signature, "pkcs1v15-sha256"):
-            Ok(holds):
-                return Ok(holds)
-            Err(problem):
-                return Err(jwt_problem("E_JWT_KEY", problem.message))
+        return crypto_rsa_verify(key.first, key.second, message, signature, scheme)
     if len(signature) != 64:
         return Ok(false)
     if algorithm == "ES256":
-        match crypto_ecdsa_p256_verify(key.first, message, signature):
-            Ok(holds):
-                return Ok(holds)
-            Err(problem):
-                return Err(jwt_problem("E_JWT_KEY", problem.message))
-    var public_key = key.first
-    if key.kind == "Ed25519-seed":
-        set public_key = crypto_ed25519_public_key(key.first)?
-    match crypto_ed25519_verify(public_key, message, signature):
-        Ok(holds):
-            return Ok(holds)
-        Err(problem):
-            return Err(jwt_problem("E_JWT_KEY", problem.message))
+        return crypto_ecdsa_p256_verify(key.first, message, signature)
+    return crypto_ed25519_verify(key.first, message, signature)
 
 # A NumericDate claim (seconds since 1970, which may have a fraction), if the token has it.
 fn jwt_date(claims: Json, name: Text) -> Result[Option[Float64], StdError]:
