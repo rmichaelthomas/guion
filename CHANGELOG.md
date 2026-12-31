@@ -4,11 +4,12 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- A hole of f-text may hold text literals, f-text and map or set literals: `f"{m["k"]}"`, `f"{text_trim("a b")}"`. Each was `E_FSTRING_HOLE`. F-text that compiled before compiles to the same program. The formatter, the linter, the VS Code grammar and the site highlighter read the new forms.
 - `()` is the value of type `Unit`: a function returning `Result[Unit, E]` can `return Ok(())`. It could only be had before by calling a function that returns nothing.
 - `FileError`, `JsonError`, `HttpError` and `TaskError` values are read with fields (`problem.message`, `problem.code`), as a `StdError` is. It was `E_TYPE_FIELD`; the accessor functions work as before.
 - A function or function literal may have more than one parameter named `_`. It was `E_NAME_DUPLICATE`.
 - `guion doc --search WORD` finds a name across every module and built-in. `guion doc` lists a module's enums with their variants, and `guion doc NAME` answers for an enum, a variant and the built-in types.
-- More compile errors say what to write: a method call, a field of a value that has none, `unit` and `null`, an f-text hole cut short by a string literal, an enum variant written under a shorter name, a `\u` escape without braces, and indexing an array.
+- More compile errors say what to write: a method call, a field of a value that has none, `unit` and `null`, an enum variant written under a shorter name, a `\u` escape without braces, and indexing an array.
 - The core reference has two whole programs (arguments, files, JSON, records, CSV).
 - `guion doc --list` lists the standard-library modules with what each is for, and `guion doc NAME` prints one function or record. `guion doc std:MODULE` says what a function does where its source or the built-in table says, which covers every function of `std:csv`, `std:toml`, `std:json`, `std:sqlite` and `std:http`.
 - A one-page core reference for coding agents, `docs/agents/guion-core.md` (19 KB): the language, the common built-ins and every standard-library module. `guion mcp`'s `guion_reference` tool returns it unless a section or `full` is asked for.

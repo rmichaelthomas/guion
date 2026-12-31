@@ -58,7 +58,7 @@ fn test_label() -> Unit:
 - Locals take their type from the value. An empty list or map needs one written: `let names: List[Text] = []`, `var seen: Map[Text, Int] = {}`.
 - `Int` and `Float64` never convert by themselves: `int_to_float`, `float_to_int`.
 - `/` on `Int` truncates toward zero; `//` rounds down; `%` follows the divisor. `+` joins `Text` and lists.
-- `f"{name} {total:.2f}"` builds text; a hole takes no string literal (bind it with `let` first). `to_text(value)` is what `print` shows.
+- `f"{name} {total:.2f}"` builds text; a hole takes any expression, `f"{m["k"]}"` too. `to_text(value)` is what `print` shows.
 - A function that returns nothing is `-> Unit` and may `return` with no value. The value of `Unit` is `()`: a `Result[Unit, E]` succeeds with `Ok(())`.
 - There are no methods: `len(xs)`, `text_trim(s)`, `set xs = list_push(xs, x)`. Only records and error values have `.field`.
 

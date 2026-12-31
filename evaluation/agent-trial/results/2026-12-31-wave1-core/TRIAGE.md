@@ -52,7 +52,7 @@ No agent re-read the reference in pieces, and none searched it. Each read it onc
 | `return Ok(())`, then `Ok(unit)` | 4 | 03 04 09 | `()` is the value of `Unit` |
 | `_` defined twice | 4 | 03 04 09 | already fixed for `let`, `var`, `for` and patterns; parameters now too |
 | an enum variant's name guessed (`Number` for `NumberCell`) | 1 | 03 | enums listed; the error suggests the variant |
-| a string literal inside an f-text hole | 1 | 08 | the message now says so |
+| a string literal inside an f-text hole | 1 | 08 | the message said so; holes accept literals since |
 | `f()?` as a statement | 1 | 04 | already fixed |
 | indexing an `Array` | 1 | 09 | the message says how to read it |
 | `\u00e9` in text meant as JSON | 1 | 12 | the message says to write `\\u` |
@@ -101,7 +101,7 @@ of `guion doc --json` output. Fixed, with a test in `test_run_trial.py`.
 
 ## Not done here
 
-- **A string literal inside an f-text hole** (`f"{m["k"]}"`) is still refused. Accepting it is a
-  change to the syntax, and the line scanners in `crates/cli` that pair `"` would have to change with
-  the compiler. One turn in this round.
+- **A string literal inside an f-text hole** (`f"{m["k"]}"`) was refused when the round ran. It
+  was accepted afterwards: a hole now holds any expression, text literals and f-text included.
+
 - Nothing here needed a new standard-library function or a change to the runtime.

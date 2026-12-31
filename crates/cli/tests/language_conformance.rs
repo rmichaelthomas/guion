@@ -199,6 +199,24 @@ fn syntax_case(id: &str, class: &str) -> Option<&'static str> {
         ("syntax-error-value-fields", "interaction") => {
             "fn main() -> Int:\n    var total = 0\n    for n in range(1000):\n        match text_parse_int(\"x\"):\n            Ok(_):\n                pass\n            Err(problem):\n                if problem.code == file_error_code(problem) and len(problem.message) > 0:\n                    set total += 1\n    print(total)\n    return total\n"
         }
+        ("syntax-text-inside-an-f-text-hole", "positive") => {
+            "fn main() -> Int:\n    let m = {\"k\": 40, \"}\": 2}\n    let name = \"n\"\n    print(f\"{m[\"k\"]} {f\"<{name}>\"} {f\"{f\"{m[\"}\"]:03}\"}\"} {\"{\"}{\"}\"} {\"# : }\"}\")\n    if f\"{m[\"k\"]}\" == \"40\" and f\"{\"a b\"}|{\"q\\\"r\"}\" == \"a b|q\\\"r\":\n        return m[\"k\"] + m[\"}\"]\n    return 0\n"
+        }
+        ("syntax-text-inside-an-f-text-hole", "negative") => {
+            "fn main() -> Int:\n    let x = f\"{ \"ab }\n    return 0\n"
+        }
+        ("syntax-text-inside-an-f-text-hole", "interaction") => {
+            "fn wrap(value: Text) -> Text:\n    return f\"<{value}>\"\n\nfn main() -> Int:\n    let words = {\"a\": \"x\", \"b\": \"y\"}\n    var out = \"\"\n    for n in range(1000):\n        set out = f\"{wrap(words[\"a\"])}{wrap(\"{}\")}\"\n    print(out)\n    print(f\"{words[\"b\"]:>4}|{wrap(f\"{words[\"a\"]}:{\"}\"}\")}\")\n    return len(out)\n"
+        }
+        ("syntax-braces-inside-an-f-text-hole", "positive") => {
+            "fn main() -> Int:\n    let text = f\"{ {\"a\": 40}[\"a\"]}{len({\"b\": 1, \"c\": 2})}{{}}\"\n    if text == \"402{}\":\n        return 42\n    return 0\n"
+        }
+        ("syntax-braces-inside-an-f-text-hole", "negative") => {
+            "fn main() -> Int:\n    let value = 1\n    print(f\"{value\")\n    return 0\n"
+        }
+        ("syntax-braces-inside-an-f-text-hole", "interaction") => {
+            "fn main() -> Int:\n    let values = [1, 2, 3, 4]\n    var total = 0\n    for n in range(1000):\n        set total += len(f\"{values[1:3]}{ {1: n}[1]:05}{n:{>6}\")\n    print(f\"{len({\"x\": values[0:2]}[\"x\"])}{{{total}}}\")\n    return total\n"
+        }
         ("syntax-enum-match-catch-all", "positive") => {
             "enum Colour:\n    Red\n    Green\n    Blue\n\nfn warm(colour: Colour) -> Int:\n    match colour:\n        Red:\n            return 1\n        _:\n            return 0\n\nfn main() -> Int:\n    return warm(Red) * 40 + warm(Blue) + warm(Green) + 2\n"
         }
@@ -714,7 +732,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         .collect();
     assert_eq!(
         task_two.len(),
-        73,
+        75,
         "Task 2 manifest feature count changed; update corpus classification"
     );
 
@@ -746,7 +764,7 @@ fn manifest_current_language_corpus_compiles_and_runs() {
         }
     }
     assert_eq!(
-        ran, 219,
+        ran, 225,
         "every current positive, negative and interaction case must run"
     );
     assert!(
@@ -768,6 +786,8 @@ fn new_statement_forms_agree_in_both_tiers() {
         "syntax-enum-match-catch-all",
         "syntax-unit-value",
         "syntax-error-value-fields",
+        "syntax-text-inside-an-f-text-hole",
+        "syntax-braces-inside-an-f-text-hole",
     ] {
         for class in ["positive", "interaction"] {
             let fixture = source_case(id, class).expect("a case");

@@ -3,7 +3,8 @@
   "name": "Guion",
   "patterns": [
     { "name": "comment.line.number-sign.guion", "match": "#.*$" },
-    { "name": "string.quoted.double.guion", "begin": "f?\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.guion", "match": "\\\\." }] },
+    { "name": "string.quoted.double.interpolated.guion", "begin": "\\bf\"", "end": "\"", "patterns": [{ "include": "#escape" }, { "name": "constant.character.escape.guion", "match": "\\{\\{|\\}\\}" }, { "include": "#hole" }] },
+    { "name": "string.quoted.double.guion", "begin": "\"", "end": "\"", "patterns": [{ "include": "#escape" }] },
     { "name": "keyword.control.guion", "match": "\\b(if|else|while|for|in|return|break|continue|pass|match)\\b" },
     { "name": "keyword.declaration.guion", "match": "\\b(fn|let|var|set|record|enum|pub|priv|import|extern)\\b" },
     { "name": "constant.language.guion", "match": "\\b(true|false|None)\\b" },
@@ -13,5 +14,10 @@
     { "name": "constant.numeric.octal.guion", "match": "\\b0[oO][0-7_]+\\b" },
     { "name": "constant.numeric.binary.guion", "match": "\\b0[bB][01_]+\\b" },
     { "name": "constant.numeric.guion", "match": "\\b\\d[\\d_]*(\\.\\d[\\d_]*)?([eE][+-]?\\d[\\d_]*)?\\b" }
-  ]
+  ],
+  "repository": {
+    "escape": {"name": "constant.character.escape.guion", "match": "\\\\u\\{[0-9A-Fa-f]*\\}|\\\\."},
+    "hole": {"name": "meta.interpolation.guion", "begin": "\\{", "end": "\\}", "patterns": [{"include": "#braces"}, {"include": "$self"}]},
+    "braces": {"begin": "\\{", "end": "\\}", "patterns": [{"include": "#braces"}, {"include": "$self"}]}
+  }
 }

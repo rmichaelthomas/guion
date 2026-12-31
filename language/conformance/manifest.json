@@ -1538,6 +1538,62 @@
       }
     },
     {
+      "id": "syntax-text-inside-an-f-text-hole",
+      "kind": "syntax",
+      "name": "a text literal, f-text included, inside an f-text hole",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.text-inside-an-f-text-hole.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.text-inside-an-f-text-hole.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.text-inside-an-f-text-hole.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
+      "id": "syntax-braces-inside-an-f-text-hole",
+      "kind": "syntax",
+      "name": "a map or set literal inside an f-text hole",
+      "owner_task": 2,
+      "source": "language/spec.md#statements-and-expressions",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "syntax.braces-inside-an-f-text-hole.positive",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "negative": {
+          "case_id": "syntax.braces-inside-an-f-text-hole.negative",
+          "state": "implemented",
+          "owner_task": 2
+        },
+        "interaction": {
+          "case_id": "syntax.braces-inside-an-f-text-hole.interaction",
+          "state": "implemented",
+          "owner_task": 2
+        }
+      }
+    },
+    {
       "id": "syntax-error-value-fields",
       "kind": "syntax",
       "name": "the fields of FileError, JsonError, HttpError and TaskError",

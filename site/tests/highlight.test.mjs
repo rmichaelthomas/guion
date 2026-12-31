@@ -32,3 +32,8 @@ test('the text is unchanged once tags are removed', () => {
   const plain = highlightGuion(source).replace(/<[^>]+>/g, '').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&');
   assert.equal(plain, source);
 });
+
+test('f-text ends past the strings and braces in its holes', () => {
+  const html = highlightGuion('print(f"{m["k # "]} {{ {f"{ {1: 2}[1]}"}") # done\n');
+  assert.ok(html.includes('f<span class="s">"{m["k # "]} {{ {f"{ {1: 2}[1]}"}"</span>) <span class="c"># done</span>'), html);
+});
