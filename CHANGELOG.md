@@ -6,6 +6,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 - New module `std:postgres`: a PostgreSQL client written in Guion, with no outside library. It signs in with SCRAM-SHA-256 (with channel binding), MD5, a password in the clear or a client certificate, over TLS or not, from parts or a `postgres://` address; runs statements with parameters, prepared statements and several statements at once; reads booleans, numbers, `numeric`, text, `bytea`, dates and times, `uuid`, JSON and arrays, with NULL as `None`; and has transactions, results a batch at a time, COPY in both directions, LISTEN and NOTIFY, deadlines and cancelling. A refusal is a `PostgresError` with the SQLSTATE and everything else the server said. Reaching a server needs the same grant as `tcp_connect`. The package name `postgres` is reserved. See [the reference](docs/reference.md).
 - `std:net` starts TLS on a connection that is already open (artifact format 119): `tls_upgrade`, `tls_upgrade_unverified`, which accepts any certificate, and `tls_server_end_point`, the channel binding of RFC 5929.
+- Fixed: on macOS, reading from a connection the other end had reset gave `cannot configure socket` and lost what had arrived before the reset. It is read now.
 - `std:crypto` gains `crypto_pbkdf2_sha256(password, salt, iterations, length)` and `crypto_md5(data)`, for formats and protocols that ask for them.
 - A call that ends in `?` can stand on a line by itself: `save(record)?` gives the error back and drops the value. It was `E_STMT_EXPR`.
 

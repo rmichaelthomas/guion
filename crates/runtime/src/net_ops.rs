@@ -197,6 +197,17 @@ fn timeout_of(policy: &HostPolicy, value: i64) -> Result<Duration, Failure> {
     Ok(policy.cap(Duration::from_millis(value as u64)))
 }
 
+/// What came of setting a timeout. macOS refuses that with EINVAL on a connection the other end has
+/// reset. Nothing waits on one, so the read or write that follows goes on: it gives what had
+/// arrived before the reset, or the reason the connection is gone.
+fn still_open(set: std::io::Result<()>) -> Result<(), Failure> {
+    const EINVAL: i32 = 22;
+    match set {
+        Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(EINVAL) => Ok(()),
+        other => other.map_err(|error| Failure::io(&error, "cannot configure socket")),
+    }
+}
+
 fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, Failure> {
     (host, port)
         .to_socket_addrs()
@@ -556,18 +567,17 @@ fn send(
     })?;
     match &mut *locked(&slot) {
         Socket::Stream(stream) => {
-            stream
-                .set_write_timeout(Some(policy.max_socket_timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(stream.set_write_timeout(Some(policy.max_socket_timeout)))?;
             stream
                 .write_all(data)
                 .map_err(|error| Failure::io(&error, "send failed"))?;
         }
         Socket::Tls(stream) => {
-            stream
-                .tcp()
-                .set_write_timeout(Some(policy.max_socket_timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(
+                stream
+                    .tcp()
+                    .set_write_timeout(Some(policy.max_socket_timeout)),
+            )?;
             stream
                 .write_all(data)
                 .map_err(|error| Failure::io(&error, "send failed"))?;
@@ -611,16 +621,11 @@ fn recv(
     })?;
     let count = match &mut *locked(&slot) {
         Socket::Stream(stream) => {
-            stream
-                .set_read_timeout(Some(timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(stream.set_read_timeout(Some(timeout)))?;
             stream.read(&mut buffer)
         }
         Socket::Tls(stream) => {
-            stream
-                .tcp()
-                .set_read_timeout(Some(timeout))
-                .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+            still_open(stream.tcp().set_read_timeout(Some(timeout)))?;
             stream.read(&mut buffer)
         }
         _ => {
@@ -762,9 +767,8 @@ fn complete_handshake<D>(
     tcp: &mut TcpStream,
     timeout: Duration,
 ) -> Result<(), Failure> {
-    tcp.set_read_timeout(Some(timeout))
-        .and_then(|()| tcp.set_write_timeout(Some(timeout)))
-        .map_err(|error| Failure::io(&error, "cannot configure socket"))?;
+    still_open(tcp.set_read_timeout(Some(timeout)))?;
+    still_open(tcp.set_write_timeout(Some(timeout)))?;
     let started = Instant::now();
     while connection.is_handshaking() {
         if started.elapsed() >= timeout {
