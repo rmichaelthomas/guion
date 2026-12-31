@@ -242,7 +242,7 @@ fn python_syntax_recovery_cases_report_diagnostics_and_replacements() {
             .expect("parse recovery corpus");
     assert_eq!(corpus["schema_version"], 1);
     let cases = corpus["cases"].as_array().expect("recovery cases");
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 11);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_guion"));
     for case in cases {

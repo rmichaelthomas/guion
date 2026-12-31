@@ -531,6 +531,9 @@ pub struct HostPolicy {
     pub allowed_connect: HashSet<String>,
     /// Exact `host:port` (or `host:*`) entries sockets may bind.
     pub allowed_bind: HashSet<String>,
+    /// The longest a program may ask a socket call to wait. A longer request is
+    /// `E_NET_ARGUMENT`, never a shorter wait. An hour by default, so that a server can wait for
+    /// its next client as long as it likes to. A send waits at most 30 seconds, or this if less.
     pub max_socket_timeout: Duration,
     pub max_socket_read_bytes: usize,
     /// Optional route to put one plain question to a person when an effect lacks a grant.
@@ -594,7 +597,7 @@ impl Default for HostPolicy {
             max_process_output_bytes: 16 * 1024 * 1024,
             allowed_connect: HashSet::new(),
             allowed_bind: HashSet::new(),
-            max_socket_timeout: Duration::from_secs(30),
+            max_socket_timeout: Duration::from_secs(60 * 60),
             max_socket_read_bytes: 1024 * 1024,
             broker: None,
             denials: Default::default(),

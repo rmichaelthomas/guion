@@ -190,11 +190,16 @@ fn timeout_of(policy: &HostPolicy, value: i64) -> Result<Duration, Failure> {
     if value < 1 || value > limit {
         return Err(Failure::new(
             "E_NET_ARGUMENT",
-            format!("timeout must be 1 to {limit} milliseconds"),
+            format!("timeout must be 1 to {limit} milliseconds, not {value}"),
         ));
     }
     // An item with a deadline never waits past it, whatever timeout the program asked for.
     Ok(policy.cap(Duration::from_millis(value as u64)))
+}
+
+/// How long a send waits for the other end to take the data; a program does not choose this one.
+fn send_timeout(policy: &HostPolicy) -> Duration {
+    policy.max_socket_timeout.min(Duration::from_secs(30))
 }
 
 /// What came of setting a timeout. macOS refuses that with EINVAL on a connection the other end has
@@ -567,17 +572,13 @@ fn send(
     })?;
     match &mut *locked(&slot) {
         Socket::Stream(stream) => {
-            still_open(stream.set_write_timeout(Some(policy.max_socket_timeout)))?;
+            still_open(stream.set_write_timeout(Some(send_timeout(policy))))?;
             stream
                 .write_all(data)
                 .map_err(|error| Failure::io(&error, "send failed"))?;
         }
         Socket::Tls(stream) => {
-            still_open(
-                stream
-                    .tcp()
-                    .set_write_timeout(Some(policy.max_socket_timeout)),
-            )?;
+            still_open(stream.tcp().set_write_timeout(Some(send_timeout(policy))))?;
             stream
                 .write_all(data)
                 .map_err(|error| Failure::io(&error, "send failed"))?;

@@ -4281,6 +4281,122 @@ fn check_json_reports_suggestions_only_when_there_are_candidates() {
     assert!(!stderr.contains("help:"), "{stderr}");
 }
 
+/// The mistakes agents made on real tasks, each with what the message must tell them.
+#[test]
+fn compile_errors_name_what_was_meant() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "std-name",
+            "fn f(a: Text) -> Text:\n    return trim(a)\n",
+            &["unknown function `trim`", "did you mean `text_trim`?"],
+        ),
+        (
+            "record-import",
+            "fn f(r: FileReader) -> Int:\n    return len(unwrap(unwrap(csv_next(r))).fields)\n",
+            &["record type `CsvRow` is not imported", "add `import \"std:csv\"`"],
+        ),
+        (
+            "type-import",
+            "fn f(r: CsvRow) -> Int:\n    return 1\n",
+            &["unknown type `CsvRow`", "add `import \"std:csv\"`"],
+        ),
+        (
+            "type-spelling",
+            "fn f(r: List[Foo]) -> Int:\n    return 1\n",
+            &["unknown type `List[Foo]`"],
+        ),
+        (
+            "field",
+            "record P:\n    name: Text\n    size: Int\n\nfn f(p: P) -> Int:\n    return p.sizes\n",
+            &["no field `sizes`; its fields are name, size", "did you mean `size`?"],
+        ),
+        (
+            "enum-field",
+            "enum Cell:\n    Number(value: Int)\n    Empty\n\nfn f(c: Cell) -> Int:\n    return c.kind\n",
+            &["`Cell` is an enum", "whose arms are Number(value), Empty"],
+        ),
+        (
+            "index",
+            "fn f(a: Option[List[Int]]) -> Int:\n    return a[0]\n",
+            &["this is Option[List[Int]]", "`match` or `unwrap`"],
+        ),
+        (
+            "brace-escape",
+            "fn f() -> Text:\n    return \"\\{}\"\n",
+            &["a brace is written as it is"],
+        ),
+        (
+            "unicode-escape",
+            "fn f() -> Text:\n    return \"\\u0041\"\n",
+            &["such as `\\u{00e9}`"],
+        ),
+        (
+            "other-escape",
+            "fn f() -> Text:\n    return \"\\q\"\n",
+            &["escape `\\q`; the escapes are `\\n`"],
+        ),
+    ];
+    for (name, source, wanted) in cases {
+        let source = format!("{source}\nfn main() -> Int:\n    return 0\n");
+        let output = check_unknown_call(name, &[], &source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}");
+        for text in *wanted {
+            assert!(stderr.contains(text), "{name}: {text} not in {stderr}");
+        }
+    }
+    // `case` is still a name that may be called.
+    let output = check_unknown_call(
+        "case-name",
+        &[],
+        "fn case(a: Int) -> Unit:\n    print(a)\n\nfn main() -> Int:\n    case(1)\n    return 0\n",
+    );
+    assert!(output.status.success());
+}
+
+/// Every name offered in place of another language's exists.
+#[test]
+fn the_names_offered_for_familiar_ones_exist() {
+    for name in [
+        "abs",
+        "append",
+        "float",
+        "int",
+        "length",
+        "lowercase",
+        "open",
+        "parse_float",
+        "parse_int",
+        "push",
+        "size",
+        "sorted",
+        "str",
+        "string",
+        "strip",
+        "to_string",
+        "uppercase",
+    ] {
+        let source = format!("fn main() -> Int:\n    {name}(1)\n    return 0\n");
+        let output = check_unknown_call("familiar", &[], &source);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let offered: Vec<&str> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("help: did you mean `"))
+            .filter_map(|line| line.strip_suffix("`?"))
+            .collect();
+        assert!(!offered.is_empty(), "{name}: {stderr}");
+        for offer in offered {
+            let source = format!("fn main() -> Int:\n    {offer}()\n    return 0\n");
+            let output = check_unknown_call("offered", &[], &source);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !stderr.contains("unknown function") || stderr.contains("it is in `std:"),
+                "{name}: {stderr}"
+            );
+        }
+    }
+}
+
 fn run_probe_tests(file: &str, passed: &str) {
     let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../evaluation/outside/probes/src")

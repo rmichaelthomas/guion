@@ -4402,7 +4402,10 @@ fn std_report_text(report: &guion_json::Value) -> String {
         lines.push(api_function_line(function));
     }
     for builtin in report["builtins"].as_array().into_iter().flatten() {
-        println!("built in: {}", builtin["signature"].as_str().unwrap_or("?"));
+        lines.push(format!(
+            "built in: {}",
+            builtin["signature"].as_str().unwrap_or("?")
+        ));
     }
     for record in report["records"].as_array().into_iter().flatten() {
         let fields = record["fields"]

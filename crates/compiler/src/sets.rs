@@ -101,6 +101,7 @@ pub(super) fn builtin_template(
             .map(|(name, ty)| (name, ty, Span::default()))
             .collect(),
         private_fields: Vec::new(),
+        variants: Vec::new(),
         span: Span::default(),
         public: false,
         module_id: 0,
