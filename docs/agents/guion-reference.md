@@ -597,6 +597,10 @@ crypto_sha384(data: Bytes) -> Bytes
 crypto_hmac_sha384(key: Bytes, body: Bytes) -> Bytes
 crypto_hmac_sha512(key: Bytes, body: Bytes) -> Bytes
 crypto_bytes_equal(left: Bytes, right: Bytes) -> Bool
+crypto_rsa_sign(private_key: Bytes, message: Bytes, scheme: Text) -> Result[Bytes, StdError]
+crypto_ecdsa_p256_sign(private_key: Bytes, message: Bytes) -> Result[Bytes, StdError]
+crypto_rsa_public_key(private_key: Bytes) -> Result[List[Bytes], StdError]
+crypto_ecdsa_p256_public_key(private_key: Bytes) -> Result[Bytes, StdError]
 # std:csv
 csv_open_reader(path: Text) -> Result[FileReader, FileError]
 csv_next_row(reader: FileReader) -> Result[Option[CsvRow], FileError]
@@ -963,7 +967,9 @@ jsonl_close(reader: FileReader) -> Result[Unit, FileError]
 # std:jwt
 jwt_hmac_key(secret: Bytes) -> JwtKey
 jwt_rsa_key(modulus: Bytes, exponent: Bytes) -> JwtKey
+jwt_rsa_private_key(private_key: Bytes) -> JwtKey
 jwt_es256_key(point: Bytes) -> JwtKey
+jwt_es256_private_key(private_key: Bytes) -> JwtKey
 jwt_ed25519_public_key(public_key: Bytes) -> JwtKey
 jwt_ed25519_private_key(seed: Bytes) -> JwtKey
 jwt_checks(now: Int, issuer: Text = "", audience: Text = "", leeway: Int = 0, require_expiry: Bool = true) -> JwtChecks
@@ -2708,4 +2714,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:1e7183f217f21bdca1751376617f382ebaeec880ae9eb41194f510d92d8f2ce6. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:8897ca1bed8db4b10e0c8d66a66e7993cd4edeee9390925ed24fa4db1fd5e36f. Validated by `cargo xtask agent-reference --check`. -->
