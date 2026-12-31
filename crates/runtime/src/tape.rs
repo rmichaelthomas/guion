@@ -289,7 +289,9 @@ fn stack_fingerprint(stack: &[Value]) -> (String, String) {
         .rev()
         .map(|value| {
             let text = value.to_string();
-            if text.chars().count() > 60 {
+            if text.contains("PRIVATE KEY-----") {
+                "<private key>".to_owned()
+            } else if text.chars().count() > 60 {
                 format!("{}...", text.chars().take(60).collect::<String>())
             } else {
                 text
@@ -924,6 +926,9 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::HttpRequestWithTimeout
             | Op::HttpRequestBytes
             | Op::RandomBytes
+            | Op::Crypto(
+                guion_model::CryptoFunction::RsaSign | guion_model::CryptoFunction::EcdsaP256Sign,
+            )
             | Op::StdinReadLine
             | Op::StdinReadAll
     )

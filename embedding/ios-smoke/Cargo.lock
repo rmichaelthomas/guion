@@ -692,6 +692,7 @@ name = "guion-office"
 version = "0.17.0"
 dependencies = [
  "guion-encodings",
+ "guion-model",
  "guion-sort",
  "guion-xml",
 ]
@@ -732,6 +733,7 @@ dependencies = [
  "guion-unicode",
  "guion-vm-core",
  "libc",
+ "ring",
  "rusqlite",
  "rustls",
  "sha2",

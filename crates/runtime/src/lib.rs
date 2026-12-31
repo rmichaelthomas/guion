@@ -85,6 +85,7 @@ use guion_vm_core::{
 
 mod background;
 mod entropy;
+mod signing;
 mod stdin_ops;
 mod tape;
 mod tasks;
@@ -5186,6 +5187,32 @@ impl Instance {
                         instruction.span
                     ))),
                 }
+            }
+            Op::Crypto(function) if function.needs_host() => {
+                let mut operands = Vec::with_capacity(function.arity());
+                for _ in 0..function.arity() {
+                    operands.push(pop!());
+                }
+                operands.reverse();
+                let value = match signing::run(function, &operands) {
+                    Some(Ok(value)) => Value::ResultOk(Box::new(value)),
+                    Some(Err(error)) => {
+                        Value::ResultErr(Box::new(entropy_error_value(error.code, error.message)))
+                    }
+                    None => {
+                        return Err(RuntimeError::new(
+                            "R_TYPE_INVALID",
+                            "crypto operand has the wrong type",
+                            instruction.span,
+                        ));
+                    }
+                };
+                charge_allocation(
+                    budget.as_ref(),
+                    guion_vm_core::cloned_value_allocation(&value),
+                    instruction.span,
+                )?;
+                push_stack!(value);
             }
             Op::RandomBytes => {
                 let count = match pop!() {

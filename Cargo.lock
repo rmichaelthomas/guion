@@ -989,6 +989,7 @@ dependencies = [
  "guion-unicode",
  "guion-vm-core",
  "libc",
+ "ring",
  "rusqlite",
  "rustls",
  "sha2",
