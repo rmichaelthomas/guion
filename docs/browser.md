@@ -193,6 +193,7 @@ Every operation the portable host does not implement fails the same way, and eac
 | Database | `sqlite_*` | SQLite opens a file. |
 | Clock | `unix_time_ms`, `time_today_local` | There is no clock to read. Pass the time in as input. `sleep_ms` runs, on a virtual clock (see Tasks and parallel work below). |
 | Randomness | `crypto_random_bytes` and the wrappers on it (`crypto_random_hex`, `crypto_random_base64url`, `crypto_tlock_encrypt`, `mime_new_message_id`) | No entropy source. Pass bytes in from `crypto.getRandomValues`. |
+| RSA and P-256 private keys | `crypto_rsa_sign`, `crypto_ecdsa_p256_sign`, `crypto_rsa_public_key`, `crypto_ecdsa_p256_public_key` (format 119), and `std:jwt` with an RSA or P-256 private key | The arithmetic is done by `ring`, which is not in the browser VM. Verifying with public keys runs, and so does Ed25519 signing. |
 | Process | `args`, `args_from`, `env`, standard input (`stdin_read_line`, `stdin_read_all`), standard error (`eprint`), `process_run`, `process_start` and its readers and writers, `process_pid`, `process_signal_poll` | A page has no command line, environment, standard streams or child processes. `process_stop_requested` runs and is false, and `core_count` is 1. |
 | Logging | `log_append`, `log_default_level` | The log is a file whose level comes from `guion.toml`, which a page does not have. |
 | Python | calls into Python (`python-interop`) | There is no Python in a page. |

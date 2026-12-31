@@ -845,7 +845,7 @@ fn main() -> Int:
 /// operation per class listed in `docs/browser.md`.
 #[test]
 fn host_capability_operations_stay_unsupported_in_the_browser() {
-    let cases: [(&str, &str); 25] = [
+    let cases: [(&str, &str); 29] = [
         ("args", "let value = args()"),
         ("env", "let value = env(\"HOME\")"),
         ("read_text", "let value = read_text(\"a\")"),
@@ -865,6 +865,22 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
         (
             "crypto_random_bytes",
             "let value = native_crypto_random_bytes(4)",
+        ),
+        (
+            "crypto_rsa_sign",
+            "let value = native_crypto_rsa_sign(bytes_from_text(\"a\"), bytes_from_text(\"b\"), \"pss-sha256\")",
+        ),
+        (
+            "crypto_ecdsa_p256_sign",
+            "let value = native_crypto_ecdsa_p256_sign(bytes_from_text(\"a\"), bytes_from_text(\"b\"))",
+        ),
+        (
+            "crypto_rsa_public_key",
+            "let value = native_crypto_rsa_public_key(bytes_from_text(\"a\"))",
+        ),
+        (
+            "crypto_ecdsa_p256_public_key",
+            "let value = native_crypto_ecdsa_p256_public_key(bytes_from_text(\"a\"))",
         ),
         ("stdin", "let value = native_stdin_read_line()"),
         ("eprint", "eprint(\"x\")"),

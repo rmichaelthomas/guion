@@ -1704,13 +1704,32 @@ mod tests {
             );
         }
         assert_eq!(CryptoFunction::SYNC_FIRST_FORMAT, 110);
-        assert_eq!(CryptoFunction::from_code(28), None);
         // Codes 0 to 23 keep their first formats.
         assert_gated(Op::Crypto(CryptoFunction::Seal), 107);
         assert_gated(
             Op::Crypto(CryptoFunction::Ed25519Sign),
             ED25519_FIRST_FORMAT,
         );
+    }
+
+    #[test]
+    fn private_key_signing_is_gated_on_format_119() {
+        for (function, code) in [
+            (CryptoFunction::RsaSign, 28),
+            (CryptoFunction::EcdsaP256Sign, 29),
+            (CryptoFunction::RsaPublicKey, 30),
+            (CryptoFunction::EcdsaP256PublicKey, 31),
+        ] {
+            assert_gated(Op::Crypto(function), 119);
+            assert_eq!(function.code(), code);
+            assert_eq!(
+                CryptoFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert!(function.needs_host());
+        }
+        assert!(!CryptoFunction::Argon2id.needs_host());
+        assert_eq!(CryptoFunction::from_code(32), None);
     }
 
     #[test]
@@ -5901,7 +5920,7 @@ impl CodecFunction {
 }
 
 /// Pure cryptographic functions behind `Op::Crypto`, implemented in the `guion-crypto` crate.
-/// Codes are part of artifact formats 78 to 110 (see `first_format`) and append-only: a later release adds codes after the
+/// Codes are part of artifact formats 78 to 119 (see `first_format`) and append-only: a later release adds codes after the
 /// last one and never renumbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CryptoFunction {
@@ -5970,10 +5989,20 @@ pub enum CryptoFunction {
     /// Argon2id version 0x13 over passphrase, salt, memory, passes, lanes and length, RFC 9106
     /// (code 27, format 110).
     Argon2id,
+    /// An RSA signature over a DER private key, message and scheme name (code 28, format 119).
+    /// This and the three after it are run by the host, not by `guion-crypto`: see `needs_host`.
+    RsaSign,
+    /// An ECDSA P-256 signature over SHA-256, as raw r||s, over a DER private key and a message
+    /// (code 29, format 119).
+    EcdsaP256Sign,
+    /// The modulus and exponent of a DER RSA private key (code 30, format 119).
+    RsaPublicKey,
+    /// The SEC1 public key of a DER P-256 private key (code 31, format 119).
+    EcdsaP256PublicKey,
 }
 
 impl CryptoFunction {
-    const ALL: [CryptoFunction; 28] = [
+    const ALL: [CryptoFunction; 32] = [
         CryptoFunction::Sha512,
         CryptoFunction::Sha3_512,
         CryptoFunction::RsaVerify,
@@ -6002,10 +6031,23 @@ impl CryptoFunction {
         CryptoFunction::X25519,
         CryptoFunction::HkdfSha256,
         CryptoFunction::Argon2id,
+        CryptoFunction::RsaSign,
+        CryptoFunction::EcdsaP256Sign,
+        CryptoFunction::RsaPublicKey,
+        CryptoFunction::EcdsaP256PublicKey,
     ];
 
     /// The first artifact format with X25519, HKDF and Argon2id.
     pub const SYNC_FIRST_FORMAT: u32 = 110;
+
+    /// The first artifact format with RSA and P-256 private keys.
+    pub const SIGNING_FIRST_FORMAT: u32 = 119;
+
+    /// Whether the host runs this function: it holds an RSA or P-256 private key, which only
+    /// `ring` may compute with, and `ring` is not in the browser VM.
+    pub fn needs_host(self) -> bool {
+        self.first_format() == Self::SIGNING_FIRST_FORMAT
+    }
 
     /// The first artifact format that may carry this function; older formats reject it.
     pub fn first_format(self) -> u32 {
@@ -6033,6 +6075,10 @@ impl CryptoFunction {
             | CryptoFunction::X25519
             | CryptoFunction::HkdfSha256
             | CryptoFunction::Argon2id => Self::SYNC_FIRST_FORMAT,
+            CryptoFunction::RsaSign
+            | CryptoFunction::EcdsaP256Sign
+            | CryptoFunction::RsaPublicKey
+            | CryptoFunction::EcdsaP256PublicKey => Self::SIGNING_FIRST_FORMAT,
         }
     }
 
@@ -6078,6 +6124,10 @@ impl CryptoFunction {
             CryptoFunction::X25519 => "CryptoX25519",
             CryptoFunction::HkdfSha256 => "CryptoHkdfSha256",
             CryptoFunction::Argon2id => "CryptoArgon2id",
+            CryptoFunction::RsaSign => "CryptoRsaSign",
+            CryptoFunction::EcdsaP256Sign => "CryptoEcdsaP256Sign",
+            CryptoFunction::RsaPublicKey => "CryptoRsaPublicKey",
+            CryptoFunction::EcdsaP256PublicKey => "CryptoEcdsaP256PublicKey",
         }
     }
 
@@ -6117,6 +6167,9 @@ impl CryptoFunction {
             CryptoFunction::X25519 => 2,
             CryptoFunction::HkdfSha256 => 4,
             CryptoFunction::Argon2id => 6,
+            CryptoFunction::RsaSign => 3,
+            CryptoFunction::EcdsaP256Sign => 2,
+            CryptoFunction::RsaPublicKey | CryptoFunction::EcdsaP256PublicKey => 1,
         }
     }
 }
@@ -10457,6 +10510,14 @@ impl Artifact {
                 "the sleep instruction requires artifact format 88",
             ));
         }
+        if self.format_version < CryptoFunction::SIGNING_FIRST_FORMAT
+            && artifact_uses_crypto_from(self, CryptoFunction::SIGNING_FIRST_FORMAT)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "signing with RSA and P-256 private keys requires artifact format 119",
+            ));
+        }
         if self.format_version < 107 && artifact_uses_crypto_from(self, 107) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -14441,6 +14502,7 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::CsvReadColumns
                         | Op::FsWalk
                         | Op::RandomBytes
+                        | Op::Crypto(CryptoFunction::RsaSign | CryptoFunction::EcdsaP256Sign)
                         | Op::Sleep
                         | Op::StdinReadLine
                         | Op::StdinReadAll

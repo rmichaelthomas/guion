@@ -551,3 +551,34 @@ pub fn crypto_bytes_equal(left: Bytes, right: Bytes) -> Bool:
     for index in range(len(first)):
         set difference = int_or(difference, int_xor(first[index], second[index]))
     return difference == 0
+
+# Signing with RSA and P-256 private keys (artifact format 119). The host does the arithmetic with
+# `ring`, the library TLS uses, whose private-key code is written to take the same time whatever the
+# key is; the browser VM does not have it (R_HOST_UNSUPPORTED). No grant is needed. The randomness for
+# "pss-..." salts and for ECDSA comes from the operating system, so those signatures differ from call
+# to call; "pkcs1v15-..." signatures do not. An error says what is wrong with a key and never shows
+# any of it.
+#
+# A private key is DER, which crypto_pem_decode gives from PEM: PKCS#8 (`BEGIN PRIVATE KEY`), and for
+# RSA also PKCS#1 (`BEGIN RSA PRIVATE KEY`). A P-256 key must hold its public key, as the ones openssl
+# writes do; a `BEGIN EC PRIVATE KEY` file is turned into PKCS#8 with `openssl pkcs8 -topk8 -nocrypt`.
+# An encrypted key must be decrypted first. RSA keys have two primes, 2048 to 4096 bits and an
+# exponent of 65537 or more. Any other key is E_CRYPTO_INPUT.
+
+# A signature as long as the modulus. `scheme` is "pkcs1v15-sha256", "pkcs1v15-sha384",
+# "pkcs1v15-sha512", "pss-sha256", "pss-sha384" or "pss-sha512" (a PSS salt is as long as the digest);
+# another is E_CRYPTO_SCHEME. crypto_rsa_verify takes the same six.
+pub fn crypto_rsa_sign(private_key: Bytes, message: Bytes, scheme: Text) -> Result[Bytes, StdError]:
+    return native_crypto_rsa_sign(private_key, message, scheme)
+
+# The raw 64-byte r||s signature over SHA-256 of the message, as crypto_ecdsa_p256_verify takes it.
+pub fn crypto_ecdsa_p256_sign(private_key: Bytes, message: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_ecdsa_p256_sign(private_key, message)
+
+# The public half of an RSA private key: [modulus, exponent], as crypto_x509_rsa_public_key gives.
+pub fn crypto_rsa_public_key(private_key: Bytes) -> Result[List[Bytes], StdError]:
+    return native_crypto_rsa_public_key(private_key)
+
+# The public half of a P-256 private key: the 65-byte uncompressed SEC1 point.
+pub fn crypto_ecdsa_p256_public_key(private_key: Bytes) -> Result[Bytes, StdError]:
+    return native_crypto_ecdsa_p256_public_key(private_key)

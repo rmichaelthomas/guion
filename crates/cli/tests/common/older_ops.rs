@@ -9,7 +9,7 @@ use guion_model::{Artifact, CodecFunction, Op, TlsFunction};
 
 /// Replaces with `Op::Pop` every `Op::Frames` (format 113), rotation of integers (format 111), every
 /// instruction for showing values and for constants (format 117), the bidirectional instructions
-/// (format 118) and those for TLS on an open connection (format 119).
+/// (format 118) and those for TLS on an open connection and for RSA and P-256 private keys (format 119).
 pub fn replace_newer_ops(artifact: &mut Artifact) {
     for function in &mut artifact.functions {
         for instruction in &mut function.code {
@@ -25,7 +25,8 @@ pub fn replace_newer_ops(artifact: &mut Artifact) {
                     | Op::UnicodeBidiLevels
                     | Op::UnicodeBidiReorder
                     | Op::Tls(TlsFunction::Upgrade | TlsFunction::ServerEndPoint)
-            ) {
+            ) || matches!(instruction.op, Op::Crypto(function) if function.needs_host())
+            {
                 instruction.op = Op::Pop;
             }
         }

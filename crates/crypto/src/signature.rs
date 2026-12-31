@@ -25,24 +25,27 @@ pub enum RsaScheme {
     /// RSASSA-PSS with SHA-256 and MGF1(SHA-256); the salt length is the digest length (32 bytes),
     /// which is what JWS `PS256` requires. A signature made with another salt length is `Ok(false)`.
     PssSha256,
-    /// RSASSA-PKCS1-v1_5 with SHA-384. Reached by certificate checks, not by name from a program.
+    /// RSASSA-PKCS1-v1_5 with SHA-384.
     Pkcs1v15Sha384,
-    /// RSASSA-PSS with SHA-384 and MGF1(SHA-384). Reached by certificate checks only.
+    /// RSASSA-PSS with SHA-384 and MGF1(SHA-384); the salt length is the digest length.
     PssSha384,
-    /// RSASSA-PSS with SHA-512 and MGF1(SHA-512). Reached by certificate checks only.
+    /// RSASSA-PSS with SHA-512 and MGF1(SHA-512); the salt length is the digest length.
     PssSha512,
 }
 
 impl RsaScheme {
-    /// The scheme named by a Guion program: `pkcs1v15-sha256`, `pkcs1v15-sha512` or `pss-sha256`.
+    /// The scheme named by a Guion program: `pkcs1v15-` or `pss-` and `sha256`, `sha384` or `sha512`.
     pub fn from_name(name: &str) -> Result<RsaScheme, CryptoError> {
         match name {
             "pkcs1v15-sha256" => Ok(RsaScheme::Pkcs1v15Sha256),
             "pkcs1v15-sha512" => Ok(RsaScheme::Pkcs1v15Sha512),
+            "pkcs1v15-sha384" => Ok(RsaScheme::Pkcs1v15Sha384),
             "pss-sha256" => Ok(RsaScheme::PssSha256),
+            "pss-sha384" => Ok(RsaScheme::PssSha384),
+            "pss-sha512" => Ok(RsaScheme::PssSha512),
             _ => Err(CryptoError::new(
                 "E_CRYPTO_SCHEME",
-                "unknown RSA scheme; use \"pkcs1v15-sha256\", \"pkcs1v15-sha512\" or \"pss-sha256\"",
+                "unknown RSA scheme; use \"pkcs1v15-\" or \"pss-\" followed by \"sha256\", \"sha384\" or \"sha512\"",
             )),
         }
     }
