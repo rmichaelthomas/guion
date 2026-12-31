@@ -47,6 +47,40 @@ CLAUDE_CMD = (
     f"--permission-mode acceptEdits --permission-prompts none --tools {TOOLS} --allowedTools {TOOLS}"
 )
 
+# Codex: its own sandbox, with network so a task can call or serve 127.0.0.1. `exec` never asks
+# for approval. The rest keeps the user's skills, plugins, project notes, login shell and web
+# search out of the run; `agent_home` does the same for the files under CODEX_HOME.
+CODEX_CMD = (
+    "codex exec --json --skip-git-repo-check --sandbox workspace-write --ephemeral "
+    "-c sandbox_workspace_write.network_access=true -c allow_login_shell=false "
+    "-c skills.include_instructions=false -c skills.bundled.enabled=false -c project_doc_max_bytes=0 "
+    """-c 'web_search="disabled"' """
+    "--disable plugins --disable apps --disable multi_agent --disable memories --disable hooks "
+    "--disable shell_snapshot --model {model} {prompt}"
+)
+
+# OpenCode: `--standalone` because the background service keeps the user's own environment, and
+# `--auto` approves whatever the config written by `agent_home` does not deny.
+OPENCODE_CMD = "opencode run --standalone --auto --format json --model {model} {prompt}"
+
+OPENCODE_CONFIG = {
+    "$schema": "https://opencode.ai/config.json",
+    "permissions": [
+        {"action": action, "resource": "*", "effect": "deny"} for action in ("webfetch", "websearch", "subagent", "skill")
+    ],
+}
+
+AGENTS = {"claude": CLAUDE_CMD, "codex": CODEX_CMD, "opencode": OPENCODE_CMD}
+# With no --model, Codex uses the plan's default.
+DEFAULT_MODELS = {"claude": "sonnet", "codex": None, "opencode": None}
+# What a tool's output does not say; recorded as null.
+NOT_REPORTED = {
+    "claude": "",
+    "codex": "cost, duration, the model used when none is named, the number of model requests, and tokens per step "
+    "(only one total for the run)",
+    "opencode": "duration",
+}
+
 # What HOW-TO-RUN.md says about the file copied in as GUION-REFERENCE.md, by --reference.
 REFERENCES = {
     "core": (
@@ -70,7 +104,7 @@ HOW_TO_RUN = {
 
 You are writing it in Guion. The `guion` command is on your PATH. {reference_note}
 
-    guion new DIR        # creates a project; DIR must not exist yet
+    guion new DIR        # creates a project; `.` or a folder with files in it is set up in place
     guion check .        # compile and report problems
     guion run . ARGS     # run; arguments follow the project path, with no `--`
     guion test           # run the test_* functions
@@ -451,6 +485,177 @@ def metrics(events):
     }
 
 
+def unwrapped(command):
+    """The script inside Codex's `/bin/zsh -c '...'`."""
+    with contextlib.suppress(ValueError):
+        parts = shlex.split(command)
+        if len(parts) == 3 and parts[0].endswith("sh") and parts[1] in ("-c", "-lc"):
+            return parts[2]
+    return command
+
+
+def tool_events(ident, name, given, output):
+    """One tool call and its result, shaped as Claude Code's, for `read_transcript`."""
+    return [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": ident, "name": name, "input": given}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ident, "content": output}]}},
+    ]
+
+
+def run_metrics(turns, tokens, cost, end, extra):
+    return {"turns": turns, "tokens": tokens, "cost_usd": cost, "duration_ms": None, "end": end, "stub": False, **extra}
+
+
+def read_codex(events):
+    """(metrics, Claude-shaped tool events) from `codex exec --json`."""
+    calls, usages, problems, last_item = [], [], [], None
+    for number, event in enumerate(events):
+        kind = event.get("type")
+        item = event.get("item") or {}
+        if kind == "turn.completed":
+            usages.append(event.get("usage") or {})
+        elif kind == "turn.failed":
+            problems.append((event.get("error") or {}).get("message") or "turn failed")
+        elif kind == "error":
+            problems.append(event.get("message") or "error")
+        elif kind == "item.completed":
+            what = item.get("type")
+            if what in ("reasoning", "todo_list", "error"):
+                continue
+            last_item = what
+            if what == "agent_message":
+                continue
+            # Ids restart in each thread, so number the calls here.
+            ident = f"{number}-{item.get('id')}"
+            if what == "command_execution":
+                given = {"command": unwrapped(item.get("command", ""))}
+                calls.append(tool_events(ident, "Bash", given, item.get("aggregated_output", "")))
+            else:
+                given = {k: v for k, v in item.items() if k not in ("id", "type", "status")}
+                calls.append(tool_events(ident, what, given, ""))
+    shaped = [event for call in calls for event in call]
+    if not usages:
+        end = f"error: {problems[-1][:300]}" if problems else "no result"
+        return run_metrics(None, None, None, end, {"reasoning_tokens": None, "model_requests": None}), shaped
+
+    def total(key):
+        values = [u[key] for u in usages if u.get(key) is not None]
+        return sum(values) if values else None
+
+    # Codex counts cached tokens inside input_tokens, and reasoning inside output_tokens.
+    read, written = total("cached_input_tokens"), total("cache_write_input_tokens")
+    whole = total("input_tokens")
+    tokens = {
+        "input": None if whole is None else whole - (read or 0) - (written or 0),
+        "output": total("output_tokens"),
+        "cache_read": read,
+        "cache_creation": written,
+    }
+    # A turn is a tool call, plus the closing report, as Claude Code counts them.
+    turns = len(calls) + (last_item == "agent_message")
+    extra = {"reasoning_tokens": total("reasoning_output_tokens"), "model_requests": None}
+    return run_metrics(turns, tokens, None, "success", extra), shaped
+
+
+def read_opencode(events):
+    """(metrics, Claude-shaped tool events) from `opencode run --format json`."""
+    calls, steps, problems, said = [], [], [], False
+    for number, event in enumerate(events):
+        kind = event.get("type")
+        part = event.get("part") or {}
+        if kind == "step_finish":
+            steps.append(part)
+        elif kind == "text":
+            said = True
+        elif kind == "error":
+            problems.append(json.dumps(event.get("error", event.get("message")), ensure_ascii=False))
+        elif kind == "tool_use":
+            said = False
+            state = part.get("state") or {}
+            name = part.get("tool", "")
+            name = "Bash" if name in ("shell", "bash") else name
+            output = str(state.get("output") or state.get("error") or "")
+            calls.append(tool_events(f"{number}-{part.get('id')}", name, state.get("input") or {}, output))
+    shaped = [event for call in calls for event in call]
+    reason = steps[-1].get("reason") if steps else None
+    if reason != "stop":
+        end = f"error: {problems[-1][:300]}" if problems else "no result"
+        return run_metrics(None, None, None, end, {"reasoning_tokens": None, "model_requests": None}), shaped
+
+    def total(*path):
+        values = []
+        for step in steps:
+            value = step
+            for key in path:
+                value = (value or {}).get(key)
+            if value is not None:
+                values.append(value)
+        return sum(values) if values else None
+
+    output, reasoning = total("tokens", "output"), total("tokens", "reasoning")
+    tokens = {
+        "input": total("tokens", "input"),
+        # OpenCode counts reasoning apart from output; the other tools count it inside.
+        "output": None if output is None else output + (reasoning or 0),
+        "cache_read": total("tokens", "cache", "read"),
+        "cache_creation": total("tokens", "cache", "write"),
+    }
+    extra = {"reasoning_tokens": reasoning, "model_requests": len(steps)}
+    return run_metrics(len(calls) + said, tokens, total("cost"), "success", extra), shaped
+
+
+def read_output(agent, events):
+    """(metrics, events for `read_transcript`) from one agent tool's output."""
+    if agent == "codex":
+        return read_codex(events)
+    if agent == "opencode":
+        return read_opencode(events)
+    return metrics(events), events
+
+
+@contextlib.contextmanager
+def agent_home(agent, env, workdir):
+    """The environment the agent tool runs in, away from the user's own notes and settings.
+
+    Claude Code does this with `--safe-mode`. The other two get a new, empty settings folder.
+    """
+    if agent == "claude":
+        yield env
+        return
+    with tempfile.TemporaryDirectory(prefix="trial-home-", ignore_cleanup_errors=True) as folder:
+        home = Path(folder)
+        # PWD and OLDPWD still name the folder the harness was started from.
+        env = {**env, "PWD": str(workdir)}
+        env.pop("OLDPWD", None)
+        if agent == "codex":
+            login = Path(env.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+            # A link, so that a refreshed sign-in is kept.
+            if login.exists():
+                (home / "auth.json").symlink_to(login.resolve())
+            env["CODEX_HOME"] = str(home)
+            # The sandbox does not let uv write under the user's home.
+            env["UV_CACHE_DIR"] = str(home / "uv-cache")
+        else:
+            for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+                env.pop(name, None)
+            config = home / ".config" / "opencode"
+            config.mkdir(parents=True)
+            (config / "opencode.json").write_text(json.dumps(OPENCODE_CONFIG), encoding="utf-8")
+            env["HOME"] = str(home)
+            env["OPENCODE_DISABLE_CLAUDE_CODE"] = "1"
+        yield env
+
+
+def agent_command(template, values):
+    """The command line. A `{model}` with no model to fill it goes, with the flag before it."""
+    parts = shlex.split(template)
+    if values["model"] is None:
+        for at in reversed([i for i, part in enumerate(parts) if part == "{model}"]):
+            del parts[at - 1 : at + 1]
+    # Substitute after splitting, so a value with spaces stays one argument.
+    return [re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), m.group(0))), part) for part in parts]
+
+
 def missing_commands(guion, reference):
     """The commands the copied note names that this binary does not have.
 
@@ -498,6 +703,7 @@ def run_one(task, language, options, guion, bin_dir, out_dir, forbidden):
     record = {
         "task": task["id"],
         "language": language,
+        "agent": options.agent,
         "model": options.model,
         "reference": options.reference if language == "guion" else None,
         "stub": options.stub_mode if options.dry_run else None,
@@ -511,7 +717,9 @@ def run_one(task, language, options, guion, bin_dir, out_dir, forbidden):
         if options.dry_run:
             template = f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'stub_agent.py'))} --task-dir {{task_dir}} --language {{language}} --mode {options.stub_mode}"
         else:
-            template = options.agent_cmd
+            template = options.agent_cmd or AGENTS[options.agent]
+        # The stub writes Claude Code's output whichever agent is named.
+        agent = "claude" if options.dry_run else options.agent
         values = {
             "prompt": PROMPT,
             "model": options.model,
@@ -520,12 +728,12 @@ def run_one(task, language, options, guion, bin_dir, out_dir, forbidden):
             "task_dir": str(task["dir"]),
             "language": language,
         }
-        # Substitute after splitting, so a value with spaces stays one argument.
-        command = [re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), part) for part in shlex.split(template)]
+        command = agent_command(template, values)
         env = agent_environment(language, bin_dir)
-        started = time.monotonic()
-        code, stdout, stderr, timed_out = run_bounded(command, workdir, options.agent_timeout, env)
-        record["wall_seconds"] = round(time.monotonic() - started, 1)
+        with agent_home(agent, env, workdir) as own:
+            started = time.monotonic()
+            code, stdout, stderr, timed_out = run_bounded(command, workdir, options.agent_timeout, own)
+            record["wall_seconds"] = round(time.monotonic() - started, 1)
         record["agent_exit"] = code
         record["agent_timed_out"] = timed_out
         record["agent_stderr"] = stderr.decode("utf-8", "replace")[-4000:]
@@ -533,7 +741,8 @@ def run_one(task, language, options, guion, bin_dir, out_dir, forbidden):
         raw_name = f"{task['id']}-{language}.agent.jsonl"
         (out_dir / raw_name).write_bytes(stdout)
         record["agent_output"] = raw_name
-        record.update(metrics(events))
+        measured, events = read_output(agent, events)
+        record.update(measured)
         transcript = read_transcript(events, forbidden)
         record["tainted"] = transcript["tainted"]
         record["python_calls_by_agent"] = transcript["python_calls"]
@@ -588,7 +797,9 @@ def summary(records, info):
     lines = [f"# Agent trial: {info['label']}", ""]
     if info["stub"]:
         lines += [f"**STUB RUN ({info['stub']}): no model ran. These numbers say nothing about agents.**", ""]
-    lines += [f"- model: {info['model']}", f"- Guion reference copied in: {info['reference']}", f"- guion: {info['guion_version']}", f"- date: {info['date']}", ""]
+    lines += [f"- agent: {info['agent']}", f"- model: {info['model'] or 'the plan default (not reported)'}", f"- Guion reference copied in: {info['reference']}", f"- guion: {info['guion_version']}", f"- date: {info['date']}", ""]
+    if NOT_REPORTED.get(info["agent"].split()[0]):
+        lines += [f"Not reported by this agent tool, so null: {NOT_REPORTED[info['agent'].split()[0]]}. It has no turn limit here; only --agent-timeout bounds a run.", ""]
     lines += [
         "| task | language | pass | hidden cases passed | turns | tokens (all kinds) | output tokens | cost USD | wall s | notes |",
         "|---|---|---|---|---|---|---|---|---|---|",
@@ -665,10 +876,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tasks", help="comma-separated ids or numbers, default all")
     parser.add_argument("--languages", default="guion,python")
-    parser.add_argument("--model", default="sonnet")
+    parser.add_argument("--agent", choices=tuple(AGENTS), default="claude", help="which agent tool to run")
+    parser.add_argument("--model", help="default: sonnet for claude, the plan's for codex; required for opencode")
     parser.add_argument("--reference", choices=tuple(REFERENCES), default="core", help="which Guion reference the agent is given")
     parser.add_argument("--label", default="run")
-    parser.add_argument("--agent-cmd", default=CLAUDE_CMD, help="command template run in the working folder")
+    parser.add_argument("--agent-cmd", help="command template run in the working folder, in place of --agent's")
     parser.add_argument("--agent-timeout", type=int, default=1800, help="seconds per agent run")
     parser.add_argument("--guion", help="guion binary")
     parser.add_argument("--results-dir", type=Path, default=ROOT / "results")
@@ -687,6 +899,10 @@ def main():
         sys.exit(f"languages are {', '.join(LANGUAGES)}")
     if options.dry_run:
         options.model = "stub"
+    elif options.model is None:
+        options.model = DEFAULT_MODELS[options.agent]
+        if options.agent == "opencode" and not options.agent_cmd:
+            sys.exit("--agent opencode needs --model provider/model")
 
     # A copy outside the repository: the agent's PATH must not lead to the reference solutions.
     bin_dir = Path(tempfile.mkdtemp(prefix="trial-bin-"))
@@ -707,8 +923,13 @@ def main():
         if out_dir.exists():
             sys.exit(f"{out_dir} exists; choose another --label")
         (out_dir / "workdirs").mkdir(parents=True)
+        tool_version = None
+        if not options.dry_run and not options.agent_cmd:
+            done = subprocess.run([options.agent, "--version"], capture_output=True, text=True)
+            tool_version = done.stdout.strip() or None
         info = {
             "label": options.label,
+            "agent": f"{options.agent} ({tool_version})" if tool_version else options.agent,
             "date": date,
             "model": options.model,
             "reference": options.reference,
@@ -726,6 +947,7 @@ def main():
                 print(f"{task['id']} [{language}] ...", flush=True)
                 record = run_one(task, language, options, guion, bin_dir, out_dir, forbidden)
                 record["guion_version"] = version
+                record["agent_version"] = tool_version
                 records.append(record)
                 print(f"    {'pass' if record['passed'] else 'FAIL'}", flush=True)
                 (out_dir / f"{task['id']}-{language}.json").write_text(

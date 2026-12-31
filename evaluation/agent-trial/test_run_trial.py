@@ -31,6 +31,73 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(run_trial.diagnostics('  "message": "error[E_X]: no"\n'), [])
 
 
+def sample(name):
+    """A trimmed capture of one real run: write hello.txt, `command -v guion`, a failing `guion check`."""
+    return run_trial.parse_events((Path(__file__).parent / "samples" / f"{name}.jsonl").read_bytes())
+
+
+class OtherAgents(unittest.TestCase):
+    def test_reads_codex_output(self):
+        measured, events = run_trial.read_output("codex", sample("codex"))
+        self.assertEqual(
+            measured["tokens"], {"input": 12581, "output": 237, "cache_read": 49447, "cache_creation": 0}
+        )
+        # pwd, printf, command -v, guion check, and the closing message.
+        self.assertEqual((measured["turns"], measured["end"], measured["cost_usd"]), (5, "success", None))
+        self.assertEqual((measured["model_requests"], measured["duration_ms"]), (None, None))
+        transcript = run_trial.read_transcript(events, ["agent-trial"])
+        self.assertTrue(transcript["available"])
+        self.assertEqual(len(transcript["errors"]), 1)
+        self.assertIn("error[E_TYPE_RETURN]", transcript["errors"][0])
+        self.assertEqual(transcript["tainted"], [])
+
+    def test_reads_opencode_output(self):
+        measured, events = run_trial.read_output("opencode", sample("opencode"))
+        self.assertEqual(
+            measured["tokens"],
+            {"input": 8607, "output": 247 + 98, "cache_read": 15616, "cache_creation": 0},
+        )
+        self.assertEqual((measured["turns"], measured["model_requests"], measured["reasoning_tokens"]), (4, 4, 98))
+        self.assertEqual((measured["end"], measured["cost_usd"], measured["duration_ms"]), ("success", 0, None))
+        transcript = run_trial.read_transcript(events, ["agent-trial"])
+        self.assertIn("error[E_TYPE_RETURN]", transcript["errors"][0])
+        self.assertEqual(len(transcript["errors"]), 1)
+
+    def test_a_run_cut_short_has_no_totals(self):
+        for agent in ("codex", "opencode"):
+            measured, events = run_trial.read_output(agent, sample(agent)[:-1])
+            self.assertEqual((measured["turns"], measured["tokens"], measured["end"]), (None, None, "no result"))
+            self.assertTrue(events)
+        failed = {"type": "turn.failed", "error": {"message": "usage limit reached"}}
+        self.assertEqual(run_trial.read_output("codex", [failed])[0]["end"], "error: usage limit reached")
+
+    def test_sees_python_inside_the_shell_codex_wraps_around_a_command(self):
+        item = {"id": "item_1", "type": "command_execution", "command": "/bin/zsh -c 'python3 x.py'"}
+        _, events = run_trial.read_output("codex", [{"type": "item.completed", "item": item}])
+        self.assertEqual(run_trial.read_transcript(events, [])["python_calls"], 1)
+
+    def test_leaves_out_the_model_flag_when_no_model_is_named(self):
+        values = {"model": None, "prompt": "do it"}
+        command = run_trial.agent_command(run_trial.CODEX_CMD, values)
+        self.assertNotIn("--model", command)
+        self.assertEqual(command[-1], "do it")
+        command = run_trial.agent_command(run_trial.CODEX_CMD, {**values, "model": "m"})
+        self.assertEqual(command[-3:], ["--model", "m", "do it"])
+
+    def test_gives_the_other_tools_an_empty_settings_folder(self):
+        env = {"HOME": "/home/someone", "OLDPWD": "/elsewhere", "CODEX_HOME": "/nowhere"}
+        with run_trial.agent_home("codex", env, Path("/tmp/work")) as own:
+            self.assertNotEqual(own["CODEX_HOME"], "/nowhere")
+            self.assertEqual((own["PWD"], "OLDPWD" in own), ("/tmp/work", False))
+        with run_trial.agent_home("opencode", env, Path("/tmp/work")) as own:
+            self.assertNotEqual(own["HOME"], "/home/someone")
+            config = Path(own["HOME"], ".config", "opencode", "opencode.json")
+            self.assertIn("websearch", config.read_text(encoding="utf-8"))
+        self.assertFalse(config.exists())
+        with run_trial.agent_home("claude", env, Path("/tmp/work")) as own:
+            self.assertEqual(own, env)
+
+
 class OldBinary(unittest.TestCase):
     def test_names_the_commands_a_binary_lacks(self):
         with tempfile.TemporaryDirectory() as folder:
