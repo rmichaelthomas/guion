@@ -835,6 +835,10 @@ html_sanitize(source: Text) -> Result[HtmlSanitized, StdError]
 html_sanitize_with(source: Text, policy: HtmlPolicy) -> Result[HtmlSanitized, StdError]
 # std:http
 http_response_json(response: HttpResponse) -> Result[Json, StdError]
+http_request_stream(method: Text, url: Text, headers: Map[Text, Text], body: Bytes, timeout_ms: Int, extra_ca_pem: Text = "") -> Result[HttpStream, HttpError]
+http_stream_read(stream: HttpStream, max_bytes: Int, idle_timeout_ms: Int) -> Result[Bytes, HttpError]
+http_stream_line(stream: HttpStream, max_bytes: Int, idle_timeout_ms: Int) -> Result[Option[Text], HttpError]
+http_stream_close(stream: HttpStream) -> Unit
 # std:http_body
 body_limits_default() -> BodyLimits
 body_read_limit(limits: BodyLimits) -> Int
@@ -1653,10 +1657,11 @@ hosts = ["feeds.example.org"]
 timeout_ms = 15000
 max_response_bytes = 16777216
 max_request_bytes = 1048576
+max_stream_bytes = 67108864
 max_redirects = 5
 ```
 
-The default is no hosts, a 15-second total request timeout, a 1 MiB request limit, a 16 MiB response limit, and five redirects. Only HTTP/HTTPS URLs without embedded credentials are accepted. `http_get` follows redirects only to granted hosts and returns non-2xx statuses as typed errors. `http_request` restricts redirects to the initial host, caps request and response bodies while streaming, and returns non-2xx status, headers, and UTF-8 response text in its JSON envelope. `http_request_bytes` returns the status, headers, and exact body bytes as a `HttpResponse`; use `http_response_text` for a text body or `std:http.http_response_json` for JSON without an intermediate text copy. The client sends no `Accept-Encoding`; a body the host compresses anyway with `Content-Encoding` `zstd`, `br`, `gzip`, `x-gzip` or `deflate` is decoded within the response limit, and stacked or other encodings are `R_HTTP_ENCODING`. Proxies are disabled so ambient proxy settings cannot route a request outside the declared host policy. HTTP requests share one total deadline across connection and response-body reads, and poll both invocation cancellation and `parallel_map` worker cancellation while active. A worker failure interrupts in-flight HTTP requests, stops new work, and joins the remaining workers before returning. Completed external effects are not rolled back. DNS rebinding and network egress confinement require operating-system controls outside the language runtime. Streaming response APIs remain planned.
+The default is no hosts, a 15-second total request timeout, a 1 MiB request limit, a 16 MiB response limit, a 64 MiB limit on a response read as it arrives (`max_http_stream_bytes`), and five redirects. Only HTTP/HTTPS URLs without embedded credentials are accepted. `http_get` follows redirects only to granted hosts and returns non-2xx statuses as typed errors. `http_request` restricts redirects to the initial host, caps request and response bodies while streaming, and returns non-2xx status, headers, and UTF-8 response text in its JSON envelope. `http_request_bytes` returns the status, headers, and exact body bytes as a `HttpResponse`; use `http_response_text` for a text body or `std:http.http_response_json` for JSON without an intermediate text copy. The client sends no `Accept-Encoding`; a body the host compresses anyway with `Content-Encoding` `zstd`, `br`, `gzip`, `x-gzip` or `deflate` is decoded within the response limit, and stacked or other encodings are `R_HTTP_ENCODING`. Proxies are disabled so ambient proxy settings cannot route a request outside the declared host policy. HTTP requests share one total deadline across connection and response-body reads, and poll both invocation cancellation and `parallel_map` worker cancellation while active. A worker failure interrupts in-flight HTTP requests, stops new work, and joins the remaining workers before returning. Completed external effects are not rolled back. DNS rebinding and network egress confinement require operating-system controls outside the language runtime. `http_request_stream` returns before the body, which `http_stream_read` and `http_stream_line` then give as it arrives, each waiting at most `http_timeout` for the next bytes; a stream has no total deadline. Cancellation interrupts a waiting read.
 
 ## Structured concurrency behavior
 
@@ -2401,6 +2406,7 @@ R_HOST_CALL_UNAVAILABLE
 R_HOST_DENIED
 R_HOST_UNSUPPORTED
 R_HTTP_CANCELLED
+R_HTTP_CERTIFICATE
 R_HTTP_CLIENT
 R_HTTP_ENCODING
 R_HTTP_HEADER
@@ -2409,6 +2415,7 @@ R_HTTP_METHOD
 R_HTTP_REDIRECT
 R_HTTP_REQUEST
 R_HTTP_STATUS
+R_HTTP_STREAM
 R_HTTP_TIMEOUT
 R_HTTP_URL
 R_INDEX_BOUNDS
@@ -2716,4 +2723,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:f1474a2c1d70759f3125c062e730ad88159040ff4198ad6aa2b8b30260dec463. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:c3367ab2feeb6b7d904b681b17dd77427cce2f1abe4b48330aacc9c82e585901. Validated by `cargo xtask agent-reference --check`. -->
