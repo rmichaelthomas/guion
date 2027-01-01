@@ -1315,10 +1315,10 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
         }
         "doc" if json_doc => {
-            println!("{}", api_report(&path, &project_root, &artifact));
+            println!("{}", file_report(&path, &project_root, &artifact));
         }
         "doc" => {
-            print_api_report_human(&api_report(&path, &project_root, &artifact));
+            print_api_report_human(&file_report(&path, &project_root, &artifact));
         }
         "run" => {
             pool_alloc::mark_run_start();
@@ -4211,9 +4211,194 @@ struct RecordComments {
     fields: BTreeMap<String, String>,
     /// Every field with its type, as written, but for the private ones.
     declared: Vec<(String, String)>,
-    /// `[T]` for a generic record, and its fields as written: a program that only imports the
-    /// module has no type for it to be compiled with.
-    generic: Option<(String, Vec<(String, String)>)>,
+    /// The private fields, which only the module's own functions can give a value.
+    private: Vec<(String, String)>,
+    /// The fields in the order written, each `name: Type` with its `priv`.
+    lines: Vec<(String, String)>,
+    /// `[T]` for a generic record: a program that only imports the module has no type for it to
+    /// be compiled with.
+    generic: Option<String>,
+}
+
+impl RecordComments {
+    /// The record as a program declares it, with what the source says of each field beside it.
+    fn declaration(&self, name: &str) -> String {
+        let mut text = format!("record {name}{}:", self.generic.as_deref().unwrap_or(""));
+        for (field, line) in &self.lines {
+            text.push_str(&format!("\n    {line}"));
+            if let Some(comment) = self.fields.get(field) {
+                text.push_str(&format!("  # {comment}"));
+            }
+        }
+        text
+    }
+
+    /// The call that makes a value, when a program can make one.
+    fn construct(&self, name: &str) -> Option<String> {
+        self.private.is_empty().then(|| {
+            let fields = self
+                .declared
+                .iter()
+                .map(|(field, _)| field.as_str())
+                .collect::<Vec<_>>();
+            format!("{name}({})", fields.join(", "))
+        })
+    }
+}
+
+/// Said where a record has private fields, in place of the call that makes one.
+const MADE_BY_ITS_MODULE: &str = "only by a function of its module, as it has private fields";
+
+/// An enum as a program declares it.
+fn enum_declaration(name: &str, variants: &[String]) -> String {
+    format!("enum {name}:\n    {}", variants.join("\n    "))
+}
+
+/// The call that makes a value of an enum: of the first variant that holds values, or the name of
+/// the first when none does.
+fn enum_construct(variants: &[String]) -> String {
+    let variant = variants
+        .iter()
+        .find(|variant| variant.contains('('))
+        .or(variants.first())
+        .map_or("", String::as_str);
+    let Some((name, _)) = variant.split_once('(') else {
+        return variant.to_owned();
+    };
+    let values = signature_parameters(variant)
+        .iter()
+        .map(|parameter| parameter.split(':').next().unwrap_or_default().trim())
+        .collect::<Vec<_>>();
+    format!("{name}({})", values.join(", "))
+}
+
+/// The parameters between the brackets of `name(a: A, b: B)`, each as written.
+fn signature_parameters(signature: &str) -> Vec<&str> {
+    let inside = signature
+        .split_once('(')
+        .and_then(|(_, rest)| rest.rsplit_once(')'))
+        .map_or("", |(inside, _)| inside);
+    let mut depth = 0usize;
+    inside
+        .split(|character: char| {
+            match character {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0 && character == ','
+        })
+        .map(str::trim)
+        .filter(|parameter| !parameter.is_empty())
+        .collect()
+}
+
+/// The enums `source` declares, as `guion doc --json` has them.
+fn enum_reports(source: &str) -> guion_json::Value {
+    enum_declarations(source)
+        .into_iter()
+        .map(|(name, variants)| {
+            guion_json::json!({
+                "name": name,
+                "declaration": enum_declaration(&name, &variants),
+                "construct": enum_construct(&variants),
+                "variants": variants,
+            })
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+/// Adds the generic records, which an importing program is compiled without.
+fn add_generic_records(
+    report: &mut guion_json::Value,
+    comments: &BTreeMap<String, RecordComments>,
+) {
+    if let Some(records) = report["records"].as_array_mut() {
+        for (name, found) in comments {
+            let Some(generics) = &found.generic else {
+                continue;
+            };
+            records.push(guion_json::json!({
+                "name": name,
+                "type_parameters": generics,
+                "fields": found
+                    .lines
+                    .iter()
+                    .filter_map(|(name, line)| {
+                        let (_, ty) = line.split_once(": ")?;
+                        Some(guion_json::json!({ "name": name, "type": ty }))
+                    })
+                    .collect::<Vec<_>>(),
+            }));
+        }
+    }
+}
+
+/// Adds to each record what its source says: the comments, the declaration, the call that makes
+/// one and which fields are private.
+fn describe_records(report: &mut guion_json::Value, comments: &BTreeMap<String, RecordComments>) {
+    for record in report["records"].as_array_mut().into_iter().flatten() {
+        let Some(name) = record["name"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(found) = comments.get(&name) else {
+            continue;
+        };
+        record["declaration"] = guion_json::json!(found.declaration(&name));
+        if let Some(construct) = found.construct(&name) {
+            record["construct"] = guion_json::json!(construct);
+        }
+        if let Some(summary) = &found.summary {
+            record["summary"] = guion_json::json!(summary);
+        }
+        for field in record["fields"].as_array_mut().into_iter().flatten() {
+            let Some(field_name) = field["name"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some(summary) = found.fields.get(&field_name) {
+                field["summary"] = guion_json::json!(summary);
+            }
+            if found
+                .private
+                .iter()
+                .any(|(private, _)| *private == field_name)
+            {
+                field["private"] = guion_json::json!(true);
+            }
+        }
+    }
+}
+
+/// The declared enums and records of a report: each block as a program would write it, and under
+/// it how a value is made.
+fn declaration_lines(report: &guion_json::Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    for declared in report["enums"].as_array().into_iter().flatten() {
+        lines.extend(declared["declaration"].as_str().map(str::to_owned));
+        let others = declared["variants"]
+            .as_array()
+            .is_some_and(|variants| variants.len() > 1);
+        lines.push(format!(
+            "make one: {}{}",
+            declared["construct"].as_str().unwrap_or("?"),
+            if others { ", or another variant" } else { "" }
+        ));
+    }
+    for record in report["records"].as_array().into_iter().flatten() {
+        let Some(declaration) = record["declaration"].as_str() else {
+            continue;
+        };
+        lines.push(declaration.to_owned());
+        lines.push(format!(
+            "make one: {}",
+            record["construct"].as_str().unwrap_or(MADE_BY_ITS_MODULE)
+        ));
+        if let Some(summary) = record["summary"].as_str() {
+            lines.push(format!("    {summary}"));
+        }
+    }
+    lines
 }
 
 /// The comments of each `pub record`: the block of `#` lines directly above it (the block at the
@@ -4231,14 +4416,11 @@ fn record_comments(source: &str) -> BTreeMap<String, RecordComments> {
         };
         let name = rest.split([':', '[']).next().unwrap_or_default().trim();
         let generic = rest.find('[').map(|at| {
-            (
-                line_brackets(&rest[at..])
-                    .1
-                    .trim()
-                    .trim_end_matches(':')
-                    .to_owned(),
-                Vec::new(),
-            )
+            line_brackets(&rest[at..])
+                .1
+                .trim()
+                .trim_end_matches(':')
+                .to_owned()
         });
         let mut found = RecordComments {
             generic,
@@ -4272,14 +4454,16 @@ fn record_comments(source: &str) -> BTreeMap<String, RecordComments> {
                 above.push(comment);
             }
             if let Some((field, ty)) = code.split_once(':') {
-                if !field.trim().starts_with("priv ") {
-                    found
-                        .declared
-                        .push((field.trim().to_owned(), ty.trim().to_owned()));
-                }
-                if let Some((_, declared)) = &mut found.generic {
-                    declared.push((field.trim().to_owned(), ty.trim().to_owned()));
-                }
+                let (field, ty) = (field.trim(), ty.trim());
+                let (name, fields) = match field.strip_prefix("priv ") {
+                    Some(name) => (name.trim(), &mut found.private),
+                    None => (field, &mut found.declared),
+                };
+                fields.push((name.to_owned(), ty.to_owned()));
+                found
+                    .lines
+                    .push((name.to_owned(), format!("{field}: {ty}")));
+                let field = name;
                 if !above.is_empty() {
                     found
                         .fields
@@ -4472,37 +4656,8 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         });
     }
     let comments = record_comments(&module_text);
-    if let Some(records) = report["records"].as_array_mut() {
-        for (name, found) in &comments {
-            let Some((generics, fields)) = &found.generic else {
-                continue;
-            };
-            records.push(guion_json::json!({
-                "name": name,
-                "type_parameters": generics,
-                "fields": fields
-                    .iter()
-                    .map(|(name, ty)| guion_json::json!({ "name": name, "type": ty }))
-                    .collect::<Vec<_>>(),
-            }));
-        }
-    }
-    for record in report["records"].as_array_mut().into_iter().flatten() {
-        let Some(found) = record["name"].as_str().and_then(|name| comments.get(name)) else {
-            continue;
-        };
-        if let Some(summary) = &found.summary {
-            record["summary"] = guion_json::json!(summary);
-        }
-        for field in record["fields"].as_array_mut().into_iter().flatten() {
-            if let Some(summary) = field["name"]
-                .as_str()
-                .and_then(|name| found.fields.get(name))
-            {
-                field["summary"] = guion_json::json!(summary);
-            }
-        }
-    }
+    add_generic_records(&mut report, &comments);
+    describe_records(&mut report, &comments);
     let deprecations = function_deprecations(&module_text);
     let summaries = function_summaries(&module_text);
     if let Some(functions) = report["functions"].as_array_mut() {
@@ -4524,11 +4679,7 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
     }
     report["python_functions"] = guion_json::json!([]);
     report["builtins"] = guion_json::Value::Array(lsp::module_builtins(name));
-    report["enums"] = enum_declarations(&module_text)
-        .into_iter()
-        .map(|(name, variants)| guion_json::json!({ "name": name, "variants": variants }))
-        .collect::<Vec<_>>()
-        .into();
+    report["enums"] = enum_reports(&module_text);
     // The module's summary: its leading `# std:NAME: ...` comment lines, the first being the
     // one `guion doc --list` shows.
     let summary_prefix = format!("# std:{name}: ");
@@ -4731,15 +4882,26 @@ fn doc_search(words: &[String]) -> Result<String, String> {
                     .map(|(field, ty)| format!("{field}: {ty}"))
                     .collect::<Vec<_>>()
                     .join(", ");
+                let made = record.construct(name);
                 (
-                    format!("{signature}({fields})"),
+                    format!(
+                        "{signature} with fields {fields}; make one: {}",
+                        made.as_deref().unwrap_or(MADE_BY_ITS_MODULE)
+                    ),
                     record.summary.as_deref().unwrap_or_default(),
                 )
             } else if let Some((_, variants)) = enums
                 .iter()
                 .find(|(declared, _)| declared == name && signature.starts_with("enum "))
             {
-                (format!("{signature}: {}", variants.join(" | ")), "")
+                (
+                    format!(
+                        "{signature} with variants {}; make one: {}",
+                        variants.join(", "),
+                        enum_construct(variants)
+                    ),
+                    "",
+                )
             } else {
                 (
                     signature.to_owned(),
@@ -4915,50 +5077,7 @@ fn std_report_text(report: &guion_json::Value) -> String {
             lines.push(format!("    {summary}"));
         }
     }
-    for declared in report["enums"].as_array().into_iter().flatten() {
-        let variants = declared["variants"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(guion_json::Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" | ");
-        lines.push(format!(
-            "enum {}: {variants}",
-            declared["name"].as_str().unwrap_or("?")
-        ));
-    }
-    for record in report["records"].as_array().into_iter().flatten() {
-        let fields = record["fields"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|field| {
-                format!(
-                    "{}: {}",
-                    field["name"].as_str().unwrap_or("?"),
-                    field["type"].as_str().unwrap_or("?")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!(
-            "record {}{}({fields})",
-            record["name"].as_str().unwrap_or("?"),
-            record["type_parameters"].as_str().unwrap_or_default()
-        ));
-        if let Some(summary) = record["summary"].as_str() {
-            lines.push(format!("    {summary}"));
-        }
-        for field in record["fields"].as_array().into_iter().flatten() {
-            if let Some(summary) = field["summary"].as_str() {
-                lines.push(format!(
-                    "    {}: {summary}",
-                    field["name"].as_str().unwrap_or("?")
-                ));
-            }
-        }
-    }
+    lines.extend(declaration_lines(report));
     lines.join("\n")
 }
 
@@ -5018,6 +5137,29 @@ fn api_constant_line(constant: &guion_json::Value) -> String {
     )
 }
 
+/// What `guion doc FILE.gu` reports: the compiled program, and the records and enums the file
+/// itself declares as its source has them. An artifact has no source to read.
+fn file_report(path: &str, project_root: &Path, artifact: &Artifact) -> guion_json::Value {
+    let mut report = api_report(path, project_root, artifact);
+    let source = fs::read_to_string(path).unwrap_or_default();
+    // A file shows all of its functions, so it shows the records that are not exported too.
+    let source = source
+        .lines()
+        .map(|line| {
+            if line.starts_with("record ") || line.starts_with("enum ") {
+                format!("pub {line}\n")
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect::<String>();
+    let comments = record_comments(&source);
+    add_generic_records(&mut report, &comments);
+    describe_records(&mut report, &comments);
+    report["enums"] = enum_reports(&source);
+    report
+}
+
 fn print_api_report_human(report: &guion_json::Value) {
     println!("API for {}", report["source"].as_str().unwrap_or("source"));
     for constant in report["constants"].as_array().into_iter().flatten() {
@@ -5031,6 +5173,9 @@ fn print_api_report_human(report: &guion_json::Value) {
         for function in functions {
             println!("{}", api_function_line(function));
         }
+    }
+    for line in declaration_lines(report) {
+        println!("{line}");
     }
     if let Some(host_functions) = report["host_functions"].as_array() {
         for host in host_functions {

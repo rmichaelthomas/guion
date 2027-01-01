@@ -26,6 +26,9 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
   - A refused connection to the same machine is reported as refused, not as a timeout, and an address such as `::ffff:127.0.0.1` connects.
 - Several tasks of one program that write to the same SQLite database take turns in the order they asked. Where a commit is slow, one that began again at once could keep the others out until their wait ran out (`E_SQLITE_BEGIN`).
 - `guion doc match` explains any keyword, operator, literal or type: what it does, its form and a program that runs. `guion doc --syntax` lists them, `guion doc --search` finds them, and `guion mcp`, `--json` and the editor's hover give the same answers. A word of another language, such as `elif`, gives the Guion form. `guion doc --json NAME` works for a function's name too.
+- A record or an enum declared on one line, as in `record Point(x: Int, y: Int)`, gets an error that shows its block form and how to make a value.
+- Calling a built-in type, as in `FileError("code", "message")` or `Int("5")`, says what to write instead.
+- `guion doc` prints records and enums the way a program declares them, with the call that makes a value. They were printed as `record Point(x: Int, y: Int)`, which does not compile. `guion doc FILE.gu` prints the file's own records and enums, which it left out, and the JSON reports add `declaration` and `construct`.
 
 ## 0.18.0 — 2026-12-31
 

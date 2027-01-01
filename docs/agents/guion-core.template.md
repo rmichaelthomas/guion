@@ -66,6 +66,7 @@ fn test_label() -> Unit:
 ```
 
 - Every parameter and result has a type. `main` returns `Int` (the exit status) or `Unit`.
+- A record's fields and an enum's variants each go on a line of their own; `record Item(name: Text)` is an error. `Item("tea", 3, [])` makes a value.
 - Types: `Int` (any size), `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `List[T]`, `Map[Text, T]`, `Map[Int, T]`, `Set[T]`, tuples `(Int, Text)`, `Option[T]`, `Result[T, E]`, `Json`, your records and enums, and `fn(Int) -> Int`.
 - Locals take their type from the value. An empty list or map needs one written: `let names: List[Text] = []`, `var seen: Map[Text, Int] = {}`.
 - `Int` and `Float64` never convert by themselves: `int_to_float`, `float_to_int`.

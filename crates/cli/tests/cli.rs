@@ -4879,19 +4879,23 @@ fn doc_prints_what_the_source_says_about_a_record() {
             "{text}"
         );
         assert!(
-            text.contains("\n    groups: Capture groups only: `groups[0]` is group 1"),
+            text.contains("\n    groups: List[Option[RegexGroup]]  # Capture groups only: `groups[0]` is group 1"),
             "{text}"
         );
     }
     // Comments above a field.
     let limits = said(&["DocumentLimits"]);
     assert!(
-        limits.contains(": All parts of a package decompressed."),
+        limits.contains("  # All parts of a package decompressed."),
         "{limits}"
     );
     // A generic record is listed, and a file's own heading is not a record's comment.
-    assert!(said(&["std:process"]).contains("record Ready[T]("));
-    assert!(said(&["Ready"]).contains("record Ready[T]("));
+    assert!(said(&["std:process"]).contains(
+        "record Ready[T]:\n    index: Int\n    value: T\nmake one: Ready(index, value)\n"
+    ));
+    assert!(said(&["Ready"]).contains(
+        "record Ready[T]:\n    index: Int\n    value: T\nmake one: Ready(index, value)\n"
+    ));
     let error = said(&["std:http_types"]);
     assert!(!error.contains("\n    std:http_types:"), "{error}");
     let report: guion_json::Value =

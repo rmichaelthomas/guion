@@ -650,7 +650,7 @@ fn symbol_lines(modules: &[String], symbol: &str) -> Result<Vec<String>, String>
         let heading = 2 + usize::from(report["summary"].is_string());
         let mut import = None;
         for line in text.lines().skip(heading) {
-            if line.starts_with(' ') {
+            if line.starts_with(' ') || line.starts_with("make one: ") {
                 lines.push(line.to_owned());
                 continue;
             }

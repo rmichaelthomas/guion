@@ -109,7 +109,8 @@ fn a_name_or_a_word_is_found_in_one_command() {
     for name in ["CellValue", "NumberCell"] {
         let text = guion(&["doc", name]);
         assert!(
-            text.contains("enum CellValue: EmptyCell | NumberCell(number: Float64)"),
+            text.contains("enum CellValue:\n    EmptyCell\n    NumberCell(number: Float64)\n")
+                && text.contains("\nmake one: NumberCell(number), or another variant\n"),
             "{text}"
         );
     }
@@ -206,14 +207,16 @@ fn guion_doc_says_which_import_a_name_needs() {
 fn a_search_shows_the_fields_of_a_record_and_the_variants_of_an_enum() {
     let record = said(&["doc", "--search", "RegexMatch"]);
     assert!(
-        record.contains("std:regex: record RegexMatch(text: Text, start: Int, end: Int, groups: "),
+        record.contains(
+            "std:regex: record RegexMatch with fields text: Text, start: Int, end: Int, groups: "
+        ),
         "{record}"
     );
-    assert!(
-        said(&["doc", "--search", "first_ready"]).contains("record Ready[T](index: Int, value: T)")
-    );
+    assert!(said(&["doc", "--search", "first_ready"]).contains(
+        "record Ready[T] with fields index: Int, value: T; make one: Ready(index, value)"
+    ));
     assert!(said(&["doc", "--search", "CellValue"])
-        .contains("enum CellValue: EmptyCell | NumberCell(number: Float64)"));
+        .contains("enum CellValue with variants EmptyCell, NumberCell(number: Float64)"));
 }
 
 #[test]

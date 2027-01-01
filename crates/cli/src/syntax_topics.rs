@@ -248,7 +248,7 @@ fn main() -> Unit:
         name: "record",
         words: &["."],
         foreign: &["class", "struct", "dataclass", "object", "interface", "self", "this"],
-        text: "Declares a type with named fields. Make one by calling its name, with the fields in order or by name, and read a field with a dot. There are no methods or inheritance: a function takes the record as an argument.",
+        text: "Declares a type with named fields, each on a line of its own: there is no one-line form. Make one by calling its name, with the fields in order or by name, and read a field with a dot. There are no methods or inheritance: a function takes the record as an argument.",
         form: "record NAME:\n    FIELD: TYPE\n    FIELD: TYPE",
         example: r#"record Point:
     x: Int
@@ -269,7 +269,7 @@ fn main() -> Unit:
         name: "enum",
         words: &["variant"],
         foreign: &["union"],
-        text: "Declares a type that is one of several variants, each with its own values or none. Make one with the variant's name and take it apart with `match`. A variant's name belongs to the whole program, so two enums cannot share one.",
+        text: "Declares a type that is one of several variants, each with its own values or none and on a line of its own. Make one with the variant's name and take it apart with `match`. A variant's name belongs to the whole program, so two enums cannot share one.",
         form: "enum NAME:\n    VARIANT(VALUE: TYPE)\n    VARIANT",
         example: r#"enum Shape:
     Square(side: Int)
@@ -742,7 +742,7 @@ fn main() -> Unit:
             "XmlWriter",
         ],
         foreign: &[],
-        text: "Types for something open that only its own module's functions can use: a file, a database or a document. A program writes the name only as the type of a parameter or result. `file_open_lines` gives a `FileReader`, `sqlite_open` a `Db`, `sqlite_begin` a `Transaction`, `toml_parse` a `TomlDocument`, `xml_parse` an `XmlDocument`.",
+        text: "Types for something open that only its own module's functions can use: a file, a database or a document. A program writes the name only as the type of a parameter or result. `file_open_lines` gives a `FileReader`, `sqlite_open` a `Db`, `sqlite_begin` a `Transaction`, `toml_parse` a `TomlDocument`, `xml_parse` an `XmlDocument`; `guion doc --search NAME` shows the others that use a type.",
         form: "fn NAME(document: TomlDocument) -> TYPE:",
         example: r#"import "std:toml"
 

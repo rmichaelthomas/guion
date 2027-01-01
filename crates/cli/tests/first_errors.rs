@@ -220,3 +220,93 @@ fn a_question_mark_on_another_error_type_shows_the_conversion() {
         "{said}"
     );
 }
+
+/// A record or an enum on one line gets its block form, with the names that were written, and the
+/// block is one that compiles.
+#[test]
+fn a_type_declared_on_one_line_shows_the_block() {
+    for (declared, place, help, made) in [
+        (
+            "record Bucket(info: Int, warn: Int, error: Int, max_ms: Int)",
+            "main.gu:1:14: error[E_SYNTAX]: expected `:`; each field of a record goes on a line of its own\n",
+            "    record Bucket:\n        info: Int\n        warn: Int\n        error: Int\n        max_ms: Int\n",
+            "let value = Bucket(0, 0, 0, 0)",
+        ),
+        (
+            "pub record Row: name: Text, by_day: Map[Text, Int], keep: Bool = true  # a row",
+            "main.gu:1:17: error[E_SYNTAX]",
+            "    record Row:\n        name: Text\n        by_day: Map[Text, Int]\n        keep: Bool\n",
+            "let value = Row(\"\", {}, false)",
+        ),
+        (
+            "record Row {\n    name: Text,\n    size: Int,\n}",
+            "main.gu:1:12: error[E_SYNTAX]",
+            "    record Row:\n        name: Text\n        size: Int\n",
+            "let value = Row(\"\", 0)",
+        ),
+        (
+            "enum Shape: Dot | Rect(width: Int, height: Int)",
+            "each variant of an enum goes on a line of its own\n",
+            "    enum Shape:\n        Dot\n        Rect(width: Int, height: Int)\n",
+            "let value = Rect(0, 0)",
+        ),
+        // What was written is no list of fields with types.
+        (
+            "record Pair(left, right)",
+            "main.gu:1:12: error[E_SYNTAX]",
+            "    record Pair:\n        first: Int\n        second: Text\n",
+            "let value = Pair(0, \"\")",
+        ),
+    ] {
+        let main = "\n\nfn main() -> Unit:\n    print(1)\n";
+        let said = Project::new(&[("main.gu", &format!("{declared}{main}"))]).error();
+        assert!(said.contains(place), "{said}");
+        assert!(
+            said.contains(&format!("\nhelp: write it as a block:\n{help}help: ")),
+            "{said}"
+        );
+        assert!(said.contains(&format!("`{made}`")), "{said}");
+        let block = help.lines().map(|line| &line[4..]).collect::<Vec<_>>().join("\n");
+        let fixed = Project::new(&[(
+            "main.gu",
+            &format!("{block}\n\nfn main() -> Unit:\n    {made}\n    print(value)\n"),
+        )]);
+        let (passed, _, said) = fixed.guion(&["check", "main.gu"]);
+        assert!(passed, "{said}");
+    }
+    // Another mistake in a block, or after one, is not taken for this.
+    for source in [
+        "record Row:\n    name Text\n",
+        "record Row\n    name: Text\n",
+        "record Row:\n    name: Text\n\nfn main() -> Unit:\n    let = 3\n",
+    ] {
+        let said = Project::new(&[("main.gu", source)]).error();
+        assert!(!said.contains("write it as a block"), "{said}");
+    }
+}
+
+#[test]
+fn a_built_in_type_that_is_called_says_what_makes_one() {
+    for (call, wanted) in [
+        (
+            "FileError(\"E_X\", \"no\")",
+            "a program cannot make one\nhelp: return an error of your own: `return Err(std_error(",
+        ),
+        ("JsonError()", "need `import \"std:types\"`"),
+        ("Int(\"5\")", "`text_parse_int(text)`"),
+        ("Db()", "`guion doc Db`"),
+    ] {
+        let source = format!("fn main() -> Unit:\n    print({call})\n");
+        let said = Project::new(&[("main.gu", &source)]).error();
+        assert!(said.contains(wanted), "{said}");
+    }
+    for name in guion_compiler::keywords::TYPE_NAMES {
+        let source = format!("fn main() -> Unit:\n    print({name}(1))\n");
+        let said = Project::new(&[("main.gu", &source)]).error();
+        assert!(
+            said.contains(&format!("unknown function `{name}`; it is a"))
+                && !said.contains("did you mean"),
+            "{said}"
+        );
+    }
+}

@@ -271,3 +271,81 @@ fn the_json_form_has_the_topic_and_the_text() {
     assert!(function["text"].as_str().unwrap().contains("json_parse("));
     assert_eq!(function["syntax"].as_array().unwrap().len(), 0);
 }
+
+/// What `guion doc` shows of a record or an enum is what a program would declare, and under it is
+/// how a value is made.
+#[test]
+fn records_and_enums_are_shown_as_they_are_declared() {
+    let folder = Folder::new("declared");
+    let source = "record Box[T]:\n    value: T\n\n# An account.\npub record Account:\n    owner: Text\n    priv cents: Int  # never negative\n\nenum Shape:\n    Dot\n    Rect(width: Int, height: Int)\n\nfn main() -> Unit:\n    print(Box(1).value)\n";
+    std::fs::write(folder.0.join("main.gu"), source).unwrap();
+    let text = folder.said(&["doc", "main.gu"]);
+    assert!(
+        text.contains("\nenum Shape:\n    Dot\n    Rect(width: Int, height: Int)\nmake one: Rect(width, height), or another variant\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nrecord Account:\n    owner: Text\n    priv cents: Int  # never negative\nmake one: only by a function of its module, as it has private fields\n    An account.\n"),
+        "{text}"
+    );
+    let report = folder.json(&["doc", "--json", "main.gu"]);
+    let mut declared = Vec::new();
+    for kind in ["records", "enums"] {
+        for entry in report[kind].as_array().unwrap() {
+            declared.extend(entry["declaration"].as_str().map(str::to_owned));
+        }
+    }
+    assert_eq!(declared.len(), 3);
+    // The declarations are source.
+    let program = format!(
+        "{}\n\nfn main() -> Unit:\n    print(Box(2).value)\n    print(Rect(1, 2))\n",
+        declared.join("\n\n")
+    );
+    std::fs::write(folder.0.join("main.gu"), program).unwrap();
+    assert_eq!(folder.said(&["run", "main.gu"]), "2\nRect(1, 2)\n");
+
+    let module = folder.json(&["doc", "std:pdf", "--json"]);
+    let range = module["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["name"] == "PdfRange")
+        .unwrap();
+    assert_eq!(
+        range["declaration"],
+        "record PdfRange:\n    name: Text\n    start: Int\n    end: Int"
+    );
+    assert_eq!(range["construct"], "PdfRange(name, start, end)");
+    assert_eq!(range["fields"][0]["type"], "Text");
+}
+
+/// No command prints a record or an enum in a one-line form that looks like a declaration.
+#[test]
+fn nothing_is_printed_as_a_one_line_declaration() {
+    let folder = Folder::new("one-line");
+    let mut printed = vec![
+        folder.said(&["doc", "PdfRange"]),
+        folder.said(&["doc", "--search", "PdfRange"]),
+        folder.said(&["doc", "--search", "CellValue"]),
+    ];
+    for module in folder.said(&["doc", "--list"]).lines() {
+        if let Some(module) = module
+            .split_whitespace()
+            .next()
+            .filter(|name| name.starts_with("std:"))
+        {
+            printed.push(folder.said(&["doc", module]));
+        }
+    }
+    for line in printed.iter().flat_map(|text| text.lines()) {
+        for word in ["record ", "enum "] {
+            let declared = line
+                .strip_prefix(word)
+                .or_else(|| line.split_once(&format!(": {word}")).map(|(_, rest)| rest));
+            let Some(rest) = declared.filter(|_| !line.starts_with(' ')) else {
+                continue;
+            };
+            assert!(rest.ends_with(':') || rest.contains(" with "), "{line}");
+        }
+    }
+}

@@ -23,6 +23,7 @@ mod paths;
 mod sets;
 mod text_scan;
 mod tuples;
+mod type_forms;
 use collections::SLICE;
 use missing_imports::std_import_hint;
 use paths::{indexed_container, ON_STACK, SET_PATH};
@@ -8244,6 +8245,8 @@ impl<'a> FnCompiler<'a> {
                         format!("`{name}` is a constant, not a function"),
                         *s,
                     ));
+                } else if let Some(error) = type_forms::type_called(name, *s) {
+                    return Err(error);
                 } else {
                     let mut candidates: Vec<&str> = builtin_catalog::names()
                         .filter(|builtin| {
@@ -10420,6 +10423,10 @@ fn module_scope(program: &Program) -> ModuleScope {
 }
 
 fn parse_program(source: &str, source_id: u32) -> Result<Program, Diagnostic> {
+    parse_tokens(source, source_id).map_err(|error| type_forms::one_line_declaration(source, error))
+}
+
+fn parse_tokens(source: &str, source_id: u32) -> Result<Program, Diagnostic> {
     let tokens = lex(source, source_id)?;
     if let Some(error) = bracket_diagnostic(&tokens) {
         return Err(error);
