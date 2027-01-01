@@ -175,7 +175,10 @@ def run_application(
     app_root = applications_root / name
     delivery_path = app_root / "delivery.json"
     delivery_spec = json.loads(delivery_path.read_text(encoding="utf-8"))
-    with tempfile.TemporaryDirectory(prefix="guion-completion-移動-") as scratch:
+    # Windows may hold the program file of a process that has just ended a moment longer.
+    with tempfile.TemporaryDirectory(
+        prefix="guion-completion-移動-", ignore_cleanup_errors=os.name == "nt"
+    ) as scratch:
         scratch_root = Path(scratch)
         relocated_root = scratch_root / "Moved package – Guion"
         relocated_root.mkdir()

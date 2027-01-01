@@ -122,11 +122,21 @@ fn zip_written_by_guion_is_read_by_python_and_unzip() {
             }),
             "{shown}"
         );
-        let unzip = Command::new("unzip")
-            .args(["-t", archive.to_str().unwrap()])
+        // Windows has no `unzip`; its `tar` is bsdtar, which reads and checks a zip archive.
+        let mut second_reader = if cfg!(windows) {
+            let mut tar = Command::new("tar");
+            tar.arg("-tf");
+            tar
+        } else {
+            let mut unzip = Command::new("unzip");
+            unzip.arg("-t");
+            unzip
+        };
+        let read = second_reader
+            .arg(archive.to_str().unwrap())
             .output()
             .unwrap();
-        assert!(unzip.status.success(), "{unzip:?}");
+        assert!(read.status.success(), "{read:?}");
     }
     // The same tree, the same bytes.
     let again = program("    unwrap(zip_write(\"tree\", \"again.zip\", 6))\n");
@@ -754,11 +764,16 @@ print(zipfile.ZipFile(r + '/tree.zip').comment.decode(), zipfile.ZipFile(r + '/t
         "{seen}"
     );
     assert!(seen.contains("tree comment None"), "{seen}");
-    let unzip = Command::new("unzip")
-        .args(["-z", root.join("mine.zip").to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&unzip.stdout).contains("whole"));
+    // Python has read the archive comment above. `unzip` is a second reader where there is one;
+    // Windows has none, and its `tar` does not show an archive comment.
+    #[cfg(not(windows))]
+    {
+        let unzip = Command::new("unzip")
+            .args(["-z", root.join("mine.zip").to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&unzip.stdout).contains("whole"));
+    }
 }
 
 #[test]

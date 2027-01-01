@@ -35,6 +35,9 @@ def _safe_path(root: Path, relative: Any) -> Path:
     relative_path = Path(relative)
     if relative_path.is_absolute() or ".." in relative_path.parts:
         raise ValueError(f"fixture path must be a normalized relative path: {relative}")
+    # The root is resolved as the candidate is: a temporary folder can be named through a link
+    # (macOS) or by a short name (Windows), and the two forms must not be compared.
+    root = root.resolve()
     candidate = (root / relative).resolve()
     if candidate != root and root not in candidate.parents:
         raise ValueError(f"fixture path escapes the case workspace: {relative}")
@@ -43,6 +46,7 @@ def _safe_path(root: Path, relative: Any) -> Path:
 
 def _prepare_delivery(root: Path, artifact_root: Path | None = None) -> tuple[Path, dict[str, Any]]:
     """Stage only declared distributables into a clean, source-free candidate tree."""
+    root = root.resolve()
     manifest_path = root / "delivery.json"
     if not manifest_path.is_file():
         raise ValueError("candidate project must provide delivery.json")
@@ -237,6 +241,9 @@ def _http_fixtures(fixtures: Any):
                         self._respond()
 
                     def _respond(self):
+                        # A connection closed with unread bytes is reset, and the client then
+                        # can lose the answer, on Windows above all.
+                        self.rfile.read(int(self.headers.get("Content-Length") or 0))
                         fixture_state = state[fixture_name]
                         route_key = self.path.split("?", 1)[0]
                         route = fixture_routes.get(route_key)
@@ -304,7 +311,7 @@ def _http_fixtures(fixtures: Any):
                                         finished()
                                     self.wfile.write(chunk)
                                     self.wfile.flush()
-                        except (BrokenPipeError, ConnectionResetError):
+                        except ConnectionError:
                             pass
                         finally:
                             finished()
@@ -463,7 +470,9 @@ def run_case(
     step_results: list[dict[str, Any]] = []
     http_state: dict[str, Any] = {}
     with tempfile.TemporaryDirectory(
-        prefix="veritas-independent-case-", ignore_cleanup_errors=candidate_uid is not None
+        prefix="veritas-independent-case-",
+        # Windows may hold a file of a process that has just ended a moment longer.
+        ignore_cleanup_errors=candidate_uid is not None or os.name == "nt",
     ) as temp, _http_fixtures(http_fixtures) as (http_substitutions, http_state):
         workspace = Path(temp).resolve()
         candidate_copy = workspace if workspace_root_project else workspace / "candidate"
