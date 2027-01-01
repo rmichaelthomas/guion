@@ -65,3 +65,8 @@ __pycache__/
 node_modules/
 /distribution/npm/*.tgz
 /distribution/linux-static/out/
+
+# Agent trial: only the Markdown of a round is committed (summary, triage, notes). The records,
+# raw agent output and working folders stay local.
+/evaluation/agent-trial/results/*/*
+!/evaluation/agent-trial/results/*/*.md
