@@ -1,4 +1,0 @@
-[project]
-name = "item-service"
-version = "0.1.0"
-entry = "src/main.gu"

@@ -1,0 +1,12 @@
+{"type": "step_start", "part": {"type": "step-start"}}
+{"type": "tool_use", "part": {"type": "tool", "tool": "write", "state": {"status": "completed", "input": {"path": "/tmp/work/hello.txt", "content": "ok\n"}, "output": "Created file successfully: hello.txt"}}}
+{"type": "step_finish", "part": {"type": "step-finish", "reason": "tool-calls", "cost": 0, "tokens": {"input": 3715, "output": 77, "reasoning": 84, "cache": {"read": 1792, "write": 0}}}}
+{"type": "step_start", "part": {"type": "step-start"}}
+{"type": "tool_use", "part": {"type": "tool", "tool": "shell", "state": {"status": "completed", "input": {"command": "command -v guion"}, "output": "/tmp/bin/guion\n"}}}
+{"type": "step_finish", "part": {"type": "step-finish", "reason": "tool-calls", "cost": 0, "tokens": {"input": 4363, "output": 41, "reasoning": 6, "cache": {"read": 1792, "write": 0}}}}
+{"type": "step_start", "part": {"type": "step-start"}}
+{"type": "tool_use", "part": {"type": "tool", "tool": "shell", "state": {"status": "completed", "input": {"command": "guion check ."}, "output": "src/main.gu:2:5: error[E_TYPE_RETURN]: function returns Int, but this expression is Text\n"}}}
+{"type": "step_finish", "part": {"type": "step-finish", "reason": "tool-calls", "cost": 0, "tokens": {"input": 347, "output": 40, "reasoning": 7, "cache": {"read": 5888, "write": 0}}}}
+{"type": "step_start", "part": {"type": "step-start"}}
+{"type": "text", "part": {"type": "text", "text": "Done. `hello.txt` contains `ok`.\n\n- `command -v guion` → `/tmp/bin/guion`\n- `guion check .` → exited with code 1:\n  ```\n  src/main.gu:2:5: error[E_TYPE_RETURN]: function returns Int, but this expression is Text\n  ```"}}
+{"type": "step_finish", "part": {"type": "step-finish", "reason": "stop", "cost": 0, "tokens": {"input": 182, "output": 89, "reasoning": 1, "cache": {"read": 6144, "write": 0}}}}
