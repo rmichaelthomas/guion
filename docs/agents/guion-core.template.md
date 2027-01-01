@@ -6,6 +6,7 @@ Read this first. It is the whole language on one page. Everything else is one co
 guion doc --search WORD       # find a name across every module and built-in
 guion doc std:MODULE          # a module's functions, each with its signature and what it does
 guion doc NAME                # one function, record or enum, such as `guion doc json_parse`
+guion doc match               # any keyword, operator or type: its form and a program that uses it
 ```
 
 The modules are listed at the end of this page (`guion doc --list` prints the same list in full, which is long).

@@ -29,6 +29,7 @@ mod registry;
 mod repl;
 mod scratch;
 mod source_run_cache;
+mod syntax_topics;
 mod templates;
 mod terms;
 mod web;
@@ -84,7 +85,8 @@ inspect    print artifact and function metadata and the effects a program can ha
            --flows lists where labelled record fields can go
 doc        print function, record and external signatures; `doc --search WORD` finds a name,
            `doc std:NAME` prints a standard-library module, `doc --all --json` all of them
-           (`doc --list` is the long full list of modules)
+           (`doc --list` is the long full list of modules); `doc match` explains a keyword,
+           an operator, a literal or a type, and `doc --syntax` lists them
 terms      check what a program can do with data against terms its owner wrote
            (guion terms check|validate; `guion run --terms` holds a run to them;
            see docs/terms.md)
@@ -704,23 +706,16 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             arg == "--all"
                 || arg == "--list"
                 || arg == "--search"
+                || arg == "--syntax"
                 || (arg.starts_with("std:") && !arg.contains('.'))
         })
     {
         return doc_standard_library(&args[1..]);
     }
-    // `guion doc NAME`: a word that names no file is a function or record to look up.
     if command == "doc" {
-        if let [target] = &args[1..] {
-            let word = !target.is_empty()
-                && target
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '_');
-            let symbol_in_a_module = target.starts_with("std:") && target.contains('.');
-            if symbol_in_a_module || (word && !Path::new(target).exists()) {
-                println!("{}", mcp::doc_text(target)?);
-                return Ok(ExitCode::SUCCESS);
-            }
+        if let Some(said) = doc_by_name(&args[1..])? {
+            println!("{said}");
+            return Ok(ExitCode::SUCCESS);
         }
     }
     let mut json_run = false;
@@ -4621,7 +4616,42 @@ fn built_in_type_doc(name: &str) -> Option<&'static str> {
     })
 }
 
-/// `guion doc --search WORD...`: every function, record, enum and built-in whose name or
+/// `guion doc [--json] NAME`: a word that names no file is a function, a record or part of the
+/// language to look up. `None` when the arguments are a file's.
+fn doc_by_name(args: &[String]) -> Result<Option<String>, String> {
+    let json = args.iter().any(|arg| arg == "--json");
+    let words = args
+        .iter()
+        .filter(|arg| *arg != "--json")
+        .cloned()
+        .collect::<Vec<_>>();
+    // `else if` and `not in` are two words.
+    let target = words.join(" ");
+    let word = !target.is_empty()
+        && target
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    let symbol_in_a_module = target.starts_with("std:") && target.contains('.');
+    let topics = syntax_topics::find(&target);
+    if !symbol_in_a_module && (Path::new(&target).exists() || !(word || !topics.is_empty())) {
+        return Ok(None);
+    }
+    let text = mcp::doc_text(&target)?;
+    Ok(Some(if json {
+        guion_json::json!({
+            "schema_version": 1,
+            "kind": "guion_doc_name",
+            "name": target,
+            "text": text,
+            "syntax": syntax_topics::as_json(topics),
+        })
+        .to_string()
+    } else {
+        text
+    }))
+}
+
+/// `guion doc --search WORD...`: every topic of the language, function, record, enum and built-in whose name or
 /// description holds all the words, those whose name does first.
 fn doc_search(words: &[String]) -> Result<String, String> {
     const SHOWN: usize = 40;
@@ -4633,6 +4663,16 @@ fn doc_search(words: &[String]) -> Result<String, String> {
         .ok_or_else(|| "no standard-library root was found".to_owned())?;
     let mut by_name = Vec::new();
     let mut by_summary = Vec::new();
+    // A keyword or sign that is exactly what was searched for comes before everything else.
+    let exact = syntax_topics::find(&words.join(" "));
+    let syntax_line = |topic: &syntax_topics::Topic| {
+        format!(
+            "syntax: {}  (guion doc {})  {}",
+            topic.name,
+            shell_word(topic.name),
+            topic.first_sentence()
+        )
+    };
     let mut consider = |name: &str, line: String, summary: &str| {
         let name = name.to_lowercase();
         if words.iter().all(|word| name.contains(word.as_str())) {
@@ -4644,6 +4684,12 @@ fn doc_search(words: &[String]) -> Result<String, String> {
             }
         }
     };
+    for topic in syntax_topics::all() {
+        if !exact.iter().any(|found| found.name == topic.name) {
+            let names = topic.all_words().collect::<Vec<_>>().join(" ");
+            consider(&names, syntax_line(topic), topic.text);
+        }
+    }
     for (name, signature, summary) in lsp::builtin_entries() {
         let line = format!("built in: {signature}  {summary}");
         consider(&name, line.trim_end().to_owned(), &summary);
@@ -4707,6 +4753,7 @@ fn doc_search(words: &[String]) -> Result<String, String> {
     by_name.append(&mut by_summary);
     // The spreadsheet formula engine's internals share many words with everyday names.
     by_name.sort_by_key(|line| line.starts_with("std:formula"));
+    by_name.splice(0..0, exact.into_iter().map(syntax_line));
     if by_name.is_empty() {
         return Err(format!(
             "nothing is named or described with `{}`",
@@ -4721,7 +4768,19 @@ fn doc_search(words: &[String]) -> Result<String, String> {
     Ok(by_name.join("\n"))
 }
 
-/// `guion doc std:NAME [--json]`, `guion doc --list`, `guion doc --search WORD` and
+/// A name as it is typed in a shell: in quotes when it holds a sign the shell reads itself.
+fn shell_word(name: &str) -> String {
+    if name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || "_-+".contains(character))
+    {
+        name.to_owned()
+    } else {
+        format!("'{name}'")
+    }
+}
+
+/// `guion doc std:NAME [--json]`, `guion doc --list`, `guion doc --syntax [--json]`, `guion doc --search WORD` and
 /// `guion doc --all --json`.
 fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
     let json = args.iter().any(|arg| arg == "--json");
@@ -4738,11 +4797,30 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
         println!("{}", doc_search(&args[1..])?);
         return Ok(ExitCode::SUCCESS);
     }
+    if args.iter().any(|arg| arg == "--syntax") {
+        if args.iter().any(|arg| arg != "--syntax" && arg != "--json") {
+            return Err("usage: guion doc --syntax [--json]".into());
+        }
+        if json {
+            println!(
+                "{}",
+                guion_json::json!({
+                    "schema_version": 1,
+                    "kind": "guion_syntax",
+                    "syntax": syntax_topics::as_json(syntax_topics::all()),
+                })
+            );
+        } else {
+            println!("{}", syntax_topics::listing());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.iter().any(|arg| arg == "--list") {
         if json || all || !targets.is_empty() {
             return Err("usage: guion doc --list".into());
         }
         println!("{}", std_module_list(&known)?);
+        println!("{}", syntax_topics::HOW_TO_LIST);
         return Ok(ExitCode::SUCCESS);
     }
     // `--all` with one module is the whole of that module, which is what is printed anyway.
@@ -4771,13 +4849,14 @@ fn doc_standard_library(args: &[String]) -> Result<ExitCode, String> {
                 "schema_version": 1,
                 "kind": "guion_std_surface",
                 "modules": modules,
+                "syntax": syntax_topics::as_json(syntax_topics::all()),
             })
         );
         return Ok(ExitCode::SUCCESS);
     }
     let [target] = targets.as_slice() else {
         return Err(
-            "usage: guion doc --search WORD | guion doc NAME | guion doc [--json] <std:MODULE|source.gu> | guion doc --all --json | guion doc --list (every module, long)".into(),
+            "usage: guion doc --search WORD | guion doc NAME (a function, a type or a keyword) | guion doc --syntax [--json] | guion doc [--json] <std:MODULE|source.gu> | guion doc --all --json | guion doc --list (every module, long)".into(),
         );
     };
     let name = target.strip_prefix("std:").unwrap_or_default();
@@ -6457,7 +6536,7 @@ fn command_options(command: &str) -> Option<&'static [&'static str]> {
         "fmt" => &["--check"],
         "build" => &["--json", "-o", "--output"],
         "inspect" => &["--json", "--speed", "--grants"],
-        "doc" => &["--json", "--all"],
+        "doc" => &["--json", "--all", "--list", "--search", "--syntax"],
         _ => return None,
     })
 }

@@ -25,6 +25,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
   - Paths in messages, reports, lock files and `guion.toml` are written with `/`, so a project moves between systems. Terms signed with a program's name match it by an absolute path too.
   - A refused connection to the same machine is reported as refused, not as a timeout, and an address such as `::ffff:127.0.0.1` connects.
 - Several tasks of one program that write to the same SQLite database take turns in the order they asked. Where a commit is slow, one that began again at once could keep the others out until their wait ran out (`E_SQLITE_BEGIN`).
+- `guion doc match` explains any keyword, operator, literal or type: what it does, its form and a program that runs. `guion doc --syntax` lists them, `guion doc --search` finds them, and `guion mcp`, `--json` and the editor's hover give the same answers. A word of another language, such as `elif`, gives the Guion form. `guion doc --json NAME` works for a function's name too.
 
 ## 0.18.0 — 2026-12-31
 

@@ -17,6 +17,7 @@ use std::{
 
 mod builtin_catalog;
 mod collections;
+pub mod keywords;
 mod missing_imports;
 mod paths;
 mod sets;
@@ -7347,17 +7348,8 @@ impl<'a> FnCompiler<'a> {
                         Box::new(Type::TaskError),
                     ));
                 }
-                if matches!(
-                    name.as_str(),
-                    "channel"
-                        | "send"
-                        | "receive"
-                        | "close"
-                        | "first_ready"
-                        | "first_ready_within"
-                        | "first_value"
-                        | "first_value_within"
-                ) && !self.visible_functions.contains_key(name)
+                if keywords::CHANNEL_CALLS.contains(&name.as_str())
+                    && !self.visible_functions.contains_key(name)
                     && !self.locals.contains_key(name)
                 {
                     if !keywords.is_empty() {
@@ -7380,7 +7372,7 @@ impl<'a> FnCompiler<'a> {
                     }
                     return self.channel_builtin(name, args, expected, *s);
                 }
-                if matches!(name.as_str(), "start" | "wait" | "wait_within")
+                if keywords::TASK_CALLS.contains(&name.as_str())
                     && !self.visible_functions.contains_key(name)
                     && !self.locals.contains_key(name)
                 {
@@ -7480,7 +7472,7 @@ impl<'a> FnCompiler<'a> {
                     }
                     return Ok(Type::Result(item, Box::new(Type::TaskError)));
                 }
-                if name == "try_parallel_map" {
+                if name == keywords::FAN_OUT_CALL {
                     if args.len() != 3 {
                         return Err(diagnostic("E_CALL_ARITY", "try_parallel_map expects a list, a unary function name, and Workers limits", *s));
                     }

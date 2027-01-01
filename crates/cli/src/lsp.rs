@@ -4,6 +4,8 @@
 //! the compiler, hover, go to definition, completion and formatting. It reads and writes only
 //! the protocol: it never runs the program being edited.
 
+use crate::syntax_topics;
+use guion_compiler::keywords::{CONSTRUCTORS, KEYWORDS, TYPE_NAMES};
 use guion_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -11,11 +13,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const KEYWORDS: &[&str] = &[
-    "fn", "let", "var", "set", "if", "else", "while", "for", "in", "return", "break", "continue",
-    "match", "record", "enum", "pub", "priv", "import", "true", "false", "not", "and", "or",
-    "range",
-];
+/// The forms of a `for` header, which are written as calls.
+const FOR_FORMS: [&str; 2] = ["range", "enumerate"];
+
+/// Keywords that are far more often the name of a variable, which hover has nothing to say of.
+const USUALLY_NAMES: [&str; 4] = ["label", "labelled", "host", "python"];
 
 struct Builtin {
     name: String,
@@ -281,10 +283,13 @@ fn hover_text(text: &str, word: &str) -> Option<String> {
             builtin_signature(builtin)
         ));
     }
-    if KEYWORDS.contains(&word) {
-        return Some(format!("`{word}` is a Guion keyword"));
+    let of_the_language = [KEYWORDS, CONSTRUCTORS, TYPE_NAMES, &FOR_FORMS]
+        .iter()
+        .any(|words| words.contains(&word));
+    if !of_the_language || USUALLY_NAMES.contains(&word) {
+        return None;
     }
-    None
+    syntax_topics::text(word).map(|text| format!("```text\n{text}\n```"))
 }
 
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
@@ -405,7 +410,7 @@ fn completion_items(text: &str) -> Vec<Value> {
             );
         }
     }
-    for keyword in KEYWORDS {
+    for keyword in KEYWORDS.iter().chain(&FOR_FORMS) {
         if seen.insert((*keyword).to_owned()) {
             items.push(json!({"label": keyword, "kind": 14}));
         }

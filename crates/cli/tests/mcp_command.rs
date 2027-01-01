@@ -209,6 +209,11 @@ fn reference_and_doc() {
         !is_error && builtin.contains("args() -> List[Text]"),
         "{builtin}"
     );
+    for name in ["match", "for", "?", "json_parse", "--syntax"] {
+        let (topic, is_error) = server.tool("guion_doc", json!({"name": name}));
+        assert!(!is_error, "{topic}");
+        assert_eq!(topic.trim_end(), server.cli(&["doc", name]).trim_end());
+    }
     let (unknown, is_error) = server.tool("guion_doc", json!({"name": "std:nope"}));
     assert!(is_error && unknown.contains("std:json"));
     let (unknown, is_error) = server.tool("guion_doc", json!({"name": "no_such_name"}));

@@ -4,6 +4,7 @@
 //! runs no program.
 
 use crate::scratch::ScratchDir;
+use crate::syntax_topics;
 use guion_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -206,8 +207,8 @@ fn tools() -> Value {
         tool("guion_reference", &reference, json!({
             "section": {"type": "string", "description": "A heading of the full or the core reference, or `full`; omit for the core."}
         })),
-        tool("guion_doc", "Signatures from the standard library, as `guion doc std:MODULE` prints them. With no argument, lists the modules.", json!({
-            "name": {"type": "string", "description": "A module (`std:json`), a symbol in it (`std:json.json_parse`), or a symbol alone (`json_parse`, `len`)."}
+        tool("guion_doc", "Signatures from the standard library, as `guion doc std:MODULE` prints them, and the language's keywords, operators, literals and types, each with its form and an example. With no argument, lists the modules.", json!({
+            "name": {"type": "string", "description": "A module (`std:json`), a symbol in it (`std:json.json_parse`), a symbol alone (`json_parse`, `len`), a keyword or form (`match`, `for`, `?`, `List[T]`), or `--syntax` for the list of those."}
         })),
         tool("guion_check", "Compile a program without running it and return the report `guion check --json` prints: `guion_check_report`, or `guion_diagnostic` with a code, line and column. Give `source` or `path`. With `path`, as with `guion check`, path dependencies edited since they were installed are refreshed first.", json!({
             "source": {"type": "string", "description": "A whole program. It can import std: modules, not local files."},
@@ -547,8 +548,22 @@ fn doc(wanted: Option<&str>) -> Output {
         .collect::<Vec<_>>()
         .join("\n");
     let Some(wanted) = wanted else {
-        return Output::done(listing);
+        return Output::done(format!("{listing}\n{}", syntax_topics::HOW_TO_LIST));
     };
+    if wanted == "--syntax" {
+        return Output::done(syntax_topics::listing());
+    }
+    let named = named_doc(wanted, modules, &listing);
+    // What a word means in the language comes after the function, record or module of that name.
+    match syntax_topics::text(wanted) {
+        Some(syntax) if named.is_error => Output::done(syntax),
+        Some(syntax) => Output::done(format!("{}\n\n{syntax}", named.text)),
+        None => named,
+    }
+}
+
+/// What `guion doc NAME` says of a module, or of a function, record or enum in one or built in.
+fn named_doc(wanted: &str, modules: Vec<String>, listing: &str) -> Output {
     let bare = wanted.strip_prefix("std:").unwrap_or(wanted);
     let (module, symbol) = match bare.split_once('.') {
         Some((module, symbol)) => (Some(module), Some(symbol)),
@@ -580,7 +595,7 @@ fn doc(wanted: Option<&str>) -> Output {
             None => match crate::built_in_type_doc(symbol) {
                 Some(text) => Output::done(text.to_owned()),
                 None => Output::failed(format!(
-                    "no function, record or enum named `{symbol}` was found; `guion doc --search {symbol}` looks for it in names and descriptions"
+                    "no function, record, enum or keyword named `{symbol}` was found; `guion doc --search {symbol}` looks for it in names and descriptions"
                 )),
             },
         },
