@@ -48,7 +48,8 @@ fn prepare_installed_core(root: &Path, clean_path: &Path) -> PathBuf {
     let shared = root.join("share/guion");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&shared).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_guion"), bin.join("guion")).unwrap();
+    let guion = bin.join(format!("guion{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_guion"), &guion).unwrap();
     let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../language/stdlib");
     copy_tree(&stdlib, &shared.join("stdlib"));
     fs::create_dir_all(clean_path).unwrap();
@@ -59,7 +60,7 @@ fn prepare_installed_core(root: &Path, clean_path: &Path) -> PathBuf {
             std::os::unix::fs::symlink(candidate, clean_path.join(tool)).unwrap();
         }
     }
-    bin.join("guion")
+    guion
 }
 
 fn invoke(guion: &Path, args: &[&str], directory: &Path, path: &Path) -> Output {
@@ -309,7 +310,12 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
     let metadata: Value =
         guion_json::from_slice(&fs::read(package.join("PACKAGE.json")).unwrap()).unwrap();
     let app_id = metadata["application"]["id"].as_str().unwrap();
-    let launched = Command::new(prefix.join("bin").join(app_id))
+    let installed_command = prefix.join("bin").join(if cfg!(windows) {
+        format!("{app_id}.cmd")
+    } else {
+        app_id.to_owned()
+    });
+    let launched = Command::new(&installed_command)
         .current_dir(fixture.path())
         .env("PATH", &clean_path)
         .env_remove("GUION_PYTHON")
@@ -322,7 +328,6 @@ fn installed_core_completes_new_repair_format_lint_build_package_install_and_run
         String::from_utf8_lossy(&launched.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&launched.stdout), "hello Guion\n");
-    let installed_command = prefix.join("bin").join(app_id);
     fs::write(&installed_command, "keep unrelated command\n").unwrap();
     let protected = invoke(
         &guion,

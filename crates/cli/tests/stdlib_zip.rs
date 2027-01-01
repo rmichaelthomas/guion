@@ -1,7 +1,8 @@
 //! `std:zip` and the compressed and pax forms of `std:tar` (artifact format 99).
 //!
 //! Archives that an outside implementation made, or must be able to read, come from `python3`
-//! (`zipfile`, `tarfile`) and from the system `zip`, `unzip` and `tar`.
+//! (`zipfile`, `tarfile`) and from the system `zip`, `unzip` and `tar`. Windows has no `zip`, so
+//! there the two archives Info-ZIP makes for these tests come from `fixtures/zip`.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -46,7 +47,7 @@ fn ok(output: &Output) -> String {
 
 fn python(script: &str, args: &[&str]) -> String {
     let output = Command::new("python3")
-        .args(["-I", "-c", script])
+        .args(["-X", "utf8", "-I", "-c", script])
         .args(args)
         .output()
         .expect("python3 starts");
@@ -56,6 +57,22 @@ fn python(script: &str, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Archives `file` in `root` with Info-ZIP's `zip`, or takes the archive it made of the same file.
+fn info_zip(root: &std::path::Path, archive: &str, options: &[&str], file: &str, made: &[u8]) {
+    if cfg!(windows) {
+        std::fs::write(root.join(archive), made).unwrap();
+        return;
+    }
+    let status = Command::new("/usr/bin/zip")
+        .current_dir(root)
+        .arg("-q")
+        .args(options)
+        .args([archive, file])
+        .status()
+        .expect("zip starts");
+    assert!(status.success());
 }
 
 const HEAD: &str = "import \"std:compress\"\nimport \"std:zip\"\nimport \"std:tar\"\nimport \"std:types\"\nimport \"std:encoding\"\nimport \"std:text\"\n\n";
@@ -97,12 +114,29 @@ fn zip_written_by_guion_is_read_by_python_and_unzip() {
             "import zipfile,sys\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\nprint(sorted((i.filename,i.file_size,oct(i.external_attr>>16)) for i in z.infolist()))\nassert z.read('a.txt')==b'hello\\n'\nassert z.read('sub/big.bin')==b'\\x07'*300000\nassert z.read('sub/caf\\u00e9.txt')==b'unicode'",
             &[archive.to_str().unwrap()],
         );
-        assert!(shown.contains("'a.txt', 6, '0o100755'"), "{shown}");
-        let unzip = Command::new("unzip")
-            .args(["-t", archive.to_str().unwrap()])
+        assert!(
+            shown.contains(if cfg!(windows) {
+                "'a.txt', 6, '0o100644'"
+            } else {
+                "'a.txt', 6, '0o100755'"
+            }),
+            "{shown}"
+        );
+        // Windows has no `unzip`; its `tar` is bsdtar, which reads and checks a zip archive.
+        let mut second_reader = if cfg!(windows) {
+            let mut tar = Command::new("tar");
+            tar.arg("-tf");
+            tar
+        } else {
+            let mut unzip = Command::new("unzip");
+            unzip.arg("-t");
+            unzip
+        };
+        let read = second_reader
+            .arg(archive.to_str().unwrap())
             .output()
             .unwrap();
-        assert!(unzip.status.success(), "{unzip:?}");
+        assert!(read.status.success(), "{read:?}");
     }
     // The same tree, the same bytes.
     let again = program("    unwrap(zip_write(\"tree\", \"again.zip\", 6))\n");
@@ -153,12 +187,13 @@ with zipfile.ZipFile(r + '/py-lzma.zip', 'w', zipfile.ZIP_LZMA) as z:
     );
     // The `zip` tool: encrypted entries and a symbolic link.
     std::fs::write(root.join("secret.txt"), "top secret text").unwrap();
-    let status = Command::new("zip")
-        .current_dir(&root)
-        .args(["-q", "-P", "hunter2", "enc.zip", "secret.txt"])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    info_zip(
+        &root,
+        "enc.zip",
+        &["-P", "hunter2"],
+        "secret.txt",
+        include_bytes!("fixtures/zip/encrypted.zip"),
+    );
     let source = program(
         r#"    for name in ["py-deflate.zip", "py-stored.zip", "py-zip64.zip", "py-descriptor.zip"]:
         match zip_extract(name, "x-" + name):
@@ -261,7 +296,10 @@ def link(name, target):
 make('dotdot.zip', [('fine.txt', 'x'), ('../evil.txt', 'x')])
 make('dotdot-mid.zip', [('a/../../evil.txt', 'x')])
 make('absolute.zip', [('/tmp/guion-zip-absolute-evil.txt', 'x')])
-make('backslash.zip', [('a\\b.txt', 'x')])
+# `ZipInfo` itself turns a backslash into a slash on Windows.
+backslash = zipfile.ZipInfo('a.txt')
+backslash.filename = 'a\\b.txt'
+make('backslash.zip', [(backslash, 'x')])
 make('symlink-up.zip', [link('l', '../outside')])
 make('symlink-abs.zip', [link('l', '/etc')])
 make('safe-link.zip', [('real.txt', 'real'), link('alias', 'real.txt')])
@@ -598,12 +636,13 @@ fn zip_names_from_info_zip_are_read_as_utf8_and_a_unicode_path_field_wins() {
     let scratch = Scratch::new("zip-names");
     let root = scratch.root();
     std::fs::write(root.join("caf\u{e9}.txt"), "x").unwrap();
-    let made = Command::new("/usr/bin/zip")
-        .args(["-q", "info.zip", "caf\u{e9}.txt"])
-        .current_dir(&root)
-        .output()
-        .expect("zip starts");
-    assert!(made.status.success());
+    info_zip(
+        &root,
+        "info.zip",
+        &[],
+        "caf\u{e9}.txt",
+        include_bytes!("fixtures/zip/utf8-name.zip"),
+    );
     python(
         r#"
 import zipfile, struct, zlib, sys
@@ -645,12 +684,16 @@ fn zip_comments_are_read_and_written_in_both_directions() {
         r#"
 import zipfile, struct, zlib, sys
 r = sys.argv[1]
+def unix(name):
+    i = zipfile.ZipInfo(name)
+    i.create_system = 3
+    return i
 with zipfile.ZipFile(r + '/py.zip', 'w') as z:
-    z.writestr(zipfile.ZipInfo('a.txt'), 'a')
+    z.writestr(unix('a.txt'), 'a')
     z.filelist[-1].comment = b'first comment'
-    z.writestr(zipfile.ZipInfo('b.txt'), 'b')
+    z.writestr(unix('b.txt'), 'b')
     z.filelist[-1].comment = 'café 中文'.encode()
-    z.writestr(zipfile.ZipInfo('c.txt'), 'c')
+    z.writestr(unix('c.txt'), 'c')
     z.comment = 'archive é comment'.encode()
 # a 0x6375 field beside CP437 bytes on a DOS-made entry
 comment = 'café'.encode()
@@ -721,11 +764,16 @@ print(zipfile.ZipFile(r + '/tree.zip').comment.decode(), zipfile.ZipFile(r + '/t
         "{seen}"
     );
     assert!(seen.contains("tree comment None"), "{seen}");
-    let unzip = Command::new("/usr/bin/unzip")
-        .args(["-z", root.join("mine.zip").to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&unzip.stdout).contains("whole"));
+    // Python has read the archive comment above. `unzip` is a second reader where there is one;
+    // Windows has none, and its `tar` does not show an archive comment.
+    #[cfg(not(windows))]
+    {
+        let unzip = Command::new("unzip")
+            .args(["-z", root.join("mine.zip").to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&unzip.stdout).contains("whole"));
+    }
 }
 
 #[test]
@@ -798,7 +846,8 @@ fn zip_writes_bzip2_and_lzma_entries_and_tar_bzip2_xz_are_read_by_other_tools() 
     }
     // macOS's unzip stops at PK 4.5 (no bzip2 or lzma); bsdtar reads both.
     for name in ["bzip2.zip", "lzma.zip"] {
-        let t = Command::new("bsdtar")
+        // The `tar` of Windows is bsdtar.
+        let t = Command::new(if cfg!(windows) { "tar" } else { "bsdtar" })
             .args(["-xOf", root.join(name).to_str().unwrap(), "a.txt"])
             .output()
             .unwrap_or_else(|e| panic!("bsdtar (libarchive) is needed to read {name}: {e}"));

@@ -10,6 +10,16 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - `len` on an `Array` says to use `array_shape` or `array_to_list`, and the core reference has a short section on arrays.
 - Constructing a `StdError` with the wrong number of arguments names `std_error(code, message)`, as the core reference now does.
 - The core reference, the agent skill and the command's help point to `guion doc --search WORD` and `guion doc std:MODULE` first; `guion doc --list` is the long full list.
+- Windows: fixes for the faults the first full test run found. The whole suite then ran on Windows with 3,594 tests passing; the last three failures were in tests and passed in a further run ([known issue 72](docs/known-issues.md)).
+  - A larger program, `std:formula` and `guion doc --all` no longer end with a stack overflow: the main thread's stack is 64 MiB, where it was 1 MiB.
+  - Random bytes work (keys, sessions, upload names, encrypted Parquet files), from the system's own generator. They failed with `E_ENTROPY_UNAVAILABLE`, which also stopped the server of the `web` package at start.
+  - A large function in machine code no longer ends the program with an access violation.
+  - `guion package`, `guion verify-package` and `guion install` work: an app's folder holds `guion.exe` and `run.cmd`, and `guion install` writes `bin\NAME.cmd`. A project with a `[python]` table is refused.
+  - `fs_disk_usage`, `fs_free_space` and `fs_make_link` work, and so do local dates. Links need Developer Mode or an administrator.
+  - Zip and tar archives are written with `/` in entry names, links in them are extracted, and an entry name with a `\`, a drive or a `..` is refused as on other systems.
+  - Paths in messages, reports, lock files and `guion.toml` are written with `/`, so a project moves between systems. Terms signed with a program's name match it by an absolute path too.
+  - A refused connection to the same machine is reported as refused, not as a timeout, and an address such as `::ffff:127.0.0.1` connects.
+- Several tasks of one program that write to the same SQLite database take turns in the order they asked. Where a commit is slow, one that began again at once could keep the others out until their wait ran out (`E_SQLITE_BEGIN`).
 
 ## 0.18.0 — 2026-12-31
 

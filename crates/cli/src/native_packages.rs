@@ -702,7 +702,7 @@ pub(crate) fn portable_path(project: &Path, target: &Path) -> String {
     if relative.as_os_str().is_empty() {
         ".".into()
     } else {
-        relative.display().to_string()
+        crate::package_host::slash_path(&relative)
     }
 }
 

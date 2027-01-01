@@ -63,6 +63,21 @@ fn put_rows(kind: Text, path: Text, rows: Int) -> Result[Int, StdError]:
         return Ok(rows)
     return frame_write_json(sized(rows), path, "records")
 
+# Windows has no permission bits: there the tests check everything but them.
+fn has_modes() -> Bool:
+    let _made = fs_make_dir(dir())
+    match fs_mode(dir()):
+        Ok(_bits):
+            return true
+        Err(problem):
+            assert(problem.code == "R_FILE_UNSUPPORTED")
+            return false
+
+fn has_mode(path: Text, bits: Int) -> Bool:
+    if has_modes():
+        return mode_of(path) == bits
+    return true
+
 fn mode_of(path: Text) -> Int:
     match fs_mode(path):
         Ok(bits):
@@ -80,6 +95,8 @@ fn size_of(path: Text) -> Int:
             return 0
 
 fn set_mode(path: Text, bits: Int) -> Unit:
+    if not has_modes():
+        return no_result()
     match fs_set_mode(path, bits):
         Ok(_done):
             return no_result()
@@ -92,10 +109,10 @@ fn check_kind_keeps_mode(kind: Text) -> Unit:
     assert(is_ok(put(kind, path)))
     set_mode(path, 384)
     assert(is_ok(put(kind, path)))
-    assert(mode_of(path) == 384)
+    assert(has_mode(path, 384))
     set_mode(path, 493)
     assert(is_ok(put(kind, path)))
-    assert(mode_of(path) == 493)
+    assert(has_mode(path, 493))
 
 fn check_kind_writes_through_a_link(kind: Text) -> Unit:
     let real = clean("real_" + kind)
@@ -120,6 +137,8 @@ fn check_kind_writes_through_a_link(kind: Text) -> Unit:
 fn check_kind_refuses_a_read_only_file(kind: Text) -> Unit:
     let path = clean("ro_" + kind)
     assert(is_ok(put(kind, path)))
+    if not has_modes():
+        return no_result()
     let before = size_of(path)
     set_mode(path, 292)
     match put(kind, path):
@@ -127,7 +146,7 @@ fn check_kind_refuses_a_read_only_file(kind: Text) -> Unit:
             assert(false)
         Err(_problem):
             assert(true)
-    assert(mode_of(path) == 292)
+    assert(has_mode(path, 292))
     assert(size_of(path) == before)
     set_mode(path, 420)
 
@@ -296,7 +315,7 @@ fn check_kind_missing_folder(kind: Text) -> Unit:
     assert(not text_contains(message, "1000"))
     assert(not text_contains(message, "left by writes"))
     assert(text_contains(message, "R_FILE_WRITE"))
-    assert(text_contains(message, "No such file"))
+    assert(text_contains(message, "No such file") or text_contains(message, "cannot find the path"))
 
 fn test_hdf5_in_a_missing_folder_says_so() -> Unit:
     check_kind_missing_folder("hdf5")
@@ -309,6 +328,9 @@ fn test_json_in_a_missing_folder_says_so() -> Unit:
 
 fn check_kind_read_only_folder(kind: Text) -> Unit:
     let folder = fresh_folder("ro_folder_" + kind)
+    if not has_modes():
+        let _unused = fs_remove_all(folder)
+        return no_result()
     assert(is_ok(fs_set_mode(folder, 0o555)))
     let message = message_of(put(kind, folder + "o." + kind))
     let _unlocked = fs_set_mode(folder, 0o755)
@@ -351,10 +373,15 @@ fn check_kind_failed_write_through_a_link_leaves_the_target(kind: Text) -> Unit:
     assert(is_ok(put(kind, real)))
     let before = text_of_bytes(real)
     assert(is_ok(fs_make_link("real/o." + kind, folder + "link." + kind)))
-    assert(is_ok(fs_set_mode(folder + "real", 0o555)))
-    let result = put_rows(kind, folder + "link." + kind, 400)
-    let _unlocked = fs_set_mode(folder + "real", 0o755)
-    assert(message_of(result) != "")
+    if has_modes():
+        assert(is_ok(fs_set_mode(folder + "real", 0o555)))
+        let result = put_rows(kind, folder + "link." + kind, 400)
+        let _unlocked = fs_set_mode(folder + "real", 0o755)
+        assert(message_of(result) != "")
+    # The same through a link to a folder, which no write can replace.
+    assert(is_ok(fs_make_link("real", folder + "folder." + kind)))
+    assert(message_of(put_rows(kind, folder + "folder." + kind, 400)) != "")
+    assert(is_link(folder + "folder." + kind))
     assert(text_of_bytes(real) == before)
     assert(is_link(folder + "link." + kind))
     assert(len(pieces_in(folder + "real")) == 0)
@@ -465,11 +492,11 @@ fn test_the_piece_of_a_private_file_is_private() -> Unit:
     assert(is_ok(write_text(path, "old")))
     set_mode(path, 0o600)
     let open = unwrap(partial_open(path))
-    assert(mode_of(only_piece(folder)) == 0o600)
+    assert(has_mode(only_piece(folder), 0o600))
     assert(is_ok(partial_write(open, "new")))
-    assert(mode_of(only_piece(folder)) == 0o600)
+    assert(has_mode(only_piece(folder), 0o600))
     assert(is_ok(partial_finish(open)))
-    assert(mode_of(path) == 0o600)
+    assert(has_mode(path, 0o600))
     assert(text_of(path) == "new")
     let _gone = fs_remove_all(folder)
 
@@ -480,7 +507,7 @@ fn test_the_piece_of_an_executable_file_has_its_mode() -> Unit:
     assert(is_ok(write_text(path, "old")))
     set_mode(path, 0o750)
     let open = unwrap(partial_open(path))
-    assert(mode_of(only_piece(folder)) == 0o750)
+    assert(has_mode(only_piece(folder), 0o750))
     partial_abandon(open)
     let _gone = fs_remove_all(folder)
 
@@ -489,12 +516,14 @@ fn test_the_piece_of_a_new_file_has_the_mode_the_file_will_have() -> Unit:
     let folder = fresh_folder("new_piece")
     let path = folder + "o.bin"
     let open = unwrap(partial_open(path))
-    let piece_mode = mode_of(only_piece(folder))
-    assert(piece_mode % 64 <= 6 * 8 + 6)
-    assert((piece_mode // 512) == 0)
+    var piece_mode = 0
+    if has_modes():
+        set piece_mode = mode_of(only_piece(folder))
+        assert(piece_mode % 64 <= 6 * 8 + 6)
+        assert((piece_mode // 512) == 0)
     assert(is_ok(partial_write(open, "x")))
     assert(is_ok(partial_finish(open)))
-    assert(mode_of(path) == piece_mode)
+    assert(has_mode(path, piece_mode))
     let _gone = fs_remove_all(folder)
 
 # ---- the piece is checked before it is put in place ------------------------------------------------------------------------------
@@ -537,7 +566,7 @@ fn test_a_piece_that_was_swapped_for_a_link_is_not_put_in_place() -> Unit:
     assert(is_err_of_unit_std(partial_finish(open)))
     assert(text_of(path) == "old")
     assert(text_of(folder + "secret.txt") == "SECRET")
-    assert(mode_of(folder + "secret.txt") == 0o600)
+    assert(has_mode(folder + "secret.txt", 0o600))
     assert(is_link(piece))
     assert(not is_link(path))
     let _gone = fs_remove_all(folder)

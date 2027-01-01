@@ -1,9 +1,12 @@
 //! `fs_disk_usage`, `fs_free_space` and `fs_is_link` in `std:fs` (artifact format 91): on-disk size
 //! like `du`, free space like `df`, and a link test that does not follow the link.
 
+#[path = "common/links.rs"]
+mod links;
 #[path = "common/older_ops.rs"]
 mod older_ops;
 
+use links::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -62,6 +65,20 @@ fn run_from_elsewhere(scratch: &Scratch, source: &str) -> Output {
     run_with_root(scratch, &scratch.root(), source)
 }
 
+/// Asserts that `usage` is what the entries of the flat folder `path` take: what `du` says, or on
+/// Windows, where the `du` a machine may have counts differently, at least the bytes written and
+/// at most a cluster more for each file and a little for the folder.
+fn assert_as_du(usage: u64, path: &Path, written: u64) {
+    if cfg!(windows) {
+        assert!(
+            (written..written + 256 * 1024).contains(&usage),
+            "{usage} for {written}"
+        );
+    } else {
+        assert_eq!(usage, du_bytes(path));
+    }
+}
+
 fn du_bytes(path: &Path) -> u64 {
     let output = Command::new("du").arg("-sk").arg(path).output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -82,6 +99,15 @@ fn first_int(output: &Output) -> u64 {
 fn disk_usage_of_sparse_file_is_below_its_size() {
     let scratch = Scratch::new("sparse");
     let file = std::fs::File::create(scratch.root().join("disk.img")).unwrap();
+    if cfg!(windows) {
+        // A file on NTFS is sparse only when it is marked so.
+        let marked = Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(scratch.root().join("disk.img"))
+            .output()
+            .unwrap();
+        assert!(marked.status.success(), "{marked:?}");
+    }
     file.set_len(100 * 1024 * 1024).unwrap();
     drop(file);
     let output = run_from_elsewhere(
@@ -114,7 +140,7 @@ fn main() -> Int:
     );
     let usage = first_int(&output);
     assert!(usage >= 262_144, "{usage}");
-    assert_eq!(usage, du_bytes(&scratch.root().join("d")));
+    assert_as_du(usage, &scratch.root().join("d"), 262_144);
 }
 
 #[test]
@@ -133,10 +159,9 @@ fn main() -> Int:
     );
     let usage = first_int(&output);
     assert!(usage < 2 * 1_048_576, "{usage}");
-    assert_eq!(usage, du_bytes(&scratch.root().join("d")));
+    assert_as_du(usage, &scratch.root().join("d"), 1_048_576);
 }
 
-#[cfg(unix)]
 #[test]
 fn disk_usage_does_not_follow_links() {
     let scratch = Scratch::new("nofollow");
@@ -144,7 +169,7 @@ fn disk_usage_does_not_follow_links() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("big.bin"), vec![0x11u8; 4 * 1_048_576]).unwrap();
     std::fs::create_dir_all(scratch.root().join("d")).unwrap();
-    std::os::unix::fs::symlink(&outside, scratch.root().join("d/out")).unwrap();
+    symlink(&outside, scratch.root().join("d/out")).unwrap();
     let output = run_from_elsewhere(
         &scratch,
         r#"import "std:fs"
@@ -158,13 +183,12 @@ fn main() -> Int:
     assert!(outside.join("big.bin").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn disk_usage_of_a_link_path_is_the_link_itself() {
     let scratch = Scratch::new("linkpath");
     std::fs::create_dir_all(scratch.root().join("d")).unwrap();
     std::fs::write(scratch.root().join("d/a.bin"), vec![0x22u8; 1_048_576]).unwrap();
-    std::os::unix::fs::symlink("d", scratch.root().join("dlink")).unwrap();
+    symlink("d", scratch.root().join("dlink")).unwrap();
     let output = run_from_elsewhere(
         &scratch,
         r#"import "std:fs"
@@ -181,13 +205,12 @@ fn main() -> Int:
     assert_eq!(lines[1], "true");
 }
 
-#[cfg(unix)]
 #[test]
 fn is_link_false_for_file_directory_and_missing() {
     let scratch = Scratch::new("islink");
     std::fs::write(scratch.root().join("f.txt"), "x").unwrap();
     std::fs::create_dir_all(scratch.root().join("d")).unwrap();
-    std::os::unix::fs::symlink("f.txt", scratch.root().join("l")).unwrap();
+    symlink("f.txt", scratch.root().join("l")).unwrap();
     let output = run_from_elsewhere(
         &scratch,
         r#"import "std:fs"
@@ -220,9 +243,8 @@ fn main() -> Int:
     assert_eq!(stdout(&output), "false\nfalse\n");
 }
 
-#[cfg(unix)]
 #[test]
-fn free_space_matches_statvfs() {
+fn free_space_matches_what_the_system_says() {
     let scratch = Scratch::new("free");
     let output = run_from_elsewhere(
         &scratch,
@@ -233,14 +255,31 @@ fn main() -> Int:
 "#,
     );
     let reported = first_int(&output) as f64;
-    let c_path = std::ffi::CString::new(scratch.root().to_str().unwrap()).unwrap();
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    assert_eq!(unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) }, 0);
-    let expected = stat.f_bavail as f64 * stat.f_frsize as f64;
+    let expected = free_bytes(&scratch.root()) as f64;
     assert!(
         (reported - expected).abs() <= expected * 0.01,
-        "reported {reported}, statvfs {expected}"
+        "reported {reported}, the system {expected}"
     );
+}
+
+#[cfg(unix)]
+fn free_bytes(path: &Path) -> u64 {
+    let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) }, 0);
+    (stat.f_bavail as u64) * (stat.f_frsize as u64)
+}
+
+/// As Python reads it, so that the runtime's own call is not compared with itself.
+#[cfg(windows)]
+fn free_bytes(path: &Path) -> u64 {
+    let output = Command::new("python3")
+        .args(["-I", "-c"])
+        .arg("import shutil, sys; print(shutil.disk_usage(sys.argv[1]).free)")
+        .arg(path)
+        .output()
+        .unwrap();
+    stdout(&output).trim().parse().unwrap()
 }
 
 #[test]
@@ -297,13 +336,12 @@ fn main() -> Int:
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn root_reached_through_symlink_works() {
     let scratch = Scratch::new("rootlink");
     std::fs::write(scratch.root().join("f.bin"), vec![1u8; 8192]).unwrap();
     let alias = scratch.0.join("rootlink");
-    std::os::unix::fs::symlink(scratch.root(), &alias).unwrap();
+    symlink(scratch.root(), &alias).unwrap();
     let output = run_with_root(
         &scratch,
         &alias,
@@ -457,13 +495,12 @@ fn main() -> Int:
     assert!(text.contains("d/sub"), "{text}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_recording_replays_without_touching_the_files() {
     let scratch = Scratch::new("tape");
     let file = scratch.root().join("t.txt");
     std::fs::write(&file, vec![7u8; 20_000]).unwrap();
-    std::os::unix::fs::symlink("t.txt", scratch.root().join("l")).unwrap();
+    symlink("t.txt", scratch.root().join("l")).unwrap();
     let program = scratch.0.join("main.gu");
     std::fs::write(
         &program,

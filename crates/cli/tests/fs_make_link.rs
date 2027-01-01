@@ -120,7 +120,7 @@ fn main() -> Int:
             print(file_error_code(problem))
     return 0
 "#,
-            secret.display()
+            secret.display().to_string().replace('\\', "\\\\")
         ),
     );
     assert!(output.status.success(), "{}", stderr(&output));

@@ -7,7 +7,11 @@ get right checksums again, so that a change reaches the code behind the checks; 
 files are damaged without that.
 
 python3 -I fuzz.py GUION damage 0 0 FILE prints what becomes of one file damaged in known places."""
-import base64, glob, json, os, random, re, resource, shutil, struct, subprocess, sys, tempfile, time, zlib
+import base64, glob, json, os, random, re, shutil, struct, subprocess, sys, tempfile, time, zlib
+WINDOWS = os.name == "nt"
+if WINDOWS: import ctypes
+else: import resource
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 guion, kind, seconds, seed = os.path.abspath(sys.argv[1]), sys.argv[2], float(sys.argv[3]), int(sys.argv[4])
 here = os.path.dirname(os.path.abspath(__file__)); R = random.Random(seed)
 NUMBERS = [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 63, 64, 127, 128, 255]
@@ -88,7 +92,7 @@ if kind == "damage":
     def run(data):
         with tempfile.TemporaryDirectory() as work:
             shutil.copy(os.path.join(here, "pst_dump.gu"), work); open(work + "/in.pst", "wb").write(data)
-            return subprocess.run([guion, "run", "pst_dump.gu", "in.pst"], cwd=work, capture_output=True, text=True, timeout=60)
+            return subprocess.run([guion, "run", "pst_dump.gu", "in.pst"], cwd=work, capture_output=True, encoding="utf-8", timeout=60)
     def summary(out):
         if out.returncode: return "STOPPED " + out.stderr[:200]
         rows = [json.loads(l) for l in out.stdout.splitlines() if l.startswith("{")]
@@ -129,6 +133,23 @@ else:
     words = {"html": [b"<", b">", b"</", b"<a ", b"<b>", b"</b>", b"<p>", b"<div>", b"<table>", b"</table>", b"<td>", b"<svg>", b"<math>", b"<style>", b"<script>", b"<!--", b"-->", b"<![CDATA[", b"<template>", b"<select>", b"<noscript>", b"<plaintext>", b"&", b";", b'"', b"'", b"=", b"\0", b"\xff", b"\xef\xbb\xbf", b"href=", b"javascript:", b"<form>", b"<nobr>", b"<frameset>", b"<mglyph>", b"<annotation-xml encoding=text/html>"], "mbox": [b"\nFrom ", b"\r\n", b"\n\n", b">From ", b"\n>>From "], "vcard": [b"BEGIN:VCARD\n", b"END:VCARD\n", b"\n ", b";", b"=\n", b"AGENT:", b"\\", b",", b":", b'"', b"ENCODING=b", b"CHARSET=UTF-16"], "calendar": [b"BEGIN:VEVENT\r\n", b"END:VEVENT\r\n", b"BEGIN:VCALENDAR\r\n", b"\r\n ", b";", b":", b"RRULE:FREQ=SECONDLY\r\n", b"RECURRENCE-ID:20240112T140000Z\r\n", b"TZID=Nowhere", b"99999999999", b"-", b","], "rtf": [b"{", b"}", b"\\", b"\\bin99999", b"\\'", b"\\u-10179?", b"\\uc9", b"\xff\xff", b"LZFu", b"\\*"]}[kind]
     def make(): return change(R.choice(text), words)
 def limit(): resource.setrlimit(resource.RLIMIT_CPU, (600, 600))
+class Memory(ctypes.Structure if WINDOWS else object):
+    """PROCESS_MEMORY_COUNTERS"""
+    if WINDOWS: _fields_ = [("cb", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [(name, ctypes.c_size_t) for name in ("peak", "now", "peak_paged", "paged", "peak_nonpaged", "nonpaged", "pagefile", "peak_pagefile")]
+def measured(command, cwd):
+    """The finished program and the most memory it, or on Unix any program run so far, has used."""
+    if not WINDOWS:
+        out = subprocess.run(command, cwd=cwd, capture_output=True, preexec_fn=limit, timeout=300)
+        return out, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as program:
+        try: out, err = program.communicate(timeout=300)
+        except subprocess.TimeoutExpired as slow:
+            program.kill(); slow.stdout = program.communicate()[0]; raise
+        # A finished program's numbers can be read for as long as its handle is open.
+        memory = Memory(cb=ctypes.sizeof(Memory)); read = ctypes.windll.kernel32.K32GetProcessMemoryInfo
+        read.argtypes = [ctypes.c_void_p, ctypes.POINTER(Memory), ctypes.c_uint32]
+        if not read(int(program._handle), ctypes.byref(memory), memory.cb): raise ctypes.WinError()
+        return subprocess.CompletedProcess(command, program.returncode, out, err), memory.peak
 end = time.time() + seconds; done = 0; worst = 0; codes = {}
 with tempfile.TemporaryDirectory() as work:
     for f in ("fuzz.gu", "play.gu"): shutil.copy(os.path.join(here, f), work)
@@ -137,10 +158,10 @@ with tempfile.TemporaryDirectory() as work:
         for i in range(count): open(f"{work}/in/{i}", "wb").write(make())
         command = [guion, "run"] + (["play.gu", "once"] if kind in ("imap", "smtp") else ["fuzz.gu", kind]) + ["in", str(count)]
         began = time.time()
-        try: out = subprocess.run(command, cwd=work, capture_output=True, preexec_fn=limit, timeout=300)
+        try: out, memory = measured(command, work)
         except subprocess.TimeoutExpired as slow:
             print("TOO SLOW after", (slow.stdout or b"").splitlines()[-1:]); shutil.copytree(work + "/in", f"{os.getcwd()}/fuzz-{kind}-{seed}-slow"); sys.exit(1)
-        lines = out.stdout.decode("utf-8", "replace").splitlines(); memory = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * (1 if sys.platform == "darwin" else 1024); worst = max(worst, memory)
+        lines = out.stdout.decode("utf-8", "replace").splitlines(); worst = max(worst, memory)
         for l in lines:
             if not l.startswith("in/"): key = l if re.match(r"[EM][_I]", l) else "read"; codes[key] = codes.get(key, 0) + 1
         bad = next((l for l in lines if l.startswith("DIFFERS")), None)

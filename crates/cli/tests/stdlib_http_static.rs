@@ -1,6 +1,9 @@
 mod common;
+#[path = "common/links.rs"]
+mod links;
 
 use common::{connect_to, free_port, output, spawn};
+use links::symlink;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -47,12 +50,9 @@ fn tree(name: &str) -> PathBuf {
     ] {
         std::fs::write(public.join(file), body).unwrap();
     }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("../secret.txt", public.join("link.txt")).unwrap();
-        std::os::unix::fs::symlink("../", public.join("updir")).unwrap();
-        std::os::unix::fs::symlink("hello.txt", public.join("inside.txt")).unwrap();
-    }
+    symlink("../secret.txt", public.join("link.txt")).unwrap();
+    symlink("../", public.join("updir")).unwrap();
+    symlink("hello.txt", public.join("inside.txt")).unwrap();
     for file in ["hello.txt", "data.bin"] {
         set_mtime(&public.join(file));
     }
@@ -422,7 +422,6 @@ fn traversal_in_every_spelling_is_refused_and_nothing_outside_leaks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_symlink_inside_the_root_to_a_file_inside_the_root_is_followed() {
     let dir = tree("static-inside-link");

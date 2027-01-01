@@ -1,7 +1,8 @@
 //! The entropy behind `crypto_random_bytes`, `crypto_random_hex` and `crypto_random_base64url`.
 //!
 //! The default source is the operating system's cryptographic generator: `getentropy(2)` on
-//! macOS and iOS, `getrandom(2)` on Linux and Android, and `/dev/urandom` elsewhere on Unix.
+//! macOS and iOS, `getrandom(2)` on Linux and Android, `BCryptGenRandom` with the system's
+//! preferred generator on Windows, and `/dev/urandom` elsewhere on Unix.
 //! No other source is used, and nothing here is derived from a clock or from `std:random`.
 //!
 //! An embedding can pin the source with `HostPolicy::with_entropy_source` so a test sees known
@@ -99,11 +100,38 @@ mod os {
     }
 }
 
+#[cfg(windows)]
+mod os {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    };
+
+    pub(super) fn fill(buffer: &mut [u8]) -> Result<(), String> {
+        for chunk in buffer.chunks_mut(1 << 30) {
+            // SAFETY: the pointer and length describe a live, writable slice; the flag says that
+            // the algorithm handle is null and the system's preferred generator is used.
+            let status = unsafe {
+                BCryptGenRandom(
+                    std::ptr::null_mut(),
+                    chunk.as_mut_ptr(),
+                    chunk.len() as u32,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            };
+            if status < 0 {
+                return Err(format!("BCryptGenRandom failed: NTSTATUS {status:#010x}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(not(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    windows
 )))]
 mod os {
     pub(super) fn fill(buffer: &mut [u8]) -> Result<(), String> {

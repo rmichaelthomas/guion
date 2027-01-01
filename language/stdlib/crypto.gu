@@ -137,7 +137,8 @@ pub import "std:http_types"
 # All four are pure, need no grant and run in the browser VM to the same bytes as native.
 #
 # crypto_random_bytes, crypto_random_hex and crypto_random_base64url draw unpredictable bytes
-# from the operating system's cryptographic generator (getentropy on macOS, getrandom on Linux).
+# from the operating system's cryptographic generator (getentropy on macOS, getrandom on Linux,
+# BCryptGenRandom on Windows).
 # `count` is the number of random BYTES, so crypto_random_hex(32) is 64 hex digits and
 # crypto_random_base64url(32) is 44 characters. At most crypto_random_max_bytes() (1 MiB) may be
 # drawn per call; a count of 0 gives empty bytes; a negative count or one above the maximum is

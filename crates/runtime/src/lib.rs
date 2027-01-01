@@ -74,11 +74,13 @@ use json_decode::*;
 mod native_backend;
 mod net_ops;
 pub mod parquet;
+mod platform;
 mod process_ops;
 #[cfg(feature = "python-interop")]
 pub mod python_bridge;
 pub mod stdlib_data;
 pub mod stdlib_services;
+mod write_turns;
 use guion_vm_core::{
     entropy_error_value, file_error_result, http_error, runtime_service_resource,
     service_result_value,
@@ -775,9 +777,14 @@ fn local_date_from_unix_time_ms(unix_time_ms: i64) -> Result<(i32, i32, i32), St
     Ok((year, month, local.tm_mday))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn local_date_from_unix_time_ms(unix_time_ms: i64) -> Result<(i32, i32, i32), String> {
+    platform::windows_local_date(unix_time_ms)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn local_date_from_unix_time_ms(_unix_time_ms: i64) -> Result<(i32, i32, i32), String> {
-    Err("local date lookup is supported on Unix hosts only".into())
+    Err("local date lookup is not supported on this platform".into())
 }
 
 /// The text and byte constants native code addresses by handle. They depend only on the

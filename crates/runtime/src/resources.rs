@@ -103,20 +103,6 @@ struct PieceFile {
     identity: Option<(u64, u64)>,
 }
 
-/// The device and inode of an open file, where the platform has them.
-fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((metadata.dev(), metadata.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        None
-    }
-}
-
 /// A 64-bit number no other piece is likely to share: the standard library's per-process random
 /// keys, the clock and the process id, mixed. (A name is only a name: the file is made with
 /// `O_EXCL`, so a clash is retried, never followed.)
@@ -619,7 +605,7 @@ impl FileReaderRegistry {
                 )));
             }
         }
-        let identity = file.metadata().ok().and_then(|m| file_identity(&m));
+        let identity = crate::platform::file_identity(&file);
         match self.register_writer(file) {
             Ok(handle) => {
                 if let Some(resource) = self.writers.get_mut(&handle.id) {
@@ -676,9 +662,9 @@ impl FileReaderRegistry {
         let still_ours = || match std::fs::symlink_metadata(&piece.path) {
             Ok(metadata) => {
                 metadata.file_type().is_file()
-                    && piece
-                        .identity
-                        .is_none_or(|identity| file_identity(&metadata) == Some(identity))
+                    && piece.identity.is_none_or(|identity| {
+                        crate::platform::entry_identity(&piece.path, &metadata) == Some(identity)
+                    })
             }
             Err(_) => false,
         };

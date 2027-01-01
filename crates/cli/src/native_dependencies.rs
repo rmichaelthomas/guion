@@ -7,12 +7,17 @@ use std::{
     process::{Command, Output},
 };
 
+use crate::package_host::{slash_path, RUNTIME_FILE};
+
 pub fn write_report(package_root: &Path) -> Result<String, String> {
+    if cfg!(windows) {
+        return write_windows_report(package_root, &windows_system_library);
+    }
     if cfg!(target_os = "linux") {
         return write_linux_report(package_root);
     }
     if !cfg!(target_os = "macos") {
-        return Err("native dependency auditing supports macOS and Linux targets".into());
+        return Err("native dependency auditing supports macOS, Linux and Windows targets".into());
     }
     let root = fs::canonicalize(package_root)
         .map_err(|error| format!("cannot resolve package root for native audit: {error}"))?;
@@ -138,6 +143,163 @@ pub fn write_report(package_root: &Path) -> Result<String, String> {
     fs::write(&path, &bytes)
         .map_err(|error| format!("cannot write native dependency report: {error}"))?;
     Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+/// Whether Windows itself provides a DLL, and where. `api-ms-win-*` and `ext-ms-*` are names the
+/// loader maps to system DLLs; no file has them.
+fn windows_system_library(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("api-ms-win-") || lower.starts_with("ext-ms-") {
+        return Some(name.to_owned());
+    }
+    let directory = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32");
+    let path = directory.join(name);
+    path.is_file().then(|| path.display().to_string())
+}
+
+/// The Visual C++ runtime. Microsoft installs it with its own package, not with Windows, so a
+/// computer that runs the package may not have it.
+fn is_visual_cpp_runtime(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["vcruntime", "msvcp", "concrt", "vcomp"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Reads the import tables of every executable and DLL in the package. `system` says where
+/// Windows provides a DLL, or that it does not.
+fn write_windows_report(
+    package_root: &Path,
+    system: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let root = fs::canonicalize(package_root)
+        .map_err(|error| format!("cannot resolve package root for native audit: {error}"))?;
+    let mut paths = Vec::new();
+    find_windows_images(&root, &mut paths)?;
+    paths.sort();
+    let relative = |path: &Path| slash_path(path.strip_prefix(&root).unwrap_or(path));
+    // Windows looks beside the executable first, and an application may load a DLL by its full
+    // path, which then finds its own neighbours. File names have no case there.
+    let bundled = |image: &Path, name: &str| {
+        let beside = |directory: &Path| {
+            paths.iter().find(|path| {
+                path.parent() == Some(directory)
+                    && path
+                        .file_name()
+                        .is_some_and(|file| file.to_string_lossy().eq_ignore_ascii_case(name))
+            })
+        };
+        beside(image.parent().unwrap_or(&root)).or_else(|| beside(&root))
+    };
+    let mut images = Vec::new();
+    let mut unattributed_images = Vec::new();
+    let mut bundled_libraries = BTreeSet::new();
+    let mut system_libraries = BTreeSet::new();
+    let mut required_runtimes = BTreeSet::new();
+    for path in &paths {
+        let contents = fs::read(path)
+            .map_err(|error| format!("cannot read native image {}: {error}", path.display()))?;
+        let image = crate::pe::parse(&contents)
+            .ok_or_else(|| format!("native image {} is damaged", path.display()))?;
+        let architecture = image
+            .architecture()
+            .ok_or_else(|| format!("native image {} has an unknown processor", path.display()))?;
+        let is_runtime = path == &root.join(RUNTIME_FILE);
+        if architecture != std::env::consts::ARCH {
+            return Err(format!(
+                "native image {} is built for {architecture}, expected {}",
+                path.display(),
+                std::env::consts::ARCH
+            ));
+        }
+        let mut dependencies = Vec::new();
+        for name in &image.imports {
+            let (kind, resolved_path) = if let Some(library) = bundled(path, name) {
+                let library = relative(library);
+                bundled_libraries.insert(library.clone());
+                ("bundled", library)
+            } else if let Some(library) = system(name) {
+                if is_visual_cpp_runtime(name) {
+                    required_runtimes.insert(name.clone());
+                    ("visual_cpp_runtime", library)
+                } else {
+                    system_libraries.insert(library.clone());
+                    ("system", library)
+                }
+            } else {
+                return Err(format!(
+                    "unresolved native dependency `{name}` required by {}",
+                    path.display()
+                ));
+            };
+            dependencies.push(guion_json::json!({
+                "load_name": name,
+                "kind": kind,
+                "resolved_path": resolved_path,
+            }));
+        }
+        let (kind, component) = if is_runtime {
+            ("guion_runtime", "Guion")
+        } else {
+            unattributed_images.push(relative(path));
+            ("unattributed", "unknown")
+        };
+        images.push(guion_json::json!({
+            "path": relative(path),
+            "sha256": format!("{:x}", Sha256::digest(&contents)),
+            "size_bytes": contents.len(),
+            "architectures": [architecture],
+            "dependencies": dependencies,
+            "owner": {"kind": kind, "component": component},
+        }));
+    }
+    let report = guion_json::json!({
+        "schema_version": 1,
+        "target": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+        "scanner": "PE import and delay-import tables",
+        "scope": "app runtime images and declared resources",
+        "images": images,
+        "cached_images": [],
+        "unattributed_images": unattributed_images,
+        "bundled_libraries": bundled_libraries.into_iter().collect::<Vec<_>>(),
+        "system_libraries": system_libraries.into_iter().collect::<Vec<_>>(),
+        "required_runtimes": required_runtimes.into_iter().collect::<Vec<_>>(),
+        "unresolved": [],
+    });
+    let bytes = guion_json::to_vec_pretty(&report)
+        .map_err(|error| format!("cannot encode native dependency report: {error}"))?;
+    fs::write(root.join("NATIVE-DEPENDENCIES.json"), &bytes)
+        .map_err(|error| format!("cannot write native dependency report: {error}"))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+fn find_windows_images(directory: &Path, images: &mut Vec<PathBuf>) -> Result<(), String> {
+    let failed = |error| {
+        format!(
+            "cannot scan package native images in {}: {error}",
+            directory.display()
+        )
+    };
+    for entry in fs::read_dir(directory).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let kind = entry.file_type().map_err(failed)?;
+        let path = entry.path();
+        if kind.is_dir() {
+            find_windows_images(&path, images)?;
+        } else if kind.is_file() {
+            let mut magic = [0u8; 2];
+            let mut file = fs::File::open(&path).map_err(failed)?;
+            let begins = match file.read_exact(&mut magic) {
+                Ok(()) => &magic == b"MZ",
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => false,
+                Err(error) => return Err(failed(error)),
+            };
+            if begins && crate::pe::is_image(&fs::read(&path).map_err(failed)?) {
+                images.push(path);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_linux_report(package_root: &Path) -> Result<String, String> {
@@ -780,7 +942,7 @@ fn owner_for_image(
         "managed_python_runtime"
     } else if image == root.join("toolchains/uv") {
         "bundled_toolchain"
-    } else if image == root.join("guion") {
+    } else if image == root.join(RUNTIME_FILE) {
         "guion_runtime"
     } else {
         "unattributed"
@@ -869,7 +1031,7 @@ fn find_native_images(root: &Path, python: Option<&Path>) -> Result<Vec<PathBuf>
             let extension = child.extension().and_then(|value| value.to_str());
             if matches!(extension, Some("so" | "dylib"))
                 || python.is_some_and(|python| child == python)
-                || child == root.join("guion")
+                || child == root.join(RUNTIME_FILE)
                 || child == root.join("toolchains/uv")
                 || is_macho_file(&child)?
             {
@@ -1235,6 +1397,96 @@ mod tests {
         parse_readelf_architecture, parse_readelf_needed, parse_readelf_versions,
         parse_record_path,
     };
+
+    fn windows_package(files: &[(&str, Vec<u8>)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "guion-windows-report-{}-{}",
+            std::process::id(),
+            crate::unique_nonce()
+        ));
+        for (name, contents) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        root
+    }
+
+    fn host_machine() -> u16 {
+        if cfg!(target_arch = "aarch64") {
+            0xAA64
+        } else {
+            0x8664
+        }
+    }
+
+    fn system(name: &str) -> Option<String> {
+        let known = ["kernel32.dll", "vcruntime140.dll"];
+        known
+            .contains(&name.to_ascii_lowercase().as_str())
+            .then(|| format!("C:/Windows/System32/{name}"))
+    }
+
+    #[test]
+    fn a_windows_report_sorts_dlls_into_bundled_system_and_visual_cpp() {
+        use crate::{package_host::RUNTIME_FILE, pe::test_image};
+        let image = |imports: &[&str]| test_image(host_machine(), imports, &[]);
+        let root = windows_package(&[
+            (
+                RUNTIME_FILE,
+                image(&["KERNEL32.dll", "VCRUNTIME140.dll", "Helper.DLL"]),
+            ),
+            ("helper.dll", image(&["KERNEL32.dll"])),
+            ("plugins/plugin.dll", image(&["near.dll", "helper.dll"])),
+            ("plugins/near.dll", image(&[])),
+            ("notes.txt", b"MZ but only text".to_vec()),
+        ]);
+        let digest = super::write_windows_report(&root, &system).unwrap();
+        let bytes = std::fs::read(root.join("NATIVE-DEPENDENCIES.json")).unwrap();
+        assert_eq!(
+            digest,
+            format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes))
+        );
+        let report: guion_json::Value = guion_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["images"].as_array().unwrap().len(), 4);
+        let texts = |key: &str| {
+            report[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts("bundled_libraries"),
+            ["helper.dll", "plugins/near.dll"]
+        );
+        assert_eq!(
+            texts("system_libraries"),
+            ["C:/Windows/System32/KERNEL32.dll"]
+        );
+        assert_eq!(texts("required_runtimes"), ["VCRUNTIME140.dll"]);
+        assert_eq!(
+            texts("unattributed_images"),
+            ["helper.dll", "plugins/near.dll", "plugins/plugin.dll"]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_windows_report_refuses_a_missing_dll_and_another_processor() {
+        use crate::{package_host::RUNTIME_FILE, pe::test_image};
+        let root = windows_package(&[(
+            RUNTIME_FILE,
+            test_image(host_machine(), &[], &["absent.dll"]),
+        )]);
+        let error = super::write_windows_report(&root, &system).unwrap_err();
+        assert!(error.contains("`absent.dll`"), "{error}");
+        std::fs::write(root.join(RUNTIME_FILE), test_image(0x014C, &[], &[])).unwrap();
+        let error = super::write_windows_report(&root, &system).unwrap_err();
+        assert!(error.contains("built for x86"), "{error}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn detects_macho_images_without_relying_on_filename_extensions() {

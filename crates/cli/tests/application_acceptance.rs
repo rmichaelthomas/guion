@@ -86,6 +86,9 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
             &applications_root.join(name),
         );
     }
+    // macOS keeps its temporary folder behind a link. On Windows resolving would give the
+    // `\\?\` form of the path, which a program does not take as its working folder.
+    #[cfg(not(windows))]
     let applications_root = applications_root.canonicalize().unwrap();
 
     for name in APPLICATIONS {
@@ -180,7 +183,9 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
             "{name} has no compiled artifact"
         );
         assert!(
-            package.join("run").is_file(),
+            package
+                .join(if cfg!(windows) { "run.cmd" } else { "run" })
+                .is_file(),
             "{name} has no package launcher"
         );
     }
@@ -196,6 +201,7 @@ fn all_nine_applications_pass_initial_and_follow_up_from_relocated_packages() {
             .arg(&applications_root)
             .args(["--output"])
             .arg(&reports_root)
+            .env("PYTHONUTF8", "1")
             .current_dir(&root),
         "nine-application initial and follow-up matrix",
     );

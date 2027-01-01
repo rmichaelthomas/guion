@@ -7,8 +7,11 @@
 //! throughput number: the worker pool multiplies waiting, not computing.
 
 mod common;
+#[path = "common/links.rs"]
+mod links;
 
 use common::{connect_to, free_port, output, spawn};
+use links::symlink;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -883,11 +886,8 @@ fn a_cover_is_confined_resized_and_served_with_validators_and_ranges() {
     );
 
     // A symbolic link in public that points outside it is not followed.
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(site.path("guion.toml"), site.path("public/link.toml")).unwrap();
-        assert_eq!(visitor.get("/static/link.toml", &[]).status, 404);
-    }
+    symlink(site.path("guion.toml"), site.path("public/link.toml")).unwrap();
+    assert_eq!(visitor.get("/static/link.toml", &[]).status, 404);
 }
 
 #[test]
@@ -1153,6 +1153,26 @@ fn a_page_read_completes_while_another_process_holds_a_write_transaction() {
     );
 }
 
+/// The resident size of a process in KiB, or 0 when the system does not say.
+fn resident_kib(pid: &str) -> u64 {
+    if cfg!(windows) {
+        // "guion.exe","4242","Console","1","23,456 K": the separator follows the locale.
+        let list = Command::new("tasklist")
+            .args(["/fo", "csv", "/nh", "/fi", &format!("PID eq {pid}")])
+            .output()
+            .unwrap();
+        let line = String::from_utf8_lossy(&list.stdout).into_owned();
+        let size = line.trim().rsplit("\",\"").next().unwrap_or("");
+        let digits: String = size.chars().filter(char::is_ascii_digit).collect();
+        return digits.parse().unwrap_or(0);
+    }
+    let ps = output(Command::new("ps").args(["-o", "rss=", "-p", pid])).unwrap();
+    String::from_utf8_lossy(&ps.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0)
+}
+
 // ---- the server in numbers, printed rather than asserted ----------------------------------------
 
 #[test]
@@ -1174,11 +1194,7 @@ fn the_server_resident_size_after_a_full_page_flow_is_printed() {
         began.elapsed()
     );
     let pid = server.child.id().to_string();
-    let ps = output(Command::new("ps").args(["-o", "rss=", "-p", &pid])).unwrap();
-    let rss: u64 = String::from_utf8_lossy(&ps.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0);
+    let rss = resident_kib(&pid);
     println!("F10 measure: server resident size after the flow {rss} KiB");
     assert!(rss > 0);
     assert!(

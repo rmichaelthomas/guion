@@ -522,6 +522,7 @@ fn target_info_for(os: &str, arch: &str) -> (&'static str, &'static str) {
 
 fn set_readonly(root: &Path) -> Result<(), String> {
     for path in files(root)? {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut permissions = fs::metadata(&path)
             .map_err(|error| format!("stat {}: {error}", path.display()))?
             .permissions();
@@ -556,6 +557,7 @@ fn set_readonly(root: &Path) -> Result<(), String> {
     }
     all.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     for path in all {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut permissions = fs::metadata(&path)
             .map_err(|error| format!("stat {}: {error}", path.display()))?
             .permissions();
@@ -575,6 +577,7 @@ fn set_writable(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     for path in files(root)? {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut permissions = fs::metadata(&path)
             .map_err(|error| format!("stat {}: {error}", path.display()))?
             .permissions();
@@ -588,6 +591,7 @@ fn set_writable(root: &Path) -> Result<(), String> {
     }
     let mut directories = vec![root.to_path_buf()];
     while let Some(directory) = directories.pop() {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut permissions = fs::metadata(&directory)
             .map_err(|error| format!("stat {}: {error}", directory.display()))?
             .permissions();

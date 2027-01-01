@@ -10329,6 +10329,17 @@ struct ModuleLoader {
     module_profiles: Vec<ModuleLoadProfile>,
 }
 
+/// The name a source file has in diagnostics and in the artifact: its path below the project with
+/// `/` on every system, so that the same project compiles to the same artifact everywhere.
+fn module_name(relative: &Path) -> String {
+    let name = relative.to_string_lossy();
+    if cfg!(windows) {
+        name.replace('\\', "/")
+    } else {
+        name.into_owned()
+    }
+}
+
 impl ModuleLoader {
     fn load(
         &mut self,
@@ -10621,11 +10632,8 @@ impl ModuleLoader {
             .parent()
             .unwrap_or(&importer.module_root)
             .join(requested);
-        let relative = path
-            .strip_prefix(&importer.module_root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .into_owned();
+        let relative = path.strip_prefix(&importer.module_root).unwrap_or(&path);
+        let relative = module_name(relative);
         let source_name = if importer.root_label.is_empty() {
             relative
         } else if importer.root_label == "std" {
@@ -10773,11 +10781,7 @@ fn compile_project_with_roots_inner(
         profile_enabled,
         module_profiles: Vec::new(),
     };
-    let entry_name = entry
-        .strip_prefix(&root)
-        .unwrap_or(&entry)
-        .to_string_lossy()
-        .into_owned();
+    let entry_name = module_name(entry.strip_prefix(&root).unwrap_or(&entry));
     loader.load(&entry, &root, "", entry_name, None, 0)?;
     let mut module_profiles = loader.module_profiles;
     module_profiles.sort_by(|left, right| left.source_name.cmp(&right.source_name));

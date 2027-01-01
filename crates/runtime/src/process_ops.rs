@@ -7,7 +7,9 @@
 use super::{GrantHint, GrantKind, HostPolicy, Shared, SharedText, Value};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicI32, AtomicUsize};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -225,6 +227,7 @@ pub(crate) fn run(policy: &HostPolicy, command: &str, arguments: &[String], stdi
 }
 
 /// The pending-signal slot: 0 when none, otherwise the signal number.
+#[cfg(unix)]
 static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// Set once a polled-for `INT`, `TERM` or `HUP` has arrived, and never cleared: reading the
@@ -258,6 +261,7 @@ thread_local! {
 
 /// Set once a program polls for signals: from then on a signal is the program's to handle, and
 /// ending its `together:` block (or the program) is what stops the commands it started.
+#[cfg(unix)]
 static SIGNALS_POLLED: AtomicBool = AtomicBool::new(false);
 
 /// The process groups of commands started in the background, so a signal that ends `guion`

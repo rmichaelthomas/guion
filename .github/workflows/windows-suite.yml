@@ -4,8 +4,15 @@ name: Windows full test suite
 # log. No release gate depends on it. It is started by hand:
 #   gh workflow run windows-suite.yml --ref BRANCH
 # GitHub offers that only once this file is on the default branch.
+# To run only some test files, which is enough to confirm a change to those tests:
+#   gh workflow run windows-suite.yml --ref BRANCH -f only="-p guion-cli --test stdlib_zip"
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "cargo test arguments naming what to run; empty runs the whole workspace"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -53,16 +60,53 @@ jobs:
           sh evaluation/development/json/fetch-corpus.sh
           sh evaluation/development/xml/fetch-xmlconf.sh
 
+      # A named part is stopped after an hour, so a test that hangs does not run to the job's limit.
       - name: Run workspace tests
+        timeout-minutes: ${{ inputs.only != '' && 60 || 280 }}
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           set -o pipefail
-          cargo test --workspace --locked --no-fail-fast 2>&1 | tee windows-suite.log
+          if [ -n "$ONLY" ]; then
+            # shellcheck disable=SC2086
+            cargo test --locked --no-fail-fast $ONLY 2>&1 | tee windows-suite.log
+          else
+            cargo test --workspace --locked --no-fail-fast 2>&1 | tee windows-suite.log
+          fi
+
+      # `guion test` with no path stops at the first tests file that fails, so the suite above
+      # shows one failing `frames` file at most. This runs each file on its own, on a copy, so
+      # one run shows them all. It never fails the job; the log is what is read.
+      - name: Run each frames tests file on its own
+        if: always() && inputs.only == ''
+        run: |
+          guion="$PWD/target/debug/guion.exe"
+          log="$PWD/windows-frames-files.log"
+          : > "$log"
+          if [ ! -x "$guion" ]; then
+            echo "no guion.exe was built" | tee -a "$log"
+            exit 0
+          fi
+          copy="$RUNNER_TEMP/frames-each"
+          rm -rf "$copy"
+          cp -R packages/frames "$copy"
+          cd "$copy"
+          for file in tests.gu tests_*.gu; do
+            if "$guion" test "$file" > one.out 2>&1; then
+              echo "PASS $file: $(tail -n 1 one.out)" | tee -a "$log"
+            else
+              echo "FAIL $file" | tee -a "$log"
+              tail -n 60 one.out | tee -a "$log"
+            fi
+          done
 
       - name: Keep the log
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-suite-log
-          path: windows-suite.log
-          if-no-files-found: error
+          path: |
+            windows-suite.log
+            windows-frames-files.log
+          if-no-files-found: warn
           retention-days: 90

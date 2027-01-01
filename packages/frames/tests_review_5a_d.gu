@@ -37,6 +37,14 @@ fn write_named(name: Text, frame: Frame, path: Text) -> Result[Int, StdError]:
         return frame_write_json(frame, path, "records")
     return frame_write_jsonl(frame, path)
 
+fn has_modes(path: Text) -> Bool:
+    match fs_mode(path):
+        Ok(_bits):
+            return true
+        Err(problem):
+            assert(problem.code == "R_FILE_UNSUPPORTED")
+            return false
+
 # Finding 2: the CSV, JSON and JSONL writers wrote through a file emptied first; a failure lost the old file.
 fn check_writer_failure(name: Text) -> Unit:
     let dir = scratch() + name + "/"
@@ -44,20 +52,29 @@ fn check_writer_failure(name: Text) -> Unit:
     let path = dir + "f." + name
     assert(is_ok(write_named(name, small(), path)))
     let before = bytes_at(path)
-    # An unwritable directory: the write is refused and the old file is whole, with no half-written sibling.
-    let locked = fs_set_mode(dir, 0o555)
-    let again = write_named(name, bigger(), path)
-    let unlocked = fs_set_mode(dir, 0o755)
-    assert(is_ok(again) == false)
-    assert(bytes_at(path) == before)
+    # A directory in the file's place: the write is refused, and what is in the directory is whole.
+    let taken = dir + "taken/"
+    assert(is_ok(fs_make_dir(taken)))
+    assert(is_ok(write_named(name, small(), taken + "f." + name)))
+    assert(is_ok(write_named(name, bigger(), dir + "taken")) == false)
+    assert(bytes_at(taken + "f." + name) == before)
     assert(len(leftovers(dir)) == 0)
-    # A read-only file is refused, as Python refuses it, and is not replaced.
-    let readonly = fs_set_mode(path, 0o444)
-    let refused = write_named(name, bigger(), path)
-    let writable = fs_set_mode(path, 0o644)
-    assert(is_ok(refused) == false)
-    assert(bytes_at(path) == before)
-    assert(len(leftovers(dir)) == 0)
+    # Windows has no permission bits, so what follows cannot be set up there.
+    if has_modes(dir):
+        # An unwritable directory: the write is refused and the old file is whole, with no half-written sibling.
+        let locked = fs_set_mode(dir, 0o555)
+        let again = write_named(name, bigger(), path)
+        let unlocked = fs_set_mode(dir, 0o755)
+        assert(is_ok(again) == false)
+        assert(bytes_at(path) == before)
+        assert(len(leftovers(dir)) == 0)
+        # A read-only file is refused, as Python refuses it, and is not replaced.
+        let readonly = fs_set_mode(path, 0o444)
+        let refused = write_named(name, bigger(), path)
+        let writable = fs_set_mode(path, 0o644)
+        assert(is_ok(refused) == false)
+        assert(bytes_at(path) == before)
+        assert(len(leftovers(dir)) == 0)
     let gone = fs_remove_all(dir)
 
 fn test_review_d2_a_csv_write_that_fails_keeps_the_old_file() -> Unit:
@@ -99,11 +116,12 @@ fn test_review_d2_the_other_writers_refuse_a_read_only_file_too() -> Unit:
     let path = dir + "f.arrow"
     assert(is_ok(frame_write_arrow_file(small(), path)))
     let before = bytes_at(path)
-    let readonly = fs_set_mode(path, 0o444)
-    let refused = frame_write_arrow_file(bigger(), path)
-    let writable = fs_set_mode(path, 0o644)
-    assert(is_ok(refused) == false)
-    assert(bytes_at(path) == before)
+    if has_modes(path):
+        let readonly = fs_set_mode(path, 0o444)
+        let refused = frame_write_arrow_file(bigger(), path)
+        let writable = fs_set_mode(path, 0o644)
+        assert(is_ok(refused) == false)
+        assert(bytes_at(path) == before)
     let gone = fs_remove_all(dir)
 
 fn arrow_dir() -> Text:

@@ -4,6 +4,9 @@
 
 mod common;
 
+#[path = "common/links.rs"]
+mod links;
+
 use common::output;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2138,7 +2141,6 @@ fn a_hand_written_module_named_like_a_generated_one_is_scanned() {
 
 /// Folders that link to each other were walked round and round, up to the depth limit: with three
 /// such links each check took minutes. A template reached by a link is still found, once.
-#[cfg(unix)]
 #[test]
 fn folders_that_link_to_each_other_are_walked_once() {
     let app = App::new("links");
@@ -2149,9 +2151,9 @@ fn folders_that_link_to_each_other_are_walked_once() {
             &format!("src/{name}/part.gu"),
             "fn part() -> Int:\n    return 0\n",
         );
-        std::os::unix::fs::symlink("..", app.dir.join(format!("src/{name}/src"))).unwrap();
+        links::symlink("..", app.dir.join(format!("src/{name}/src"))).unwrap();
     }
-    std::os::unix::fs::symlink("../shared", app.dir.join("src/shared")).unwrap();
+    links::symlink("../shared", app.dir.join("src/shared")).unwrap();
     let started = std::time::Instant::now();
     let run = app.guion(&["check", "src/main.gu"]);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());

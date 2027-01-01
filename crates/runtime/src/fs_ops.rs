@@ -4,7 +4,7 @@
 //! on the named entry itself, so a symlink is removed or moved rather than its target.
 use super::{
     file_error_result, file_io_error_code, host_file_entry_path, host_file_path,
-    host_file_path_no_follow, HostPolicy, RuntimeError, Shared, Span, Value,
+    host_file_path_no_follow, platform, HostPolicy, RuntimeError, Shared, Span, Value,
 };
 use guion_model::{BigInt, FsFunction};
 use std::fs;
@@ -121,25 +121,15 @@ fn set_mode(_resolved: &Path, _bits: u32, path: &str, span: Span) -> Result<(), 
 }
 
 /// Creates the symbolic link `link` holding `target` as given, never resolving or checking it.
-#[cfg(unix)]
 fn make_link(target: &str, link: &Path, link_name: &str, span: Span) -> Result<(), RuntimeError> {
-    std::os::unix::fs::symlink(target, link).map_err(|error| {
-        let code = if error.kind() == std::io::ErrorKind::AlreadyExists {
-            "R_FILE_EXISTS"
-        } else {
-            "R_FILE_WRITE"
+    platform::create_symlink(target, link).map_err(|error| {
+        let code = match error.kind() {
+            std::io::ErrorKind::AlreadyExists => "R_FILE_EXISTS",
+            std::io::ErrorKind::Unsupported => "R_FILE_UNSUPPORTED",
+            _ => "R_FILE_WRITE",
         };
         file_error(&error, code, "create the link", link_name, span)
     })
-}
-
-#[cfg(not(unix))]
-fn make_link(_target: &str, _link: &Path, link_name: &str, span: Span) -> Result<(), RuntimeError> {
-    Err(RuntimeError::new(
-        "R_FILE_UNSUPPORTED",
-        format!("cannot create the link `{link_name}`: symbolic links are not supported on this platform"),
-        span,
-    ))
 }
 
 #[cfg(unix)]
@@ -172,37 +162,41 @@ fn u64_value(value: u64) -> Value {
     Value::Int(BigInt::parse(&value.to_string()).expect("a u64 is a valid integer"))
 }
 
-/// Bytes the entry occupies on disk (`st_blocks * 512`, as `du -k` times 1024): never follows
-/// links, skips other devices (`du -x`) and counts each inode once, so hard links add up once.
-#[cfg(unix)]
+/// Bytes the entry occupies on disk (`st_blocks * 512`, as `du -k` times 1024; on Windows the
+/// allocation size): never follows links, skips other devices (`du -x`) and counts each inode
+/// once, so hard links add up once.
+#[cfg(any(unix, windows))]
 fn disk_usage(resolved: &Path, path: &str, span: Span) -> Result<u64, RuntimeError> {
+    use platform::{entry_space, EntrySpace};
     use std::collections::HashSet;
-    use std::os::unix::fs::MetadataExt;
-    let start = fs::symlink_metadata(resolved)
+    let start = entry_space(resolved)
         .map_err(|error| file_error(&error, "R_FILE_READ", "measure", path, span))?;
-    let device = start.dev();
+    let device = start.identity.0;
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut total: u64 = 0;
-    let mut stack: Vec<(PathBuf, fs::Metadata)> = vec![(resolved.to_path_buf(), start)];
-    while let Some((entry, metadata)) = stack.pop() {
-        if metadata.dev() != device {
+    let mut stack: Vec<(PathBuf, EntrySpace)> = vec![(resolved.to_path_buf(), start)];
+    while let Some((entry, space)) = stack.pop() {
+        if space.identity.0 != device {
             continue;
         }
         // A non-directory with several names can be reached twice, as `du` tracks it. Every
         // directory is recorded too (they are few), so a loop on one device, such as a bind
         // mount of an ancestor, is visited once rather than followed to the path limit.
-        let is_dir = metadata.file_type().is_dir();
-        if (is_dir || metadata.nlink() > 1) && !seen.insert((metadata.dev(), metadata.ino())) {
+        if (space.is_directory || space.names > 1) && !seen.insert(space.identity) {
             continue;
         }
-        total = total.saturating_add(metadata.blocks().saturating_mul(512));
-        if !metadata.file_type().is_dir() {
+        total = total.saturating_add(space.allocated);
+        if !space.is_directory {
             continue;
         }
         let relative = |entry: &Path| -> String {
-            match entry.strip_prefix(resolved) {
-                Ok(rest) if rest.as_os_str().is_empty() => path.to_owned(),
-                Ok(rest) => format!("{}/{}", path.trim_end_matches('/'), rest.display()),
+            match entry
+                .strip_prefix(resolved)
+                .map(|rest| (platform::archive_name(rest), rest))
+            {
+                Ok((_, rest)) if rest.as_os_str().is_empty() => path.to_owned(),
+                Ok((Some(name), _)) => format!("{}/{name}", path.trim_end_matches('/')),
+                Ok((None, rest)) => format!("{}/{}", path.trim_end_matches('/'), rest.display()),
                 Err(_) => path.to_owned(),
             }
         };
@@ -226,8 +220,8 @@ fn disk_usage(resolved: &Path, path: &str, span: Span) -> Result<u64, RuntimeErr
                 )
             })?;
             let child_path = child.path();
-            let child_metadata = match fs::symlink_metadata(&child_path) {
-                Ok(metadata) => metadata,
+            let child_space = match entry_space(&child_path) {
+                Ok(space) => space,
                 // Removed since the directory was listed: skipped, as `du` does.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
@@ -240,13 +234,13 @@ fn disk_usage(resolved: &Path, path: &str, span: Span) -> Result<u64, RuntimeErr
                     ));
                 }
             };
-            stack.push((child_path, child_metadata));
+            stack.push((child_path, child_space));
         }
     }
     Ok(total)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn disk_usage(_resolved: &Path, path: &str, span: Span) -> Result<u64, RuntimeError> {
     Err(RuntimeError::new(
         "R_FILE_UNSUPPORTED",
@@ -255,33 +249,14 @@ fn disk_usage(_resolved: &Path, path: &str, span: Span) -> Result<u64, RuntimeEr
     ))
 }
 
-/// Bytes available to an unprivileged user on the volume holding `resolved` (`f_bavail * f_frsize`).
-#[cfg(unix)]
+/// Bytes available to an unprivileged user on the volume holding `resolved`.
+#[cfg(any(unix, windows))]
 fn free_space(resolved: &Path, path: &str, span: Span) -> Result<u64, RuntimeError> {
-    use std::os::unix::ffi::OsStrExt;
-    let c_path = std::ffi::CString::new(resolved.as_os_str().as_bytes()).map_err(|_| {
-        RuntimeError::new(
-            "R_FILE_READ",
-            format!("cannot read the free space of `{path}`: the path contains a NUL byte"),
-            span,
-        )
-    })?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c_path` is a valid NUL-terminated string and `stat` a valid out-pointer.
-    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
-        let error = std::io::Error::last_os_error();
-        return Err(file_error(
-            &error,
-            "R_FILE_READ",
-            "read the free space of",
-            path,
-            span,
-        ));
-    }
-    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    platform::free_space(resolved)
+        .map_err(|error| file_error(&error, "R_FILE_READ", "read the free space of", path, span))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn free_space(_resolved: &Path, path: &str, span: Span) -> Result<u64, RuntimeError> {
     Err(RuntimeError::new(
         "R_FILE_UNSUPPORTED",
@@ -441,7 +416,7 @@ fn run_inner(
                     fs::remove_dir(&resolved)
                 }
             } else {
-                fs::remove_file(&resolved)
+                platform::remove_file_or_link(&resolved)
             };
             result.map_err(|error| file_error(&error, "R_FILE_WRITE", "remove", path, span))?;
             Ok(ok(Value::Unit))
@@ -668,7 +643,7 @@ fn run_inner(
 #[allow(dead_code)]
 fn _shared_is_used(_: &Shared<Vec<Value>>) {}
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod disk_usage_tests {
     use super::*;
 
@@ -677,6 +652,10 @@ mod disk_usage_tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn link(target: impl AsRef<Path>, link: PathBuf) -> std::io::Result<()> {
+        platform::create_symlink(target.as_ref().to_str().unwrap(), &link)
     }
 
     fn ok_value(outcome: Outcome) -> Value {
@@ -701,9 +680,9 @@ mod disk_usage_tests {
         let root = dir.join("root");
         fs::create_dir_all(root.join("d")).unwrap();
         fs::write(root.join("d/big.bin"), vec![7u8; 1 << 20]).unwrap();
-        std::os::unix::fs::symlink("d", root.join("dlink")).unwrap();
-        std::os::unix::fs::symlink("missing-target", root.join("dangling")).unwrap();
-        std::os::unix::fs::symlink(&dir, root.join("outward")).unwrap();
+        link("d", root.join("dlink")).unwrap();
+        link("missing-target", root.join("dangling")).unwrap();
+        link(&dir, root.join("outward")).unwrap();
         let policy = HostPolicy::default().with_file_access(&root, true, false);
         for link in ["dlink", "dangling", "outward"] {
             assert_eq!(
@@ -737,7 +716,7 @@ mod disk_usage_tests {
         // the NotFound arm itself is a one-line `continue`.
         let dir = scratch("vanish");
         fs::create_dir_all(dir.join("d")).unwrap();
-        std::os::unix::fs::symlink("nowhere", dir.join("d/dangling")).unwrap();
+        link("nowhere", dir.join("d/dangling")).unwrap();
         let bytes = disk_usage(&dir.join("d"), "d", Span::default()).unwrap();
         assert!(bytes < 65_536);
         let _ = fs::remove_dir_all(&dir);

@@ -7,9 +7,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from unittest.mock import patch
 
-from evaluation.protocol.case_runner import _check, _prepare_delivery, run_case
+from evaluation.protocol.case_runner import _check, _http_fixtures, _prepare_delivery, _safe_path, run_case
 from evaluation.protocol.ledger import _validate_runner_evidence
 
 
@@ -29,6 +30,25 @@ class CaseRunnerTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_paths_are_checked_when_the_root_is_named_through_a_link(self):
+        # As a short name does on Windows, a link gives the root a second form.
+        alias = self.root / "alias"
+        alias.symlink_to(self.candidate, target_is_directory=True)
+        self.assertEqual(_safe_path(alias, "main.py"), (self.candidate / "main.py").resolve())
+        with self.assertRaisesRegex(ValueError, "normalized relative path"):
+            _safe_path(alias, "../outside")
+        (self.candidate / "out").symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "escapes the case workspace"):
+            _safe_path(alias, "out/report.json")
+
+    def test_http_fixture_reads_the_request_body_before_it_answers(self):
+        body = b"x" * 4_000_000
+        with _http_fixtures({"sink": {"/events": {"status": 200, "body": "taken"}}}) as (names, state):
+            for _ in range(5):
+                with urllib.request.urlopen(names["${http:sink}"] + "/events", data=body, timeout=20) as answer:
+                    self.assertEqual(answer.read(), b"taken")
+            self.assertEqual(len(state["sink"]["requests"]), 5)
 
     def test_binary_file_check_detects_secret_bytes_and_digest(self):
         state = self.root / "state.sqlite"

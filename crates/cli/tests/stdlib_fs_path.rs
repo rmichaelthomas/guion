@@ -1,5 +1,9 @@
+#[path = "common/links.rs"]
+mod links;
 #[path = "common/older_ops.rs"]
 mod older_ops;
+
+use links::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -87,8 +91,7 @@ fn filesystem_operations_cannot_escape_the_granted_root() {
     let outside = scratch.0.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret.txt"), "secret").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, scratch.root().join("link")).unwrap();
+    symlink(&outside, scratch.root().join("link")).unwrap();
     let output = run_with_root(
         &scratch,
         r#"import "std:fs"
@@ -114,7 +117,6 @@ fn main() -> Int:
     assert!(!scratch.0.join("made").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn symlinks_are_removed_and_renamed_as_entries_and_never_written_through_when_dangling() {
     let scratch = Scratch::new("fs-symlinks");
@@ -124,7 +126,7 @@ fn symlinks_are_removed_and_renamed_as_entries_and_never_written_through_when_da
     std::fs::write(outside.join("kept.txt"), "outside").unwrap();
     std::fs::write(root.join("target.txt"), "inside").unwrap();
     std::fs::create_dir_all(root.join("sub")).unwrap();
-    let link = |target: &Path, name: &str| std::os::unix::fs::symlink(target, root.join(name));
+    let link = |target: &Path, name: &str| symlink(target, root.join(name));
     link(&outside.join("created.txt"), "dangling").unwrap();
     link(Path::new("target.txt"), "inside_link").unwrap();
     link(&outside.join("kept.txt"), "outside_link").unwrap();

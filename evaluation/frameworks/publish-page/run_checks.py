@@ -44,7 +44,7 @@ def source_files():
 
 
 def size():
-    counts = {str(p.relative_to(ROOT)): len(p.read_text().splitlines()) for p in source_files()}
+    counts = {str(p.relative_to(ROOT)): len(p.read_text(encoding="utf-8").splitlines()) for p in source_files()}
     total = sum(counts.values())
     print("source lines (src/, tests excluded): %d (target near %d, limit %d)" % (total, LINE_TARGET, LINE_LIMIT))
     for name, count in counts.items():
@@ -54,7 +54,7 @@ def size():
 
 
 def capabilities():
-    text = (ROOT / "guion.toml").read_text()
+    text = (ROOT / "guion.toml").read_text(encoding="utf-8")
     manifest = tomllib.loads(text)
     capability_tables = ("clock", "sockets", "process", "environment", "network", "resize", "runtime", "log")
     block = []
@@ -85,7 +85,7 @@ def capabilities():
 
 
 def guion(binary, *args):
-    return subprocess.run([binary, *args], cwd=ROOT, capture_output=True, text=True)
+    return subprocess.run([binary, *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
 
 
 def twin(binary):
@@ -118,7 +118,7 @@ def effects(binary):
     store = {name: sorted(found(name)) for name in by_name if name.startswith("store_")}
     check(store and all({"filesystem.read", "filesystem.write"} <= set(effects_) for effects_ in store.values()), "every store_* function reports the database file (read and write): %s" % store)
     print("NOTE  SQLite is reported as file access: the store_* functions open the database, so each reports filesystem.read and filesystem.write.")
-    public = [line.split("(")[0][len("pub fn "):] for p in source_files() if p.suffix == ".gu" for line in p.read_text().splitlines() if line.startswith("pub fn ")]
+    public = [line.split("(")[0][len("pub fn "):] for p in source_files() if p.suffix == ".gu" for line in p.read_text(encoding="utf-8").splitlines() if line.startswith("pub fn ")]
     handles = [name for name in public if any(h in json.dumps(by_name[name]) for h in HANDLES)]
     check(len(public) >= 8 and not handles, "no public function of the application names a handle type (%d checked): %s" % (len(public), handles))
 

@@ -10,6 +10,7 @@
 //! after a zlib stream, are refused with `E_COMPRESS_TRAILING_DATA` rather than ignored.
 use super::{host_file_path, HostPolicy, RuntimeError, Span, Value};
 use crate::fs_ops::{self, file_error};
+use crate::platform;
 use guion_model::{BigInt, FsFunction};
 use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
@@ -767,7 +768,7 @@ fn append_tree<W: Write>(
         let child = relative.join(&name);
         let full = root.join(&child);
         let shown = child.to_string_lossy().into_owned();
-        let Some(text) = child.to_str() else {
+        let Some(text) = platform::archive_name(&child) else {
             return Err(unsafe_path(format!(
                 "`{shown}` is not a valid UTF-8 name and cannot be archived"
             )));
@@ -1216,6 +1217,7 @@ fn read_tar(
     let limit = policy.decompress_limit_bytes as u64;
     let mut written_total = 0u64;
     let mut links: Vec<Vec<String>> = Vec::new();
+    let mut made_links = Vec::new();
     let mut count = 0usize;
     loop {
         let entry: TarEntry = match entries.next() {
@@ -1252,6 +1254,12 @@ fn read_tar(
                 unsafe_path(format!(
                     "entry `{name}` lies below a symbolic link in the archive"
                 )),
+                span,
+            ));
+        }
+        if let Some(problem) = platform::unusable_entry_name(&parts) {
+            return Err(failure_error(
+                unsafe_path(format!("entry `{name}` {problem}")),
                 span,
             ));
         }
@@ -1337,7 +1345,7 @@ fn read_tar(
                             span,
                         ));
                     }
-                    let _ = fs::remove_file(&resolved);
+                    let _ = platform::remove_file_or_link(&resolved);
                 }
                 if entry.kind == TarKind::Hardlink {
                     // A hard link names another archive entry, relative to the archive root.
@@ -1347,18 +1355,10 @@ fn read_tar(
                         file_error(&error, "R_FILE_WRITE", "link", &target_string, span)
                     })?;
                 } else {
-                    #[cfg(unix)]
-                    std::os::unix::fs::symlink(&link, &resolved).map_err(|error| {
+                    platform::create_symlink(&link, &resolved).map_err(|error| {
                         file_error(&error, "R_FILE_WRITE", "link", &target_string, span)
                     })?;
-                    #[cfg(not(unix))]
-                    return Err(failure_error(
-                        failure(
-                            "E_TAR_UNSUPPORTED_ENTRY",
-                            "symbolic links in archives are only extracted on Unix hosts",
-                        ),
-                        span,
-                    ));
+                    made_links.push((resolved, link));
                 }
             }
             TarKind::Other(flag) => {
@@ -1375,6 +1375,8 @@ fn read_tar(
             }
         }
     }
+    platform::settle_links(&made_links)
+        .map_err(|error| file_error(&error, "R_FILE_WRITE", "link in", destination, span))?;
     Ok(ok(int(count as u64)))
 }
 

@@ -2,7 +2,9 @@
 //! signal ends promptly, that a tape does not record, and that a replay does not wait for.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+#[cfg(unix)]
+use std::process::Stdio;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 struct Scratch(PathBuf);

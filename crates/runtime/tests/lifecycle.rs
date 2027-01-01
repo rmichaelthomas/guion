@@ -1,6 +1,3 @@
-// This test samples the process's peak memory with getrusage, which Windows does not have.
-#![cfg(unix)]
-
 use guion_compiler::compile;
 use guion_model::{BigInt, Value};
 use guion_runtime::{HostPolicy, Runtime};
@@ -13,6 +10,39 @@ use std::{
     time::Duration,
 };
 
+/// The most memory this process has held: the peak working set, as Windows calls it.
+#[cfg(windows)]
+fn resident_bytes() -> usize {
+    /// `PROCESS_MEMORY_COUNTERS`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        others: [usize; 7],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut std::ffi::c_void,
+            counters: *mut Counters,
+            size: u32,
+        ) -> i32;
+    }
+    let mut counters = Counters {
+        size: std::mem::size_of::<Counters>() as u32,
+        ..Counters::default()
+    };
+    // SAFETY: the handle names this process, and `counters` is as large as `size` says.
+    let read =
+        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.size) };
+    assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
+    counters.peak_working_set
+}
+
+#[cfg(unix)]
 fn resident_bytes() -> usize {
     let mut usage = unsafe { std::mem::zeroed::<libc::rusage>() };
     let result = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
@@ -26,6 +56,9 @@ fn resident_bytes() -> usize {
 }
 
 fn host_description() -> String {
+    if cfg!(windows) {
+        return format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    }
     Command::new("uname")
         .args(["-srm"])
         .output()
@@ -113,6 +146,7 @@ fn main() -> Int:
         ("macos", "aarch64") => "macos-aarch64",
         ("linux", "aarch64") => "debian-aarch64",
         ("linux", "x86_64") => "debian-x86_64",
+        ("windows", "x86_64") => "windows-x86_64",
         (os, arch) => {
             return eprintln!("RSS evidence skipped for unsupported test host {os}-{arch}")
         }
@@ -122,7 +156,7 @@ fn main() -> Int:
         "kind": "runtime_lifecycle_memory_samples",
         "target": target,
         "host": host_description(),
-        "measurement": "resource.getrusage(RUSAGE_SELF).ru_maxrss high-water mark for the test process; macOS values are bytes and other supported hosts are converted from KiB to bytes",
+        "measurement": if cfg!(windows) { "K32GetProcessMemoryInfo peak_working_set high-water mark for the test process, in bytes" } else { "resource.getrusage(RUSAGE_SELF).ru_maxrss high-water mark for the test process; macOS values are bytes and other supported hosts are converted from KiB to bytes" },
         "invocations": completed,
         "warmup_sample": samples[0],
         "tail_samples": &samples[1..],

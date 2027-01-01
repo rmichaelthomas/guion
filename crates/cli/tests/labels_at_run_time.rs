@@ -5,6 +5,9 @@
 #[path = "../../runtime/tests/label_programs/mod.rs"]
 mod label_programs;
 
+#[path = "common/links.rs"]
+mod links;
+
 use std::{
     fs,
     io::Read,
@@ -774,7 +777,6 @@ fn a_started_command_and_a_database_are_known_by_what_they_were_opened_on() {
 }
 
 /// A rule about a file holds for that file however the program spells it.
-#[cfg(unix)]
 #[test]
 fn a_file_is_the_same_file_by_any_spelling() {
     let rules = [
@@ -793,7 +795,7 @@ fn a_file_is_the_same_file_by_any_spelling() {
     ] {
         let folder = Folder::new();
         fs::create_dir(folder.0.join("kept")).unwrap();
-        std::os::unix::fs::symlink(folder.0.join("kept"), folder.0.join("link")).unwrap();
+        links::symlink(folder.0.join("kept"), folder.0.join("link")).unwrap();
         folder.write("terms.toml", &terms(&rules));
         folder.write(
             "main.gu",
