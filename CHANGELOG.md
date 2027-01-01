@@ -10,6 +10,11 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - `len` on an `Array` says to use `array_shape` or `array_to_list`, and the core reference has a short section on arrays.
 - Constructing a `StdError` with the wrong number of arguments names `std_error(code, message)`, as the core reference now does.
 - The core reference, the agent skill and the command's help point to `guion doc --search WORD` and `guion doc std:MODULE` first; `guion doc --list` is the long full list.
+- `[]`, `{}`, `set_new()`, `None`, `Ok(x)` and `Err(x)` take their type from the other side of `==` and `!=`, also inside a list, map, tuple or `Some`: `words(text) == []` was `E_TYPE_LIST_EMPTY`. Programs that compiled before are not affected.
+- `guion check` reports every missing standard-library import at once, one line each (`others` in the JSON report and in `guion mcp`; separate problems in the editor). It named only the first. A function used as a value, a constant and a record constructor now name their module too, and `StdError` names `std:types`.
+- A `match` used as a value (`let x = match ...:`) says so and shows the two forms that work. `E_RESULT_TRY_ERROR` names both error types and shows the `match` that converts one to the other.
+- `guion doc NAME` and `guion doc std:MODULE` print the `import` line to write, or that none is needed. `guion doc --search` prints it too, with a record's fields and an enum's variants. `guion doc` answers for `range`, `enumerate` and `None`.
+- `csv_encode` says that it puts no newline after the last row, and `json_len` that it stops the program on a value that is neither array nor object. The core reference has an HTTP server and shows how to get a value out of a `match`.
 - Windows: fixes for the faults the first full test run found. They are tested on macOS and compile for Windows; a new run on Windows has not confirmed them yet ([known issue 72](docs/known-issues.md)).
   - A larger program, `std:formula` and `guion doc --all` no longer end with a stack overflow: the main thread's stack is 64 MiB, where it was 1 MiB.
   - Random bytes work (keys, sessions, upload names, encrypted Parquet files), from the system's own generator. They failed with `E_ENTROPY_UNAVAILABLE`, which also stopped the server of the `web` package at start.

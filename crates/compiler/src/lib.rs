@@ -17,11 +17,13 @@ use std::{
 
 mod builtin_catalog;
 mod collections;
+mod missing_imports;
 mod paths;
 mod sets;
 mod text_scan;
 mod tuples;
 use collections::SLICE;
+use missing_imports::std_import_hint;
 use paths::{indexed_container, ON_STACK, SET_PATH};
 use sets::{is_instance_name, set_item};
 pub use text_scan::{scan_text, TextLiteral, TextProblem};
@@ -2031,7 +2033,7 @@ impl Parser {
             module_id: self.module_id,
         })
     }
-    fn program(mut self) -> Result<Program, Diagnostic> {
+    fn program(&mut self) -> Result<Program, Diagnostic> {
         let mut functions = Vec::new();
         let mut constants = Vec::new();
         let mut externals = Vec::new();
@@ -5425,6 +5427,132 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// What `?` says when the error of its value is not the error the function returns.
+    fn convert_error(&self, found: &Type, wanted: &Type) -> String {
+        let has_message = |ty: &Type| {
+            matches!(
+                ty,
+                Type::FileError | Type::JsonError | Type::HttpError | Type::TaskError
+            ) || matches!(ty, Type::Record(name) if name == "StdError")
+        };
+        let (from, to) = (type_label(found), type_label(wanted));
+        let made = if has_message(found) {
+            "std_error(problem.code, problem.message)"
+        } else if *found == Type::Text {
+            "std_error(\"MY_CODE\", problem)"
+        } else {
+            "std_error(\"MY_CODE\", to_text(problem))"
+        };
+        let (converted, note) = match wanted {
+            Type::Record(name) if name == "StdError" => (
+                made.to_owned(),
+                "`std_error` needs `import \"std:types\"`".to_owned(),
+            ),
+            Type::Text if has_message(found) => ("problem.message".to_owned(), String::new()),
+            Type::Text => ("to_text(problem)".to_owned(), String::new()),
+            // A program cannot make one of these, so the function's own error has to change.
+            Type::FileError | Type::JsonError | Type::HttpError | Type::TaskError => (
+                made.to_owned(),
+                format!(
+                    "a program cannot make {} `{to}`: let the function return `Result[{}, StdError]` and convert both errors; `std_error` and `StdError` need `import \"std:types\"`",
+                    if matches!(wanted, Type::HttpError) { "an" } else { "a" },
+                    match &self.ast.result {
+                        Type::Result(ok, _) => type_label(ok),
+                        other => type_label(other),
+                    }
+                ),
+            ),
+            _ => (
+                "converted".to_owned(),
+                format!("`converted` stands for the `{to}` you make from `problem`"),
+            ),
+        };
+        let mut message = format!(
+            "the error type must match the enclosing function's Result error type: this is `{from}`, and the function returns `{to}`\nhelp: convert it with a `match` statement, which takes the place of `?`:\n    match ...:\n        Ok(value):\n            ...    # go on here with `value`\n        Err(problem):\n            return Err({converted})"
+        );
+        if !note.is_empty() {
+            message.push_str("\nhelp: ");
+            message.push_str(&note);
+        }
+        message
+    }
+
+    /// Whether a literal says too little to give its type alone: `[]`, `{}`, `set_new()`, `None`,
+    /// `Ok(x)`, `Err(x)`, or a list, map, tuple or `Some` with one of those in it.
+    fn needs_a_type(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::List(items, _) => {
+                items.is_empty() || items.iter().any(|item| self.needs_a_type(item))
+            }
+            Expr::Map(pairs, _) => {
+                pairs.is_empty() || pairs.iter().any(|(_, value)| self.needs_a_type(value))
+            }
+            Expr::Name(name, _) => name == "None",
+            Expr::Call(name, args, keywords, _) if keywords.is_empty() => match name.as_str() {
+                "Ok" | "Err" => true,
+                // In a function that returns an Option, a bare `Some` is taken for one of those.
+                "Some" => {
+                    matches!(self.ast.result, Type::Option(_))
+                        || args.iter().any(|arg| self.needs_a_type(arg))
+                }
+                TUPLE => args.iter().any(|arg| self.needs_a_type(arg)),
+                "set_new" => args.is_empty() && !self.has_own(name),
+                "set_of" => args.iter().any(|arg| self.needs_a_type(arg)) && !self.has_own(name),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether a literal has the form of a value of type `ty`, as far as its own brackets and
+    /// constructors say. When it has not, it is compiled without `ty` and the comparison fails as
+    /// one of two different types.
+    fn has_form_of(&self, expr: &Expr, ty: &Type) -> bool {
+        match (expr, ty) {
+            (Expr::List(items, _), Type::List(item)) => {
+                items.iter().all(|value| self.has_form_of(value, item))
+            }
+            (Expr::Map(pairs, _), Type::Map(item) | Type::IntMap(item)) => {
+                pairs.iter().all(|(_, value)| self.has_form_of(value, item))
+            }
+            (Expr::List(..) | Expr::Map(..), _) => false,
+            (Expr::Name(name, _), _) if name == "None" => matches!(ty, Type::Option(_)),
+            (Expr::Call(name, args, _, _), _) => match (name.as_str(), ty, args.as_slice()) {
+                ("Some", Type::Option(item), [value]) => self.has_form_of(value, item),
+                ("Ok", Type::Result(item, _), [value]) => self.has_form_of(value, item),
+                ("Err", Type::Result(_, item), [value]) => self.has_form_of(value, item),
+                ("Some" | "Ok" | "Err", _, _) => false,
+                (TUPLE, _, _) => self.tuple_items(ty).is_some_and(|items| {
+                    items.len() == args.len()
+                        && args
+                            .iter()
+                            .zip(&items)
+                            .all(|(value, item)| self.has_form_of(value, item))
+                }),
+                ("set_new" | "set_of", _, _) if !self.has_own(name) => set_item(ty).is_some(),
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+
+    /// The type the other side of `==` or `!=` gives to `expr`, when `expr` needs one.
+    fn type_from_other_side<'t>(&self, expr: &Expr, other: &'t Type) -> Option<&'t Type> {
+        (self.needs_a_type(expr) && self.has_form_of(expr, other)).then_some(other)
+    }
+
+    /// The type the left side of `left == right` takes from the right one, when it needs one.
+    fn left_of_equality(&mut self, left: &Expr, right: &Expr) -> Result<Option<Type>, Diagnostic> {
+        if !self.needs_a_type(left) || self.needs_a_type(right) {
+            return Ok(None);
+        }
+        // Type the right side, then drop the code: the left side still runs first.
+        let mark = self.code.len();
+        let ty = self.expr(right)?;
+        self.code.truncate(mark);
+        Ok(self.type_from_other_side(left, &ty).cloned())
+    }
+
     /// The enum variants in scope whose name holds `name`, for a constructor written under a
     /// shorter name (`Number` for `NumberCell`). Only for a capitalised name.
     fn variants_holding(&self, name: &str) -> Vec<String> {
@@ -5490,15 +5618,22 @@ impl<'a> FnCompiler<'a> {
         };
         let mut condition = condition.clone();
         let mut operands = None;
+        // `[]` and its kin on the left take their type from the right operand.
+        let mut wanted = None;
         if let Expr::Binary(op, left, right, at) = &condition {
             if is_comparison(op) {
-                let left = self.assert_operand(left, None)?;
+                wanted = if op == "==" || op == "!=" {
+                    self.left_of_equality(left, right)?
+                } else {
+                    None
+                };
+                let left = self.assert_operand(left, wanted.as_ref())?;
                 // A right operand kept aside is typed against the left, as `==` types it.
                 let expected = if self.is_plain_value(right) {
                     None
                 } else {
                     let mark = self.code.len();
-                    let ty = self.expr(&left)?;
+                    let ty = self.expr_with_expected(&left, wanted.as_ref())?;
                     self.code.truncate(mark);
                     Some(ty)
                 };
@@ -5516,7 +5651,7 @@ impl<'a> FnCompiler<'a> {
         // one instruction that checks it. Each operand is a name, a constant or a hidden local
         // here, so loading it twice does its work once.
         if let (Some((left, right)), None) = (&operands, message) {
-            let ty = self.expr(left)?;
+            let ty = self.expr_with_expected(left, wanted.as_ref())?;
             self.expr_with_expected(right, Some(&ty))?;
         }
         if self.expr(&condition)? != Type::Bool {
@@ -5536,7 +5671,7 @@ impl<'a> FnCompiler<'a> {
         self.patch(failed, start);
         if let Some((left, right)) = &operands {
             // `None`, `Ok(..)` and `[]` take their type from the left operand.
-            let ty = self.expr(left)?;
+            let ty = self.expr_with_expected(left, wanted.as_ref())?;
             self.expr_with_expected(right, Some(&ty))?;
         }
         if let Some(message) = message {
@@ -6406,7 +6541,7 @@ impl<'a> FnCompiler<'a> {
                 if err != *function_error {
                     return Err(diagnostic(
                         "E_RESULT_TRY_ERROR",
-                        "the error type must match the enclosing function's Result error type",
+                        self.convert_error(&err, function_error),
                         *span,
                     ));
                 }
@@ -6686,8 +6821,15 @@ impl<'a> FnCompiler<'a> {
                 if op == "in" {
                     return self.membership(a, b, *s);
                 }
-                let lt = self.expr(a)?;
-                let rt = self.expr(b)?;
+                let (lt, rt) = if op == "==" || op == "!=" {
+                    let left = self.left_of_equality(a, b)?;
+                    let lt = self.expr_with_expected(a, left.as_ref())?;
+                    let right = self.type_from_other_side(b, &lt);
+                    let rt = self.expr_with_expected(b, right)?;
+                    (lt, rt)
+                } else {
+                    (self.expr(a)?, self.expr(b)?)
+                };
                 if (op == "==" || op == "!=") && (self.type_has_fn(&lt) || self.type_has_fn(&rt)) {
                     return Err(diagnostic(
                         "E_FN_COMPARE",
@@ -10058,7 +10200,7 @@ pub fn compile(source_name: &str, source: &str) -> Result<Artifact, Diagnostic> 
         source_name,
         vec![source_name.to_owned()],
         program,
-        HashMap::from([(0, scope)]),
+        &HashMap::from([(0, scope)]),
     )
     .map_err(|error| error.with_source_name(source_name))?;
     artifact.compiled_source_sha256 = Some(digest_sources(vec![(source_name.to_owned(), source)]));
@@ -10293,14 +10435,54 @@ fn parse_program(source: &str, source_id: u32) -> Result<Program, Diagnostic> {
     if let Some(error) = python_recovery_diagnostic(&tokens) {
         return Err(error);
     }
-    Parser {
+    let mut parser = Parser {
         tokens,
         at: 0,
         module_id: source_id as usize,
         array_elements: Vec::new(),
         queued: Vec::new(),
+    };
+    parser
+        .program()
+        .map_err(|error| match_as_value(&parser.tokens, error))
+}
+
+/// `let x = match value:`: a `match` gives no value. Called once parsing has failed, so a variable
+/// of that name is not in question; the error keeps its place and says what to write.
+fn match_as_value(tokens: &[Token], mut error: Diagnostic) -> Diagnostic {
+    let ends = |token: &Token| matches!(token.kind, Kind::Newline | Kind::Indent | Kind::Dedent);
+    if error.code != "E_SYNTAX" {
+        return error;
     }
-    .program()
+    let Some(at) = tokens
+        .iter()
+        .position(|token| token.span.start == error.span.start && !ends(token))
+    else {
+        return error;
+    };
+    let start = tokens[..at].iter().rposition(ends).map_or(0, |end| end + 1);
+    let line_ends = tokens[at..]
+        .iter()
+        .position(|token| ends(token) || token.kind == Kind::Eof)
+        .map_or(tokens.len(), |length| at + length);
+    let is_match = |index: usize| tokens[index].kind == Kind::Name && tokens[index].is("match");
+    if !(start + 1..at).any(is_match) || !tokens[line_ends - 1].is(":") {
+        return error;
+    }
+    // The name the value was for, when the statement gives one.
+    let name = match &tokens[start..at] {
+        [word, name, ..]
+            if (word.is("let") || word.is("var") || word.is("set")) && name.kind == Kind::Name =>
+        {
+            name.text.as_str()
+        }
+        _ => "found",
+    };
+    error.message = format!(
+        "{}; `match` is a statement and gives no value\nhelp: set a variable in each arm:\n    var {name} = 0\n    match text_parse_int(text):\n        Ok(value):\n            set {name} = value\n        Err(_):\n            set {name} = 1\nhelp: or put the `match` in a function of its own and `return` from each arm",
+        error.message
+    );
+    error
 }
 
 struct ModuleNode {
@@ -10916,12 +11098,12 @@ fn compile_project_with_roots_inner(
     }
     let compile_program_started = profile_enabled.then(Instant::now);
     let mut artifact =
-        compile_program(&sources[0], sources.clone(), program, scopes).map_err(|error| {
+        compile_program(&sources[0], sources.clone(), program, &scopes).map_err(|error| {
             let name = sources
                 .get(error.span.source_id as usize)
                 .cloned()
                 .unwrap_or_else(|| sources[0].clone());
-            let error = std_import_hint(error, stdlib_root.as_deref());
+            let error = std_import_hint(error, stdlib_root.as_deref(), &nodes, &scopes);
             error.with_source_name(name)
         })?;
     let compile_program_ns = compile_program_started
@@ -10935,88 +11117,6 @@ fn compile_project_with_roots_inner(
             compile_program_ns,
         },
     ))
-}
-
-/// An unknown call or type whose name a standard-library module exports is a missing import, not a
-/// typo: say which module to import and drop the lexical near-misses, which would point at an
-/// unrelated name (`text_join` is two edits from `text_find`, but it lives in `std:text`).
-fn std_import_hint(error: Diagnostic, stdlib_root: Option<&Path>) -> Diagnostic {
-    let Some(root) = stdlib_root else {
-        return error;
-    };
-    if error.code != "E_NAME_UNKNOWN" && error.code != "E_TYPE_UNKNOWN" {
-        return error;
-    }
-    // What the message names, how a module declares it, and what to say before the import.
-    let quoted = |before: &str, after: &str| {
-        error
-            .message
-            .strip_prefix(before)
-            .and_then(|rest| rest.strip_suffix(after))
-            .map(str::to_owned)
-    };
-    let (name, declared, said) = if let Some(name) = quoted("unknown function `", "`") {
-        let declared = vec![format!("pub fn {name}("), format!("pub fn {name}[")];
-        (name, declared, error.message.clone())
-    } else if let Some(name) = quoted("record type `", "` is not imported into this module")
-        .or_else(|| quoted("unknown type `", "`"))
-    {
-        let declared = ["record", "enum"]
-            .iter()
-            .flat_map(|kind| ["[", ":"].map(|end| format!("pub {kind} {name}{end}")))
-            .collect();
-        (name, declared, error.message.clone())
-    } else {
-        return error;
-    };
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return error;
-    };
-    let mut modules: Vec<(String, String)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "gu"))
-        .filter_map(|path| {
-            let stem = path.file_stem()?.to_string_lossy().into_owned();
-            Some((stem, std::fs::read_to_string(&path).ok()?))
-        })
-        .collect();
-    modules.sort();
-    let module = modules
-        .iter()
-        .find(|(_, text)| {
-            text.lines().any(|line| {
-                declared
-                    .iter()
-                    .any(|start| line.starts_with(start.as_str()))
-            })
-        })
-        .map(|(module, _)| module);
-    let Some(module) = module else {
-        if !said.starts_with("unknown function") {
-            return error;
-        }
-        // Not a name of ours: what it is called here may be in a module that is not imported.
-        let familiar = familiar_names(&name, &|wanted| {
-            let start = format!("pub fn {wanted}(");
-            error.suggestions().iter().any(|known| known == wanted)
-                || modules
-                    .iter()
-                    .any(|(_, text)| text.lines().any(|line| line.starts_with(&start)))
-        });
-        return if familiar.is_empty() {
-            error
-        } else {
-            error.with_suggestions(familiar)
-        };
-    };
-    let mut hinted = Diagnostic::new(
-        error.code.clone(),
-        format!("{said}; it is in `std:{module}`, add `import \"std:{module}\"`"),
-        error.span,
-    );
-    hinted.source_name = error.source_name.clone();
-    hinted
 }
 
 fn digest_sources(mut sources: Vec<(String, &str)>) -> String {
@@ -11036,7 +11136,7 @@ fn compile_program(
     source_name: &str,
     sources: Vec<String>,
     program: Program,
-    scopes: HashMap<usize, ModuleScope>,
+    scopes: &HashMap<usize, ModuleScope>,
 ) -> Result<Artifact, Diagnostic> {
     compile_program_instances(source_name, sources, program, scopes).map_err(|mut error| {
         error.message = sets::spell_instances(&error.message);
@@ -11048,7 +11148,7 @@ fn compile_program_instances(
     source_name: &str,
     sources: Vec<String>,
     mut program: Program,
-    scopes: HashMap<usize, ModuleScope>,
+    scopes: &HashMap<usize, ModuleScope>,
 ) -> Result<Artifact, Diagnostic> {
     let mut generics: HashMap<String, FunctionAst> = HashMap::new();
     let mut ordinary = Vec::new();
@@ -11181,7 +11281,7 @@ fn compile_program_instances(
             source_name,
             sources.clone(),
             &with_instances,
-            &scopes,
+            scopes,
             &instance_index,
             &pending,
             &GenericRecords {

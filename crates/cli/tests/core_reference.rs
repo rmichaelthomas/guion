@@ -170,3 +170,119 @@ fn agents_are_sent_to_a_search_before_the_full_list() {
         assert!(search < list, "{name}");
     }
 }
+
+fn said(args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(args)
+        .output()
+        .expect("guion starts");
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn guion_doc_says_which_import_a_name_needs() {
+    let keys = said(&["doc", "json_keys"]);
+    assert!(keys.ends_with("\n    import \"std:json\"\n"), "{keys}");
+    for name in ["json_len", "len"] {
+        let built_in = said(&["doc", name]);
+        assert!(built_in.ends_with("\n    no import needed\n"), "{built_in}");
+    }
+    assert!(said(&["doc", "TcpConn"]).contains("\n    import \"std:net\"\n"));
+    assert!(said(&["doc", "std:csv"]).contains("\nTo use it: import \"std:csv\""));
+    let found = said(&["doc", "--search", "json", "keys"]);
+    assert!(
+        found.contains("JsonError]  (import \"std:json\")  The keys of a JSON object"),
+        "{found}"
+    );
+    assert!(found.contains("built in: json_stringify(Json) -> Text  Compact"));
+}
+
+#[test]
+fn a_search_shows_the_fields_of_a_record_and_the_variants_of_an_enum() {
+    let record = said(&["doc", "--search", "RegexMatch"]);
+    assert!(
+        record.contains("std:regex: record RegexMatch(text: Text, start: Int, end: Int, groups: "),
+        "{record}"
+    );
+    assert!(
+        said(&["doc", "--search", "first_ready"]).contains("record Ready[T](index: Int, value: T)")
+    );
+    assert!(said(&["doc", "--search", "CellValue"])
+        .contains("enum CellValue: EmptyCell | NumberCell(number: Float64)"));
+}
+
+#[test]
+fn range_and_enumerate_are_documented() {
+    let range = said(&["doc", "range"]);
+    assert!(
+        range.contains("range(start, end, step)") && range.contains("list_range(start, end)"),
+        "{range}"
+    );
+    assert!(said(&["doc", "enumerate"]).contains("for index, item in enumerate(items):"));
+    assert!(said(&["doc", "--search", "range"]).contains("\nrange: built in"));
+}
+
+/// The server in the core reference answers, on a port that is free.
+#[test]
+fn the_server_it_shows_answers() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let program = CORE
+        .split("```guion\n")
+        .find(|block| block.starts_with("import \"std:http_server\""))
+        .and_then(|rest| rest.split("\n```").next())
+        .expect("a server is shown");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = std::env::temp_dir().join(format!("guion-core-server-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = program.replace("8080", &port.to_string());
+    std::fs::write(dir.join("main.gu"), format!("{program}\n")).unwrap();
+    let mut server = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["run", "--no-prompt", "--allow-bind"])
+        .arg(format!("127.0.0.1:{port}"))
+        .arg("main.gu")
+        .current_dir(&dir)
+        .spawn()
+        .expect("guion starts");
+    let ask = |request: &str| {
+        for _ in 0..200 {
+            if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+                let limit = Some(std::time::Duration::from_secs(20));
+                stream.set_read_timeout(limit).unwrap();
+                stream.write_all(request.as_bytes()).unwrap();
+                let mut answer = String::new();
+                let _ = stream.read_to_string(&mut answer);
+                return answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        String::new()
+    };
+    let get = |path: &str| {
+        ask(&format!(
+            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        ))
+    };
+    let answers = [get("/health"), ask("nonsense\r\n\r\n"), get("/other")];
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        answers[0].starts_with("HTTP/1.1 200") && answers[0].ends_with("{\"status\":\"ok\"}"),
+        "{answers:?}"
+    );
+    assert!(
+        answers[2].starts_with("HTTP/1.1 404") && answers[2].ends_with("not found"),
+        "{answers:?}"
+    );
+}

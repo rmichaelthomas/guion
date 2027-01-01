@@ -354,6 +354,13 @@ fn diagnostic(program: &Program, error: &guion_model::Diagnostic) -> String {
     if program.scratch.is_some() && report["diagnostic"]["source"] == "main.gu" {
         report["diagnostic"]["source"] = json!(program.name);
     }
+    if program.scratch.is_some() {
+        for other in report["others"].as_array_mut().into_iter().flatten() {
+            if other["source"] == "main.gu" {
+                other["source"] = json!(program.name);
+            }
+        }
+    }
     report.to_string()
 }
 
@@ -624,14 +631,24 @@ fn symbol_lines(modules: &[String], symbol: &str) -> Result<Vec<String>, String>
             });
         }
         let text = crate::std_report_text(&report);
-        let summary = usize::from(report["summary"].is_string());
-        lines.extend(text.lines().skip(1 + summary).map(|line| {
+        // The title, the summary when there is one, and how to import the module.
+        let heading = 2 + usize::from(report["summary"].is_string());
+        let mut import = None;
+        for line in text.lines().skip(heading) {
             if line.starts_with(' ') {
-                line.to_owned()
-            } else {
-                format!("std:{module}: {line}")
+                lines.push(line.to_owned());
+                continue;
             }
-        }));
+            // What the declaration before this one needs, below its description.
+            lines.extend(import.take());
+            lines.push(format!("std:{module}: {line}"));
+            import = Some(if line.starts_with("built in: ") {
+                "    no import needed".to_owned()
+            } else {
+                format!("    import \"std:{module}\"")
+            });
+        }
+        lines.extend(import);
     }
     Ok(lines)
 }
@@ -647,5 +664,5 @@ fn builtin_line(symbol: &str) -> Option<String> {
                 .is_some_and(|rest| rest.starts_with(['(', '[']))
         })
         .collect::<Vec<_>>();
-    (!found.is_empty()).then(|| format!("builtin:\n{}", found.join("\n")))
+    (!found.is_empty()).then(|| format!("builtin:\n{}\n    no import needed", found.join("\n")))
 }

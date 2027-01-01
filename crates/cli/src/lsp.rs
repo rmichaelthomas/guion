@@ -330,52 +330,57 @@ fn diagnostics_for(uri: &str, text: &str) -> Vec<Value> {
     };
     match result {
         Ok(()) => Vec::new(),
-        Err(error) => {
-            if error.source_name.as_deref().is_some_and(|name| {
-                !name.is_empty() && name != "buffer.gu" && !name.contains(".guion-lsp-")
-            }) {
-                // The problem is in another file; report it at the top of this one.
-                return vec![json!({
-                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
-                    "severity": 1,
-                    "code": error.code,
-                    "source": "guion",
-                    "message": format!("{} (in {})", error.message, error.source_name.as_deref().unwrap_or("an imported file")),
-                })];
-            }
-            let line = error.span.line.saturating_sub(1);
-            let column = error.span.column.saturating_sub(1);
-            let width = text
-                .lines()
-                .nth(line)
-                .map(|line_text| {
-                    line_text
-                        .chars()
-                        .skip(column)
-                        .take_while(|c| is_name_char(*c))
-                        .count()
-                        .max(1)
-                })
-                .unwrap_or(1);
-            let mut message = error.message.clone();
-            if !error.suggestions().is_empty() {
-                message.push_str(&format!(
-                    " (did you mean {}?)",
-                    error.suggestions().join(", ")
-                ));
-            }
-            vec![json!({
-                "range": {
-                    "start": {"line": line, "character": column},
-                    "end": {"line": line, "character": column + width},
-                },
-                "severity": 1,
-                "code": error.code,
-                "source": "guion",
-                "message": message,
-            })]
-        }
+        Err(error) => std::iter::once(&error)
+            .chain(error.others())
+            .map(|problem| lsp_diagnostic(text, problem))
+            .collect(),
     }
+}
+
+fn lsp_diagnostic(text: &str, error: &guion_model::Diagnostic) -> Value {
+    if error.source_name.as_deref().is_some_and(|name| {
+        !name.is_empty() && name != "buffer.gu" && !name.contains(".guion-lsp-")
+    }) {
+        // The problem is in another file; report it at the top of this one.
+        return json!({
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            "severity": 1,
+            "code": error.code,
+            "source": "guion",
+            "message": format!("{} (in {})", error.message, error.source_name.as_deref().unwrap_or("an imported file")),
+        });
+    }
+    let line = error.span.line.saturating_sub(1);
+    let column = error.span.column.saturating_sub(1);
+    let width = text
+        .lines()
+        .nth(line)
+        .map(|line_text| {
+            line_text
+                .chars()
+                .skip(column)
+                .take_while(|c| is_name_char(*c))
+                .count()
+                .max(1)
+        })
+        .unwrap_or(1);
+    let mut message = error.message.clone();
+    if !error.suggestions().is_empty() {
+        message.push_str(&format!(
+            " (did you mean {}?)",
+            error.suggestions().join(", ")
+        ));
+    }
+    json!({
+        "range": {
+            "start": {"line": line, "character": column},
+            "end": {"line": line, "character": column + width},
+        },
+        "severity": 1,
+        "code": error.code,
+        "source": "guion",
+        "message": message,
+    })
 }
 
 fn completion_items(text: &str) -> Vec<Value> {

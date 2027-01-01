@@ -199,7 +199,9 @@ fn reference_and_doc() {
     );
     let (symbol, _) = server.tool("guion_doc", json!({"name": "std:io.stdin_read_line"}));
     assert!(
-        symbol.contains("stdin_read_line(") && symbol.lines().count() == 1,
+        symbol.contains("stdin_read_line(")
+            && symbol.ends_with("\n    import \"std:io\"")
+            && symbol.lines().count() == 2,
         "{symbol}"
     );
     let (builtin, is_error) = server.tool("guion_doc", json!({"name": "args"}));

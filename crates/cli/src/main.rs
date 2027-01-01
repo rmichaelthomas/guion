@@ -4214,6 +4214,8 @@ fn function_summaries(source: &str) -> BTreeMap<String, String> {
 struct RecordComments {
     summary: Option<String>,
     fields: BTreeMap<String, String>,
+    /// Every field with its type, as written, but for the private ones.
+    declared: Vec<(String, String)>,
     /// `[T]` for a generic record, and its fields as written: a program that only imports the
     /// module has no type for it to be compiled with.
     generic: Option<(String, Vec<(String, String)>)>,
@@ -4275,6 +4277,11 @@ fn record_comments(source: &str) -> BTreeMap<String, RecordComments> {
                 above.push(comment);
             }
             if let Some((field, ty)) = code.split_once(':') {
+                if !field.trim().starts_with("priv ") {
+                    found
+                        .declared
+                        .push((field.trim().to_owned(), ty.trim().to_owned()));
+                }
                 if let Some((_, declared)) = &mut found.generic {
                     declared.push((field.trim().to_owned(), ty.trim().to_owned()));
                 }
@@ -4593,7 +4600,11 @@ fn enum_declarations(source: &str) -> Vec<(String, Vec<String>)> {
     found
 }
 
-/// What `guion doc NAME` says about the built-in types that are not records.
+/// The forms a `for` header takes, which are not functions and so are in no catalog of them.
+const FOR_FORMS: [&str; 2] = ["range", "enumerate"];
+
+/// What `guion doc NAME` says about the built-in types that are not records, the constructors that
+/// are not functions and the forms of a `for` header.
 fn built_in_type_doc(name: &str) -> Option<&'static str> {
     Some(match name {
         "FileError" => "built in type FileError: the failure of a file or text operation. Read `.code`, `.message`, `.line` and `.column`; `f\"{problem}\"` shows all of it.",
@@ -4602,6 +4613,9 @@ fn built_in_type_doc(name: &str) -> Option<&'static str> {
         "TaskError" => "built in type TaskError: the failure of a task. Read `.code`, `.message` and `.index`.",
         "Result" => "built in type Result[T, E]: `Ok(value)` or `Err(error)`. Take it apart with `match` or `?`; `is_ok`, `unwrap` and `error` test and take.",
         "Option" => "built in type Option[T]: `Some(value)` or `None`. Take it apart with `match`; `is_some` and `unwrap` test and take.",
+        "None" => "built in: None, the `Option` that holds no value; `Some(value)` is the other. Where nothing says which Option it is, write the type: `let found: Option[Int] = None`.",
+        "range" => "built in, for a `for` header only: `for i in range(end):`, `range(start, end)` or `range(start, end, step)`. From `start` (0) up to `end` and not `end` itself; a negative step counts down. For a list of the same numbers, `list_range(start, end)` or `list_range_step(start, end, step)`. No import needed.",
+        "enumerate" => "built in, for a `for` header only: `for index, item in enumerate(items):` numbers the items of a list or set from 0. No import needed.",
         "Unit" => "built in type Unit: no value of interest. Its one value is `()`, as in `Ok(())`.",
         _ => return None,
     })
@@ -4634,10 +4648,16 @@ fn doc_search(words: &[String]) -> Result<String, String> {
         let line = format!("built in: {signature}  {summary}");
         consider(&name, line.trim_end().to_owned(), &summary);
     }
+    for name in FOR_FORMS {
+        let text = built_in_type_doc(name).unwrap_or_default();
+        consider(name, format!("{name}: {text}"), text);
+    }
     for module in shipped_std_module_names()? {
         let source = fs::read_to_string(source_module_path(&root.join(&module)))
             .map_err(|error| format!("cannot read std:{module}: {error}"))?;
         let summaries = function_summaries(&source);
+        let records = record_comments(&source);
+        let enums = enum_declarations(&source);
         for (_, line) in logical_lines(&source) {
             let Some(declared) = line.strip_prefix("pub ") else {
                 continue;
@@ -4654,8 +4674,33 @@ fn doc_search(words: &[String]) -> Result<String, String> {
                 continue;
             };
             let name = rest.split(['(', '[']).next().unwrap_or_default().trim();
-            let summary = summaries.get(name).map_or("", String::as_str);
-            let line = format!("std:{module}: {signature}  {summary}");
+            // A record comes with its fields and an enum with its variants.
+            let (signature, summary) = if let Some(record) = records
+                .get(name)
+                .filter(|_| signature.starts_with("record "))
+            {
+                let fields = record
+                    .declared
+                    .iter()
+                    .map(|(field, ty)| format!("{field}: {ty}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!("{signature}({fields})"),
+                    record.summary.as_deref().unwrap_or_default(),
+                )
+            } else if let Some((_, variants)) = enums
+                .iter()
+                .find(|(declared, _)| declared == name && signature.starts_with("enum "))
+            {
+                (format!("{signature}: {}", variants.join(" | ")), "")
+            } else {
+                (
+                    signature.to_owned(),
+                    summaries.get(name).map_or("", String::as_str),
+                )
+            };
+            let line = format!("std:{module}: {signature}  (import \"std:{module}\")  {summary}");
             consider(name, line.trim_end().to_owned(), summary);
         }
     }
@@ -4764,6 +4809,18 @@ fn std_report_text(report: &guion_json::Value) -> String {
     if let Some(summary) = report["summary"].as_str() {
         lines.push(summary.to_owned());
     }
+    let has_builtins = report["builtins"]
+        .as_array()
+        .is_some_and(|builtins| !builtins.is_empty());
+    lines.push(format!(
+        "To use it: import \"{}\"{}",
+        report["source"].as_str().unwrap_or("std"),
+        if has_builtins {
+            "  (a function marked `built in` needs no import)"
+        } else {
+            ""
+        }
+    ));
     for function in report["functions"].as_array().into_iter().flatten() {
         lines.push(api_function_line(function));
         if let Some(summary) = function["summary"].as_str() {
@@ -6967,6 +7024,17 @@ fn package_failure_diagnostic(message: &str) -> guion_json::Value {
 }
 
 fn render_diagnostic(path: &str, error: &guion_model::Diagnostic) -> String {
+    let mut lines = vec![render_one_diagnostic(path, error)];
+    lines.extend(
+        error
+            .others()
+            .iter()
+            .map(|other| render_one_diagnostic(path, other)),
+    );
+    lines.join("\n")
+}
+
+fn render_one_diagnostic(path: &str, error: &guion_model::Diagnostic) -> String {
     let source = error.source_name.as_deref().unwrap_or(path);
     format!(
         "{source}:{}:{}: error[{}]: {}{}",
@@ -6996,6 +7064,14 @@ fn render_diagnostic_json(path: &str, error: &guion_model::Diagnostic) -> guion_
     });
     if !error.suggestions().is_empty() {
         report["diagnostic"]["suggestions"] = guion_json::json!(error.suggestions());
+    }
+    if !error.others().is_empty() {
+        report["others"] = error
+            .others()
+            .iter()
+            .map(|other| render_diagnostic_json(path, other)["diagnostic"].clone())
+            .collect::<Vec<_>>()
+            .into();
     }
     report
 }
