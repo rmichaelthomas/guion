@@ -10,7 +10,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - `len` on an `Array` says to use `array_shape` or `array_to_list`, and the core reference has a short section on arrays.
 - Constructing a `StdError` with the wrong number of arguments names `std_error(code, message)`, as the core reference now does.
 - The core reference, the agent skill and the command's help point to `guion doc --search WORD` and `guion doc std:MODULE` first; `guion doc --list` is the long full list.
-- Windows: fixes for the faults the first full test run found. They are tested on macOS and compile for Windows; a new run on Windows has not confirmed them yet ([known issue 72](docs/known-issues.md)).
+- Windows: fixes for the faults the first full test run found. The whole suite then ran on Windows with 3,594 tests passing; the last three failures were in tests and passed in a further run ([known issue 72](docs/known-issues.md)).
   - A larger program, `std:formula` and `guion doc --all` no longer end with a stack overflow: the main thread's stack is 64 MiB, where it was 1 MiB.
   - Random bytes work (keys, sessions, upload names, encrypted Parquet files), from the system's own generator. They failed with `E_ENTROPY_UNAVAILABLE`, which also stopped the server of the `web` package at start.
   - A large function in machine code no longer ends the program with an access violation.
