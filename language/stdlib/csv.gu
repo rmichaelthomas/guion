@@ -26,7 +26,8 @@ pub fn csv_open_reader(path: Text) -> Result[FileReader, FileError]:
 pub fn csv_next_row(reader: FileReader) -> Result[Option[CsvRow], FileError]:
     return csv_next(reader)
 
-# Rows of fields as CSV text, quoted where needed.
+# Rows of fields as CSV text, quoted where needed: rows are joined by `\n`, with no newline after
+# the last row.
 pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]:
     return csv_encode(rows)
 

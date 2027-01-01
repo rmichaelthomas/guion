@@ -38,6 +38,7 @@ Read the core reference first. It is one page: the whole language, the common bu
 guion doc --search WORD  # find a name across every module and built-in
 guion doc std:json       # a module's functions, with signatures and what they do
 guion doc json_parse     # one function or record
+guion doc match          # a keyword, operator or type, with an example (after 0.18.0)
 guion doc src/main.gu    # what a program declares
 ```
 

@@ -10,6 +10,11 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - `len` on an `Array` says to use `array_shape` or `array_to_list`, and the core reference has a short section on arrays.
 - Constructing a `StdError` with the wrong number of arguments names `std_error(code, message)`, as the core reference now does.
 - The core reference, the agent skill and the command's help point to `guion doc --search WORD` and `guion doc std:MODULE` first; `guion doc --list` is the long full list.
+- `[]`, `{}`, `set_new()`, `None`, `Ok(x)` and `Err(x)` take their type from the other side of `==` and `!=`, also inside a list, map, tuple or `Some`: `words(text) == []` was `E_TYPE_LIST_EMPTY`. Programs that compiled before are not affected.
+- `guion check` reports every missing standard-library import at once, one line each (`others` in the JSON report and in `guion mcp`; separate problems in the editor). It named only the first. A function used as a value, a constant and a record constructor now name their module too, and `StdError` names `std:types`.
+- A `match` used as a value (`let x = match ...:`) says so and shows the two forms that work. `E_RESULT_TRY_ERROR` names both error types and shows the `match` that converts one to the other.
+- `guion doc NAME` and `guion doc std:MODULE` print the `import` line to write, or that none is needed. `guion doc --search` prints it too, with a record's fields and an enum's variants. `guion doc` answers for `range`, `enumerate` and `None`.
+- `csv_encode` says that it puts no newline after the last row, and `json_len` that it stops the program on a value that is neither array nor object. The core reference has an HTTP server and shows how to get a value out of a `match`.
 - Windows: fixes for the faults the first full test run found. The whole suite then ran on Windows with 3,594 tests passing; the last three failures were in tests and passed in a further run ([known issue 72](docs/known-issues.md)).
   - A larger program, `std:formula` and `guion doc --all` no longer end with a stack overflow: the main thread's stack is 64 MiB, where it was 1 MiB.
   - Random bytes work (keys, sessions, upload names, encrypted Parquet files), from the system's own generator. They failed with `E_ENTROPY_UNAVAILABLE`, which also stopped the server of the `web` package at start.
@@ -20,6 +25,10 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
   - Paths in messages, reports, lock files and `guion.toml` are written with `/`, so a project moves between systems. Terms signed with a program's name match it by an absolute path too.
   - A refused connection to the same machine is reported as refused, not as a timeout, and an address such as `::ffff:127.0.0.1` connects.
 - Several tasks of one program that write to the same SQLite database take turns in the order they asked. Where a commit is slow, one that began again at once could keep the others out until their wait ran out (`E_SQLITE_BEGIN`).
+- `guion doc match` explains any keyword, operator, literal or type: what it does, its form and a program that runs. `guion doc --syntax` lists them, `guion doc --search` finds them, and `guion mcp`, `--json` and the editor's hover give the same answers. A word of another language, such as `elif`, gives the Guion form. `guion doc --json NAME` works for a function's name too.
+- A record or an enum declared on one line, as in `record Point(x: Int, y: Int)`, gets an error that shows its block form and how to make a value.
+- Calling a built-in type, as in `FileError("code", "message")` or `Int("5")`, says what to write instead.
+- `guion doc` prints records and enums the way a program declares them, with the call that makes a value. They were printed as `record Point(x: Int, y: Int)`, which does not compile. `guion doc FILE.gu` prints the file's own records and enums, which it left out, and the JSON reports add `declaration` and `construct`.
 
 ## 0.18.0 — 2026-12-31
 

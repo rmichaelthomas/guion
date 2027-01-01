@@ -2826,8 +2826,11 @@ pub struct Span {
 }
 
 /// Behind a box so a `Diagnostic` in a `Result::Err` stays under clippy's size limit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SuggestionList(Vec<String>);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DiagnosticDetails {
+    suggestions: Vec<String>,
+    others: Vec<Diagnostic>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -2835,9 +2838,10 @@ pub struct Diagnostic {
     pub message: String,
     pub span: Span,
     pub source_name: Option<String>,
-    /// Near-miss names the author may have meant, nearest first; read it with
-    /// `suggestions()`. Boxed and optional so `Diagnostic` stays small in `Result` errors.
-    suggestions: Option<Box<SuggestionList>>,
+    /// Near-miss names the author may have meant, nearest first, read with `suggestions()`, and
+    /// the problems found together with this one, read with `others()`. Boxed and optional so
+    /// `Diagnostic` stays small in `Result` errors.
+    details: Option<Box<DiagnosticDetails>>,
 }
 
 impl Diagnostic {
@@ -2847,21 +2851,40 @@ impl Diagnostic {
             message: message.into(),
             span,
             source_name: None,
-            suggestions: None,
+            details: None,
         }
     }
 
-    pub fn with_suggestions(mut self, suggestions: Vec<String>) -> Self {
-        self.suggestions = (!suggestions.is_empty()).then(|| Box::new(SuggestionList(suggestions)));
+    fn with_details(mut self, change: impl FnOnce(&mut DiagnosticDetails)) -> Self {
+        let mut details = self.details.take().unwrap_or_default();
+        change(&mut details);
+        let empty = details.suggestions.is_empty() && details.others.is_empty();
+        self.details = (!empty).then_some(details);
         self
+    }
+
+    pub fn with_suggestions(self, suggestions: Vec<String>) -> Self {
+        self.with_details(|details| details.suggestions = suggestions)
     }
 
     /// Candidate names for an unknown call, nearest first; empty when there are none.
     /// They are only ever shown, never substituted.
     pub fn suggestions(&self) -> &[String] {
-        self.suggestions
+        self.details
             .as_deref()
-            .map_or(&[], |list| list.0.as_slice())
+            .map_or(&[], |details| details.suggestions.as_slice())
+    }
+
+    pub fn with_others(self, others: Vec<Diagnostic>) -> Self {
+        self.with_details(|details| details.others = others)
+    }
+
+    /// Further problems of the same kind found in the same compile (every missing import), each
+    /// with its own source and span; empty for most errors.
+    pub fn others(&self) -> &[Diagnostic] {
+        self.details
+            .as_deref()
+            .map_or(&[], |details| details.others.as_slice())
     }
 
     pub fn with_source_name(mut self, source_name: impl Into<String>) -> Self {

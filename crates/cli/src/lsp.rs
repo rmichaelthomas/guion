@@ -4,6 +4,8 @@
 //! the compiler, hover, go to definition, completion and formatting. It reads and writes only
 //! the protocol: it never runs the program being edited.
 
+use crate::syntax_topics;
+use guion_compiler::keywords::{CONSTRUCTORS, KEYWORDS, TYPE_NAMES};
 use guion_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -11,11 +13,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const KEYWORDS: &[&str] = &[
-    "fn", "let", "var", "set", "if", "else", "while", "for", "in", "return", "break", "continue",
-    "match", "record", "enum", "pub", "priv", "import", "true", "false", "not", "and", "or",
-    "range",
-];
+/// The forms of a `for` header, which are written as calls.
+const FOR_FORMS: [&str; 2] = ["range", "enumerate"];
+
+/// Keywords that are far more often the name of a variable, which hover has nothing to say of.
+const USUALLY_NAMES: [&str; 4] = ["label", "labelled", "host", "python"];
 
 struct Builtin {
     name: String,
@@ -281,10 +283,13 @@ fn hover_text(text: &str, word: &str) -> Option<String> {
             builtin_signature(builtin)
         ));
     }
-    if KEYWORDS.contains(&word) {
-        return Some(format!("`{word}` is a Guion keyword"));
+    let of_the_language = [KEYWORDS, CONSTRUCTORS, TYPE_NAMES, &FOR_FORMS]
+        .iter()
+        .any(|words| words.contains(&word));
+    if !of_the_language || USUALLY_NAMES.contains(&word) {
+        return None;
     }
-    None
+    syntax_topics::text(word).map(|text| format!("```text\n{text}\n```"))
 }
 
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
@@ -330,52 +335,57 @@ fn diagnostics_for(uri: &str, text: &str) -> Vec<Value> {
     };
     match result {
         Ok(()) => Vec::new(),
-        Err(error) => {
-            if error.source_name.as_deref().is_some_and(|name| {
-                !name.is_empty() && name != "buffer.gu" && !name.contains(".guion-lsp-")
-            }) {
-                // The problem is in another file; report it at the top of this one.
-                return vec![json!({
-                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
-                    "severity": 1,
-                    "code": error.code,
-                    "source": "guion",
-                    "message": format!("{} (in {})", error.message, error.source_name.as_deref().unwrap_or("an imported file")),
-                })];
-            }
-            let line = error.span.line.saturating_sub(1);
-            let column = error.span.column.saturating_sub(1);
-            let width = text
-                .lines()
-                .nth(line)
-                .map(|line_text| {
-                    line_text
-                        .chars()
-                        .skip(column)
-                        .take_while(|c| is_name_char(*c))
-                        .count()
-                        .max(1)
-                })
-                .unwrap_or(1);
-            let mut message = error.message.clone();
-            if !error.suggestions().is_empty() {
-                message.push_str(&format!(
-                    " (did you mean {}?)",
-                    error.suggestions().join(", ")
-                ));
-            }
-            vec![json!({
-                "range": {
-                    "start": {"line": line, "character": column},
-                    "end": {"line": line, "character": column + width},
-                },
-                "severity": 1,
-                "code": error.code,
-                "source": "guion",
-                "message": message,
-            })]
-        }
+        Err(error) => std::iter::once(&error)
+            .chain(error.others())
+            .map(|problem| lsp_diagnostic(text, problem))
+            .collect(),
     }
+}
+
+fn lsp_diagnostic(text: &str, error: &guion_model::Diagnostic) -> Value {
+    if error.source_name.as_deref().is_some_and(|name| {
+        !name.is_empty() && name != "buffer.gu" && !name.contains(".guion-lsp-")
+    }) {
+        // The problem is in another file; report it at the top of this one.
+        return json!({
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            "severity": 1,
+            "code": error.code,
+            "source": "guion",
+            "message": format!("{} (in {})", error.message, error.source_name.as_deref().unwrap_or("an imported file")),
+        });
+    }
+    let line = error.span.line.saturating_sub(1);
+    let column = error.span.column.saturating_sub(1);
+    let width = text
+        .lines()
+        .nth(line)
+        .map(|line_text| {
+            line_text
+                .chars()
+                .skip(column)
+                .take_while(|c| is_name_char(*c))
+                .count()
+                .max(1)
+        })
+        .unwrap_or(1);
+    let mut message = error.message.clone();
+    if !error.suggestions().is_empty() {
+        message.push_str(&format!(
+            " (did you mean {}?)",
+            error.suggestions().join(", ")
+        ));
+    }
+    json!({
+        "range": {
+            "start": {"line": line, "character": column},
+            "end": {"line": line, "character": column + width},
+        },
+        "severity": 1,
+        "code": error.code,
+        "source": "guion",
+        "message": message,
+    })
 }
 
 fn completion_items(text: &str) -> Vec<Value> {
@@ -400,7 +410,7 @@ fn completion_items(text: &str) -> Vec<Value> {
             );
         }
     }
-    for keyword in KEYWORDS {
+    for keyword in KEYWORDS.iter().chain(&FOR_FORMS) {
         if seen.insert((*keyword).to_owned()) {
             items.push(json!({"label": keyword, "kind": 14}));
         }

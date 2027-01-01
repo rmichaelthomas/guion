@@ -681,7 +681,7 @@ impl Matrix<'_> {
 
 impl FnCompiler<'_> {
     /// The types of the items of a tuple of type `ty`.
-    fn tuple_items(&self, ty: &Type) -> Option<Vec<Type>> {
+    pub(super) fn tuple_items(&self, ty: &Type) -> Option<Vec<Type>> {
         let Type::Record(name) = ty else {
             return None;
         };

@@ -1,5 +1,5 @@
 {
-  "csv_encode": "Rows of fields as CSV text.",
+  "csv_encode": "Rows of fields as CSV text: fields joined by `,` and rows by `\\n`, with no newline after the last row (add one when writing a file). A field is quoted when it holds a comma, a quote or a line break.",
   "csv_next": "The next row, or None at the end.",
   "csv_open": "Opens a CSV file for reading a row at a time.",
   "csv_read_columns": "Reads a CSV file into typed columns; the map names a kind per column.",
@@ -29,7 +29,7 @@
   "json_int": "A JSON number from an Int.",
   "json_int_column": "From an array of objects, the integers under one key.",
   "json_is_null": "Whether the value is null.",
-  "json_len": "The number of elements or members.",
+  "json_len": "The number of elements of an array or members of an object; any other value, text and null included, stops the program with R_JSON_TYPE. To read integers from input that may be something else, `json_int_list_safe` (`std:json`) gives a Result.",
   "json_null": "JSON null.",
   "json_object": "An empty JSON object.",
   "json_parse": "Reads JSON text.",

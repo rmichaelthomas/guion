@@ -6,6 +6,7 @@ Read this first. It is the whole language on one page. Everything else is one co
 guion doc --search WORD       # find a name across every module and built-in
 guion doc std:MODULE          # a module's functions, each with its signature and what it does
 guion doc NAME                # one function, record or enum, such as `guion doc json_parse`
+guion doc match               # any keyword, operator or type: its form and a program that uses it
 ```
 
 The modules are listed at the end of this page (`guion doc --list` prints the same list in full, which is long).
@@ -65,6 +66,7 @@ fn test_label() -> Unit:
 ```
 
 - Every parameter and result has a type. `main` returns `Int` (the exit status) or `Unit`.
+- A record's fields and an enum's variants each go on a line of their own; `record Item(name: Text)` is an error. `Item("tea", 3, [])` makes a value.
 - Types: `Int` (any size), `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `List[T]`, `Map[Text, T]`, `Map[Int, T]`, `Set[T]`, tuples `(Int, Text)`, `Option[T]`, `Result[T, E]`, `Json`, your records and enums, and `fn(Int) -> Int`.
 - Locals take their type from the value. An empty list or map needs one written: `let names: List[Text] = []`, `var seen: Map[Text, Int] = {}`.
 - `Int` and `Float64` never convert by themselves: `int_to_float`, `float_to_int`.
@@ -124,6 +126,19 @@ fn main() -> Int:
 
 - `value?` works only inside a function returning a `Result` with the same error type. `save(x)?` alone on a line keeps the failure and drops the value.
 - `match` is a statement, not an expression. It needs every case: all variants of an enum (or a final `_:` arm), `Some` and `None`, `Ok` and `Err`, or a final `_:` for `Int` and `Text`.
+- To get a value out of a `match`, `set` a variable in each arm, or `return` from each arm of a function:
+
+```text
+let port = match text_parse_int(text):       # wrong: `match` gives no value
+
+var port = 8080                              # right
+match text_parse_int(text):
+    Ok(n):
+        set port = n
+    Err(_):
+        pass
+```
+
 - Patterns nest (`Ok(Some(x))`, `Some(Circle(r))`) and may be literals (`0:`, `"yes":`).
 - `unwrap(value)` stops the program on `None` or `Err`; use it only when success is already established. `is_ok`, `is_some` and `error(result)` test and take apart.
 
@@ -233,6 +248,42 @@ fn main() -> Int:
             return 1
 ```
 
+To write CSV, `csv_encode(rows)?` turns a `List[List[Text]]` into text. It puts no newline after the last row: `print` adds one, and for a file write `text + "\n"`.
+
+An HTTP server, run with `guion run --allow-bind 127.0.0.1:8080 .`:
+
+```guion
+import "std:http_server"
+import "std:net"                             # TcpConn, tcp_close
+
+fn answer(conn: TcpConn) -> Result[Int, StdError]:
+    let request = http_server_read_request(conn, 5000, 1048576)?
+    if request.method == "GET" and request.path == "/health":
+        let body = json_set(json_object(), "status", json_text("ok"))
+        return http_server_respond(request, 200, "application/json", bytes_from_text(json_stringify(body)))
+    return http_server_respond_text(request, 404, "not found")
+
+fn main() -> Int:
+    match http_server_listen("127.0.0.1", 8080):
+        Err(problem):
+            eprint(problem.message)
+            return 1
+        Ok(listener):
+            while true:
+                match http_server_accept(listener, 60000):
+                    Ok(conn):
+                        match answer(conn):
+                            Ok(_):
+                                pass
+                            Err(_):          # this client only: go on with the next
+                                let _ = tcp_close(conn)
+                    Err(problem):
+                        if problem.code != "E_NET_TIMEOUT":
+                            eprint(problem.message)
+                            return 1
+    return 0
+```
+
 ## Collections
 
 Lists, maps, sets and records are values. A change makes a new value; write it back to the same variable and it is done in place.
@@ -294,7 +345,7 @@ Generics are written `fn first[T](items: List[T]) -> T:` and `record Pair[A, B]:
 ## Modules and tests
 
 - `import "std:json"` brings in a standard module's public names. `import "util.gu"` brings in a project file's `pub` functions, records, enums and constants. Imports are relative and stay inside the project; there are no aliases or prefixes: call `json_parse(x)`, not `json.parse(x)`.
-- A built-in needs no import. A module function does: `text_split` needs `import "std:text"`.
+- The names under [Built-ins](#built-ins) need no import. **Every other library name does**, also when it looks like a built-in: `text_split` and `text_join` need `import "std:text"`, and `json_keys` needs `import "std:json"` although `json_parse` needs nothing. `guion doc NAME` prints the import line, and `guion check` lists every missing import at once.
 - Files are written `name.gu`. A project has `guion.toml`, whose `entry` names the program.
 
 ## Grants and effects
@@ -313,7 +364,7 @@ A project can list hostnames under `[network].hosts` in `guion.toml`. A grant mu
 
 ## Built-ins
 
-No import needed. `$T` stands for any type.
+The common ones; no import needed. `guion doc NAME` says so for the others. `$T` stands for any type.
 
 ```text
 print(Any) -> Unit; eprint(Any) -> Unit; to_text(Any) -> Text; assert(Bool) -> Unit; args() -> List[Text]
@@ -444,7 +495,7 @@ The parts of `std:formula`, not imported by programs: `formula2_array`, `formula
 3. `[]` or `{}` with no type written.
 4. Mixing `Int` and `Float64`, or reading a JSON number without the typed JSON helpers (`json_as_int`, `json_get_int_safe`).
 5. Python spelling: `elif` (write `else if`), `xs.append(x)` and `s.strip()` (there are no methods), `rf"..."`, single quotes for f-text, `return Ok(None)` for a `Unit` result (write `Ok(())`). An unsupported form gives a diagnostic: read it.
-6. Using `json_get`, `json_as_text` and the like on input you do not control: they stop the program. Use `json_get_text_safe` and the other `..._safe` or `json_try_...` forms.
+6. Using `json_get`, `json_as_text` and the like on input you do not control: they stop the program. Use `json_get_text_safe` and the other `..._safe` or `json_try_...` forms. `json_len` stops the program on a value that is neither array nor object; for an array of integers use `json_int_list_safe` (`std:json`).
 7. Ignoring that `args()` holds only what follows the program: `guion run . -- a b` gives `["a", "b"]`.
 8. Printing money through `Float64` or `decimal_to_text`, which drops trailing zeros. Use `std:decimal` and `decimal_to_text_places(value, 2, "half_even")`.
 9. Writing a TOML array position as a number: a path is `List[Text]`, so `["server", "0", "host"]`.

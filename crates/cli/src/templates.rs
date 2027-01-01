@@ -156,7 +156,16 @@ pub fn prepass(entry: &Path, project_root: &Path) -> Result<(), TemplateError> {
 
 /// Rewrites a compiler diagnostic that points into a generated module so that it points at the
 /// template line and column the generated line came from.
-pub fn remap(mut error: Diagnostic, project_root: &Path) -> Diagnostic {
+pub fn remap(error: Diagnostic, project_root: &Path) -> Diagnostic {
+    let others = error
+        .others()
+        .iter()
+        .map(|other| remap(other.clone(), project_root))
+        .collect();
+    remap_one(error, project_root).with_others(others)
+}
+
+fn remap_one(mut error: Diagnostic, project_root: &Path) -> Diagnostic {
     let Some(name) = error.source_name.clone() else {
         return error;
     };
